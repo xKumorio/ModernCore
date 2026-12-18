@@ -221,6 +221,7 @@ private:
 
 	// Dedicated out-of-band queue for first-time static texture streaming uploads (never bloats FrameCmdBuffer
 	// arena or kills m_replaySlot during 64 MB mid-frame streaming bursts; drained in <=1.5 ms slices between Replays).
+	struct StaticTextureConversion;
 	struct StaticTexUpload {
 		D11Surface9             *owner     = nullptr;
 		ID3D11Texture2D         *tex       = nullptr;
@@ -235,7 +236,11 @@ private:
 		uint32_t         bytes    = 0;
 		bool             isBC     = false;
 		bool             ownsData = true;
+		StaticTextureConversion *conversion = nullptr;
 	};
+	static void ReleaseStaticTexUpload(const StaticTexUpload &op);
+	PTP_POOL                    m_staticConversionPool = nullptr;
+	TP_CALLBACK_ENVIRON         m_staticConversionEnv{};
 	SRWLOCK                     m_staticUpLock = SRWLOCK_INIT;
 	std::deque<StaticTexUpload> m_staticUpQ;
 	std::atomic<bool>           m_hasStaticUploads{false};

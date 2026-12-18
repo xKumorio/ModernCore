@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_presenter.h"
 #include "d3d11_formats.h"
+#include "static_texture_work.h"
 #include "swapchain_transition.h"
 #include "../core/config.h"
 #include "../core/debug_diag.h"
@@ -630,26 +631,69 @@ bool D3D11Presenter::EnqueueStaticTexUpload(D11Surface9 *owner, ID3D11Texture2D 
 	return true;
 }
 
+struct D3D11Presenter::StaticTextureConversion {
+	D3DFORMAT format;
+	const uint8_t *src;
+	uint8_t *dst;
+	int srcPitch, dstPitch;
+	uint32_t width, height;
+	StaticTextureWork work{};
+
+	static void Convert(void *arg)
+	{
+		const auto &job = *static_cast<const StaticTextureConversion *>(arg);
+		ConvertToBgra8(job.format, job.src, job.srcPitch, job.dst, job.dstPitch, job.width, job.height, false);
+	}
+};
+
 bool D3D11Presenter::EnqueueStaticTexUploadConverted(D11Surface9 *owner, ID3D11Texture2D *tex, uint32_t subres,
                                                      D3DFORMAT srcFmt, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                                                      const uint8_t *src, int srcPitch)
 {
 	constexpr size_t kMaxStaticUpQueueBytes = 48u * 1024u * 1024u;
+	constexpr uint32_t kMaxUploadBytes = 16u * 1024u * 1024u;
+	if (!m_thread || !owner || !tex || !src || !w || w > kMaxUploadBytes / 4u || !h ||
+	    h > kMaxUploadBytes / (w * 4u))
+		return false;
 	const uint32_t rowPitch = w * 4u;
 	const uint32_t bytes    = rowPitch * h;
-	if (!m_thread || !owner || !tex || !src || bytes == 0 || bytes > 16u * 1024u * 1024u)
-		return false;
 	if (m_staticUpBytes.load(std::memory_order_relaxed) + bytes > kMaxStaticUpQueueBytes)
 		return false;
 	auto *copy = new (std::nothrow) uint8_t[bytes];
 	if (!copy)
 		return false;
-	ConvertToBgra8(srcFmt, src, srcPitch, copy, static_cast<int>(rowPitch), w, h);
 	owner->AddRefPrivate();
 	StaticTexUpload op{ owner, tex, copy, nullptr, subres, x, y, w, h, rowPitch, bytes, false, true };
+	if (m_staticConversionPool && bytes >= 256u * 1024u && srcPitch > 0 &&
+	    x == 0u && y == 0u && w == owner->Desc().Width && h == owner->Desc().Height) {
+		const uint32_t rows = IsBlockCompressedD3D9Format(srcFmt) ? (h + 3u) / 4u : h;
+		const uint32_t srcRowBytes = CalcMipRowPitch(srcFmt, w);
+		const uint64_t span = static_cast<uint64_t>(rows - 1u) * static_cast<uint32_t>(srcPitch) + srcRowBytes;
+		auto &buf = owner->CpuBuf();
+		const uintptr_t base = reinterpret_cast<uintptr_t>(buf.data()), addr = reinterpret_cast<uintptr_t>(src);
+		if (base && addr >= base && addr - base <= buf.size() && span <= buf.size() - (addr - base) &&
+		    srcRowBytes <= static_cast<uint32_t>(srcPitch) &&
+		    static_cast<uint64_t>(m_staticUpBytes.load(std::memory_order_relaxed)) + bytes + buf.size() <= kMaxStaticUpQueueBytes) {
+			auto *job = new (std::nothrow) StaticTextureConversion{ srcFmt, src, copy, srcPitch, static_cast<int>(rowPitch), w, h };
+			if (job) {
+				auto *shared = buf.retainShare();
+				if (shared && job->work.Start(&m_staticConversionEnv, StaticTextureConversion::Convert, job)) {
+					op.conversion = job;
+					op.sharedBlk = shared;
+					op.bytes += static_cast<uint32_t>(buf.size());
+					owner->AddInflightUpload();
+				} else {
+					if (shared) shared->Release();
+					delete job;
+				}
+			}
+		}
+	}
+	if (!op.conversion)
+		ConvertToBgra8(srcFmt, src, srcPitch, copy, static_cast<int>(rowPitch), w, h);
 	AcquireSRWLockExclusive(&m_staticUpLock);
 	m_staticUpQ.push_back(op);
-	m_staticUpBytes.fetch_add(bytes, std::memory_order_relaxed);
+	m_staticUpBytes.fetch_add(op.bytes, std::memory_order_relaxed);
 	m_hasStaticUploads.store(true, std::memory_order_release);
 	ReleaseSRWLockExclusive(&m_staticUpLock);
 	SetEvent(m_evWake);
@@ -673,11 +717,16 @@ void D3D11Presenter::DrainStaticTexUploads(int64_t budgetQpc, bool interleaveRep
 			return;
 		}
 		op = m_staticUpQ.front();
+		if (budgetQpc > 0 && op.conversion && !op.conversion->work.Ready()) {
+			ReleaseSRWLockExclusive(&m_staticUpLock);
+			return;
+		}
 		m_staticUpQ.pop_front();
 		if (m_staticUpQ.empty())
 			m_hasStaticUploads.store(false, std::memory_order_release);
 		ReleaseSRWLockExclusive(&m_staticUpLock);
 
+		if (op.conversion) op.conversion->work.Finish();
 		if (m_ctx && op.tex && op.data && op.w && op.h) {
 			if (op.isBC) {
 				m_ctx->UpdateSubresource(op.tex, op.subres, nullptr, op.data, op.rowPitch, 0);
@@ -686,10 +735,8 @@ void D3D11Presenter::DrainStaticTexUploads(int64_t budgetQpc, bool interleaveRep
 				m_ctx->UpdateSubresource(op.tex, op.subres, &box, op.data, op.rowPitch, 0);
 			}
 		}
-		if (op.ownsData) delete[] op.data;
-		else { if (op.sharedBlk) op.sharedBlk->Release(); if (op.owner) op.owner->ReleaseInflightUpload(); }
 		m_staticUpBytes.fetch_sub(op.bytes, std::memory_order_relaxed);
-		if (op.owner) op.owner->ReleasePrivate();
+		ReleaseStaticTexUpload(op);
 
 		if (budgetQpc > 0) {
 			if (m_stop.load(std::memory_order_acquire) || m_hasPendingWork.load(std::memory_order_acquire))
@@ -709,6 +756,17 @@ void D3D11Presenter::DrainStaticTexUploads(int64_t budgetQpc, bool interleaveRep
 	}
 }
 
+void D3D11Presenter::ReleaseStaticTexUpload(const StaticTexUpload &op)
+{
+	delete op.conversion;
+	if (op.ownsData) delete[] op.data;
+	if (op.sharedBlk) {
+		op.sharedBlk->Release();
+		if (op.owner) op.owner->ReleaseInflightUpload();
+	}
+	if (op.owner) op.owner->ReleasePrivate();
+}
+
 void D3D11Presenter::DiscardStaticTexUploads()
 {
 	std::deque<StaticTexUpload> local;
@@ -717,11 +775,8 @@ void D3D11Presenter::DiscardStaticTexUploads()
 	m_hasStaticUploads.store(false, std::memory_order_release);
 	m_staticUpBytes.store(0, std::memory_order_relaxed);
 	ReleaseSRWLockExclusive(&m_staticUpLock);
-	for (auto &op : local) {
-		if (op.ownsData) delete[] op.data;
-		else { if (op.sharedBlk) op.sharedBlk->Release(); if (op.owner) op.owner->ReleaseInflightUpload(); }
-		if (op.owner) op.owner->ReleasePrivate();
-	}
+	for (const auto &op : local)
+		ReleaseStaticTexUpload(op);
 }
 
 void D3D11Presenter::PauseRenderTask(void *user, ID3D11Device *, ID3D11DeviceContext *)

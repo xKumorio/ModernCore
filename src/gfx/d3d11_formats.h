@@ -30,7 +30,7 @@ uint32_t   CalcMipRowPitch(D3DFORMAT fmt, uint32_t w);
 uint32_t   CalcMipSliceSize(D3DFORMAT fmt, uint32_t w, uint32_t h);
 
 void ConvertToBgra8(D3DFORMAT srcFmt, const uint8_t *src, int srcPitch,
-                    uint8_t *dstBgra, int dstPitch, uint32_t w, uint32_t h);
+                    uint8_t *dstBgra, int dstPitch, uint32_t w, uint32_t h, bool allowParallel = true);
 void ConvertFromBgra8(D3DFORMAT dstFmt, const uint8_t *srcBgra, int srcPitch,
                       uint8_t *dst, int dstPitch, uint32_t w, uint32_t h);
 

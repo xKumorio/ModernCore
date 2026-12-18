@@ -119,6 +119,12 @@ bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 		LogError("D3D11Presenter: CreateThread failed");
 		return false;
 	}
+	m_staticConversionPool = CreateThreadpool(nullptr);
+	if (m_staticConversionPool) {
+		SetThreadpoolThreadMaximum(m_staticConversionPool, 1u);
+		InitializeThreadpoolEnvironment(&m_staticConversionEnv);
+		SetThreadpoolCallbackPool(&m_staticConversionEnv, m_staticConversionPool);
+	}
 	// Keep RenderThread at NORMAL (BELOW_NORMAL causes macOS Parallels E-core demotion & AcquireWriteSlot priority inversion);
 	// boost SimThread to ABOVE_NORMAL on VirtGpu so 100 Hz simulation never starves under mouse/Replay load.
 	if (IsVirtualGpu()) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
@@ -149,6 +155,11 @@ void D3D11Presenter::Shutdown()
 		m_thread = nullptr;
 	}
 	DiscardStaticTexUploads();
+	if (m_staticConversionPool) {
+		DestroyThreadpoolEnvironment(&m_staticConversionEnv);
+		CloseThreadpool(m_staticConversionPool);
+		m_staticConversionPool = nullptr;
+	}
 	if (m_overlayShutFn) m_overlayShutFn();
 	for (int i = 0; i < kGpuQuerySlots; ++i) {
 		if (m_tsDisjoint[i]) { m_tsDisjoint[i]->Release(); m_tsDisjoint[i] = nullptr; }

@@ -445,7 +445,7 @@ static void DecodeBc45RowsToBgra8(bool isBc5, const uint8_t *src, int srcPitch,
 }
 
 void ConvertToBgra8(D3DFORMAT srcFmt, const uint8_t *src, int srcPitch,
-                    uint8_t *dstBgra, int dstPitch, uint32_t w, uint32_t h)
+                    uint8_t *dstBgra, int dstPitch, uint32_t w, uint32_t h, bool allowParallel)
 {
 	if (!src || !dstBgra || w == 0 || h == 0)
 		return;
@@ -457,7 +457,7 @@ void ConvertToBgra8(D3DFORMAT srcFmt, const uint8_t *src, int srcPitch,
 	const bool isDxt = (srcFmt == D3DFMT_DXT1 || srcFmt == D3DFMT_DXT2 || srcFmt == D3DFMT_DXT3 ||
 	                    srcFmt == D3DFMT_DXT4 || srcFmt == D3DFMT_DXT5);
 	const uint64_t pixels = static_cast<uint64_t>(w) * static_cast<uint64_t>(h);
-	const bool useParallel = (h >= 64u && pixels >= 65536ull && JobSystem::Instance().WorkerCount() > 0u);
+	const bool useParallel = allowParallel && h >= 64u && pixels >= 65536ull && JobSystem::Instance().WorkerCount() > 0u;
 
 	if (isDxt) {
 		const uint32_t byCnt = (h + 3u) / 4u;
