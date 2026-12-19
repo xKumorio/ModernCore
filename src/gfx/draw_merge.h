@@ -1,0 +1,121 @@
+// Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
+#pragma once
+
+// Draw-call merging for the D3D9 proxy.
+//
+// GTA:SA submits long runs of consecutive primitives that differ only in their index range: the same
+// vertex/index buffers, the same shaders, textures, samplers and render states. Every such pair costs
+// a full DrawIndexed replay on the render thread plus a driver call, which is pure overhead: the two
+// draws rasterise exactly the same triangles in exactly the same order as one merged draw would.
+//
+// The proxy records into a flat command stream, so merging needs no reordering and no deferral: when
+// nothing was recorded between two draws, the shadow state is provably unchanged and the previously
+// emitted command can simply be widened in place. "Nothing was recorded" is checked with the stream's
+// monotonically increasing emit counter - every state setter, every upload flush, every target change
+// bumps it, so an unchanged counter is the whole state-equality proof.
+//
+// Only list topologies merge. Strips and fans carry implicit adjacency: joining two LINESTRIP or
+// TRIANGLESTRIP runs would fabricate the bridging primitive, and a fan cannot be widened at all
+// (the recorder already expands fans into lists, see CmdDrawIndexed::fanArenaOff).
+
+#include <stddef.h>
+#include <stdint.h>
+
+namespace mc::gfx {
+
+enum class MergeDrawKind : uint8_t {
+	None    = 0,
+	Prim    = 1, // DrawPrimitive
+	Indexed = 2, // DrawIndexedPrimitive
+};
+
+// Primitive counts are plain uint32 in the command stream; keep D3DPRIMITIVETYPE values here so the
+// header stays free of d3d9.h and can be unit-tested on any host.
+enum : uint32_t {
+	kPrimPointList    = 1u,
+	kPrimLineList     = 2u,
+	kPrimLineStrip    = 3u,
+	kPrimTriangleList = 4u,
+	kPrimTriangleStrip = 5u,
+	kPrimTriangleFan  = 6u,
+};
+
+// Elements (vertices or indices) consumed by a primitive count, mirroring VertCountForPrims().
+inline uint32_t MergePrimVerts(uint32_t primType, uint32_t primCount)
+{
+	switch (primType) {
+	case kPrimPointList:     return primCount;
+	case kPrimLineList:      return primCount * 2u;
+	case kPrimLineStrip:     return primCount + 1u;
+	case kPrimTriangleList:  return primCount * 3u;
+	case kPrimTriangleStrip: return primCount + 2u;
+	case kPrimTriangleFan:   return primCount + 2u;
+	default:                 return 0u;
+	}
+}
+
+// Only lists can be widened: their element ranges are independent (stride == element count).
+inline bool CanMergeListPrimitive(uint32_t primType)
+{
+	return primType == kPrimPointList || primType == kPrimLineList || primType == kPrimTriangleList;
+}
+
+struct MergeDrawState {
+	MergeDrawKind kind       = MergeDrawKind::None;
+	uint32_t     primType    = 0;
+	int32_t      baseVertex  = 0;
+	uint32_t     rangeStart  = 0; // startVertex / startIndex of the first merged draw
+	uint32_t     primCount   = 0;
+	uint32_t     minVertex   = 0;
+	uint32_t     numVertices = 0;
+	size_t       cmdOff      = 0; // offset of the CmdHeader of the emitted draw
+	uint32_t     frameSeq    = 0; // FrameCmdBuffer::FrameSeq() the draw was recorded in
+	uint32_t     emitSeq     = 0; // FrameCmdBuffer::EmitSeq() right after the draw was recorded
+	bool         fanExpanded = false;
+};
+
+struct MergeDrawResult {
+	bool     merged     = false;
+	uint32_t primCount  = 0;
+	uint32_t minVertex  = 0;
+	uint32_t numVertices = 0;
+};
+
+// Decides whether `next` extends `prev` and, if so, what the widened command payload must contain.
+inline MergeDrawResult TryMergeDraws(const MergeDrawState &prev, MergeDrawKind kind, uint32_t primType,
+                                     int32_t baseVertex, uint32_t rangeStart, uint32_t primCount,
+                                     uint32_t minVertex, uint32_t numVertices, uint32_t emitSeqNow,
+                                     uint32_t frameSeqNow, bool fanExpanded)
+{
+	MergeDrawResult r{};
+	if (prev.kind == MergeDrawKind::None || prev.kind != kind) return r;
+	if (prev.emitSeq != emitSeqNow) return r; // something else was recorded in between: state not provably equal
+	if (prev.frameSeq != frameSeqNow) return r; // a new frame restarts the stream: stale offsets are meaningless
+	if (prev.fanExpanded || fanExpanded) return r;
+	if (prev.primType != primType) return r;
+	if (!CanMergeListPrimitive(primType)) return r;
+	if (primCount == 0u || prev.primCount == 0u) return r;
+	if (primCount > 0xFFFFFFFFu - prev.primCount) return r; // primitive count overflow
+	if (kind == MergeDrawKind::Indexed && prev.baseVertex != baseVertex) return r;
+
+	const uint32_t prevElems = MergePrimVerts(primType, prev.primCount);
+	if (prevElems == 0u) return r;
+	// The next range must start exactly where the previous one ended, otherwise the merged draw would
+	// pull in elements the game never asked for.
+	if (rangeStart != prev.rangeStart + prevElems) return r;
+
+	r.merged    = true;
+	r.primCount = prev.primCount + primCount;
+	if (kind == MergeDrawKind::Indexed) {
+		// numVertices is only a hint for D3D11 and a dirty-range hint for dynamic buffers, so the union
+		// of both ranges is always safe (a superset can never drop vertices the draw reads).
+		const uint32_t prevEnd = prev.minVertex + prev.numVertices;
+		const uint32_t nextEnd = minVertex + numVertices;
+		r.minVertex   = prev.minVertex < minVertex ? prev.minVertex : minVertex;
+		const uint32_t maxEnd = prevEnd > nextEnd ? prevEnd : nextEnd;
+		r.numVertices = maxEnd >= r.minVertex ? maxEnd - r.minVertex : 0u;
+	}
+	return r;
+}
+
+} // namespace mc::gfx

@@ -4,6 +4,7 @@
 #include "../core/debug_cpu_profiler.h"
 #include "async_upload_queue.h"
 #include "d3d11_cmd_stream.h"
+#include "draw_merge.h"
 #include "d3d11_presenter.h"
 #include "d3d11_resources.h"
 #include "reset_dispatch.h"
@@ -264,6 +265,7 @@ public:
 		uint32_t im3d        = 0;
 		uint32_t passthrough = 0;
 		uint32_t worldText   = 0;
+		uint32_t merged      = 0; // draw calls folded into a preceding draw instead of being recorded
 	};
 	void                 SetRetainedCallbacks(RetainedCallbackFn flushFn, RetainedCallbackFn resetFn,
 	                                          RetainedCallbackFn flushIfTransFn = nullptr,
@@ -507,6 +509,7 @@ private:
 	bool TryReadbackFromOffscreenIso(D11Surface9 *surf, uint32_t w, uint32_t h, uint32_t rbPitch, uint8_t *rbDst, bool &outOk);
 	FrameDrawStats            m_curStats{};
 	FrameDrawStats            m_lastStats{};
+	MergeDrawState            m_mergeState{}; // last recorded draw, candidate for merging the next one into it
 
 	// Stable main target proxies (RenderWare caches GetBackBuffer(0,0) across Reset).
 	D11SwapChain9            *m_swapChain9 = nullptr;
