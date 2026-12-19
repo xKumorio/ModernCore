@@ -275,7 +275,37 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawPrimitiveUP(D3DPRIMITIVETYPE pt
 	const uint32_t vOff = cmd.AllocArena(vData, vBytes);
 	if (vOff == FrameCmdBuffer::kInvalidArenaOff) return D3D_OK;
 	++m_curStats.passthrough;
+	// Fold this immediate-mode draw into the previous one when nothing was recorded since and the arena
+	// holds both vertex spans back to back: HUD, text and menu drawing is thousands of these calls per
+	// frame, all with unchanged state between them.
+	const size_t upDrawOff = cmd.CmdBytes();
+	if (mc::g_cfg.mergeDrawsUp) {
+		const MergeUpDrawResult merged = TryMergeUpDraws(m_mergeUpState, static_cast<uint32_t>(pt), stride, vOff,
+		                                                 vBytes, primCnt, cmd.EmitSeq(), cmd.FrameSeq());
+		if (merged.merged) {
+			if (auto *prev = cmd.CmdPayloadMut<CmdDrawUP>(m_mergeUpState.cmdOff)) {
+				prev->primCount          = merged.primCount;
+				prev->vertBytes          = merged.vertBytes;
+				m_mergeUpState.primCount = merged.primCount;
+				m_mergeUpState.vertBytes = merged.vertBytes;
+				++m_curStats.merged;
+				return D3D_OK;
+			}
+		}
+	}
 	cmd.Emit(CmdOp::DrawUP, CmdDrawUP{ pt, primCnt, vOff, vBytes, stride });
+	m_mergeUpState = MergeUpDrawState{};
+	if (mc::g_cfg.mergeDrawsUp) {
+		m_mergeUpState.valid     = true;
+		m_mergeUpState.primType  = static_cast<uint32_t>(pt);
+		m_mergeUpState.stride    = stride;
+		m_mergeUpState.arenaOff  = vOff;
+		m_mergeUpState.vertBytes = vBytes;
+		m_mergeUpState.primCount = primCnt;
+		m_mergeUpState.cmdOff    = upDrawOff;
+		m_mergeUpState.emitSeq   = cmd.EmitSeq();
+		m_mergeUpState.frameSeq  = cmd.FrameSeq();
+	}
 	// Preserve m_vb[0] in CPU/executor state so RenderWare's CPU stream cache (d3d92drend.c)
 	// is never desynchronized when mods or overlays call DrawPrimitiveUP without a StateBlock.
 	return D3D_OK;

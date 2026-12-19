@@ -43,6 +43,22 @@ MergeDrawResult Try(const MergeDrawState &prev, MergeDrawKind kind, uint32_t pri
 	                     emitSeqNow, frameSeqNow, fanExpanded);
 }
 
+
+MergeUpDrawState UpPrev(uint32_t primType, uint32_t stride, uint32_t arenaOff, uint32_t vertBytes,
+                        uint32_t primCount, uint32_t emitSeq = 5u, uint32_t frameSeq = 1u, bool valid = true)
+{
+	MergeUpDrawState s{};
+	s.valid     = valid;
+	s.primType  = primType;
+	s.stride    = stride;
+	s.arenaOff  = arenaOff;
+	s.vertBytes = vertBytes;
+	s.primCount = primCount;
+	s.emitSeq   = emitSeq;
+	s.frameSeq  = frameSeq;
+	return s;
+}
+
 } // namespace
 
 int main()
@@ -189,6 +205,47 @@ int main()
 
 		const auto one = Prev(MergeDrawKind::Prim, kPrimTriangleList, 0u, 1u, 1u);
 		Check(Try(one, MergeDrawKind::Prim, kPrimTriangleList, 0, 3u, 1u).merged, "1+1 stays small and merges");
+	}
+
+
+	// --- immediate-mode (DrawPrimitiveUP) merging ------------------------------------------------
+	{
+		const auto up = UpPrev(kPrimTriangleList, 24u, 1024u, 24u * 4u, 4u);
+		const auto r  = TryMergeUpDraws(up, kPrimTriangleList, 24u, 1024u + 24u * 4u, 24u * 4u, 4u, 5u, 1u);
+		Check(r.merged && r.primCount == 8u && r.vertBytes == 24u * 8u,
+		      "contiguous arena spans with equal stride merge into one draw");
+
+		Check(!TryMergeUpDraws(up, kPrimTriangleList, 24u, 1024u + 24u * 4u + 8u, 24u * 4u, 4u, 5u, 1u).merged,
+		      "a gap in the arena (some other upload landed between) must not merge");
+
+		Check(!TryMergeUpDraws(up, kPrimTriangleList, 32u, 1024u + 24u * 4u, 32u * 4u, 4u, 5u, 1u).merged,
+		      "a different vertex stride must not merge");
+
+		Check(!TryMergeUpDraws(up, kPrimTriangleList, 24u, 1024u + 24u * 4u, 24u * 4u, 4u, 6u, 1u).merged,
+		      "a recorded command between the draws must not merge");
+
+		Check(!TryMergeUpDraws(up, kPrimTriangleList, 24u, 1024u + 24u * 4u, 24u * 4u, 4u, 5u, 2u).merged,
+		      "a new frame restarts the arena and must not merge");
+
+		Check(!TryMergeUpDraws(up, kPrimTriangleStrip, 24u, 1024u + 24u * 4u, 24u * 2u, 4u, 5u, 1u).merged,
+		      "strips carry implicit adjacency and must not merge");
+		Check(!TryMergeUpDraws(up, kPrimTriangleFan, 24u, 1024u + 24u * 4u, 24u * 4u, 4u, 5u, 1u).merged,
+		      "fans must not merge");
+
+		const auto invalid = UpPrev(kPrimTriangleList, 24u, 0u, 24u, 1u, 5u, 1u, false);
+		Check(!TryMergeUpDraws(invalid, kPrimTriangleList, 24u, 24u, 24u, 1u, 5u, 1u).merged,
+		      "an unarmed state never merges");
+
+		const auto small = UpPrev(kPrimTriangleList, 12u, 0u, 12u * 8u, 8u);
+		Check(TryMergeUpDraws(small, kPrimTriangleList, 12u, 12u * 8u, 12u * 8u, 8u, 5u, 1u).merged,
+		      "8+8 stays below the flat-sky boundary and merges");
+		const auto nine = UpPrev(kPrimTriangleList, 12u, 0u, 12u * 9u, 9u);
+		Check(!TryMergeUpDraws(nine, kPrimTriangleList, 12u, 12u * 9u, 12u * 9u, 9u, 5u, 1u).merged,
+		      "9+9 would cross the 16-primitive boundary and must not merge");
+
+		const auto giant = UpPrev(kPrimTriangleList, 4u, 0u, 0xFFFFFF00u, 0x20000000u);
+		Check(!TryMergeUpDraws(giant, kPrimTriangleList, 4u, 0xFFFFFF00u, 0x20000000u, 0x20000000u, 5u, 1u).merged,
+		      "a vertex-byte or primitive-count overflow must not merge");
 	}
 
 	if (g_failures) {

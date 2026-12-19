@@ -516,6 +516,7 @@ private:
 	FrameDrawStats            m_curStats{};
 	FrameDrawStats            m_lastStats{};
 	MergeDrawState            m_mergeState{}; // last recorded draw, candidate for merging the next one into it
+	MergeUpDrawState          m_mergeUpState{}; // same, for immediate-mode (DrawPrimitiveUP) draws
 
 	// Stable main target proxies (RenderWare caches GetBackBuffer(0,0) across Reset).
 	D11SwapChain9            *m_swapChain9 = nullptr;

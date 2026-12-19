@@ -138,4 +138,62 @@ inline MergeDrawResult TryMergeDraws(const MergeDrawState &prev, MergeDrawKind k
 	return r;
 }
 
+
+// ---------------------------------------------------------------------------------------------------
+// Immediate-mode draws (DrawPrimitiveUP) take a different route: the proxy copies the caller's vertices
+// into the command-stream arena and replays them from a shared streaming vertex buffer, so there is no
+// vertex/index buffer to compare. What makes two of them mergeable is the arena itself: the recorder
+// appends vertices in call order, so "the next draw starts exactly where the previous one ended" is the
+// same proof of adjacency the buffer path uses with index ranges, and the replayed draw reads one
+// contiguous vertex span instead of two.
+//
+// This is where the overlay-heavy frames live: HUD, text, radar and menu drawing is thousands of
+// immediate-mode calls per frame, most of them with unchanged state between them.
+// ---------------------------------------------------------------------------------------------------
+struct MergeUpDrawState {
+	bool     valid     = false;
+	uint32_t primType  = 0;
+	uint32_t stride    = 0;
+	uint32_t arenaOff  = 0; // arena offset of the first merged draw's vertices
+	uint32_t vertBytes = 0;
+	uint32_t primCount = 0;
+	size_t   cmdOff    = 0;
+	uint32_t frameSeq  = 0;
+	uint32_t emitSeq   = 0;
+};
+
+struct MergeUpDrawResult {
+	bool     merged     = false;
+	uint32_t primCount  = 0;
+	uint32_t vertBytes  = 0;
+};
+
+inline MergeUpDrawResult TryMergeUpDraws(const MergeUpDrawState &prev, uint32_t primType, uint32_t stride,
+                                         uint32_t arenaOff, uint32_t vertBytes, uint32_t primCount,
+                                         uint32_t emitSeqNow, uint32_t frameSeqNow)
+{
+	MergeUpDrawResult r{};
+	if (!prev.valid) return r;
+	if (prev.emitSeq != emitSeqNow) return r;  // something else was recorded in between
+	if (prev.frameSeq != frameSeqNow) return r; // new frame: arena offsets restart
+	if (prev.primType != primType || prev.stride != stride) return r;
+	if (stride == 0u) return r;
+	if (!CanMergeListPrimitive(primType)) return r;
+	if (primCount == 0u || prev.primCount == 0u || vertBytes == 0u) return r;
+	if (primCount > 0xFFFFFFFFu - prev.primCount) return r;
+	if (vertBytes > 0xFFFFFFFFu - prev.vertBytes) return r;
+	// The vertices of the next draw must begin exactly where the previous draw's vertices ended:
+	// anything else would either drop vertices or replay bytes the game never submitted here.
+	if (arenaOff != prev.arenaOff + prev.vertBytes) return r;
+
+	const uint32_t mergedPrims = prev.primCount + primCount;
+	const bool mergedClass = IsFlatSkyGradClass(mergedPrims);
+	if (mergedClass != IsFlatSkyGradClass(prev.primCount) || mergedClass != IsFlatSkyGradClass(primCount)) return r;
+
+	r.merged    = true;
+	r.primCount = mergedPrims;
+	r.vertBytes = prev.vertBytes + vertBytes;
+	return r;
+}
+
 } // namespace mc::gfx
