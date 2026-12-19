@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "retained_gpu.h"
+#include "frustum_cull.h"
 #include "../core/debug_session.h"
 #include "../core/log.h"
 #include "../core/render_debug.h"
@@ -51,16 +52,6 @@ float BitCastU32ToFloat(uint32_t u)
 	float f = 0.0f;
 	memcpy(&f, &u, sizeof(f));
 	return f;
-}
-
-bool SmallSphereInFrustum(const float s[4], const float planes[6][4])
-{
-	const float r = s[3] + 0.5f;
-	for (int i = 0; i < 6; ++i) {
-		if (planes[i][0] * s[0] + planes[i][1] * s[1] + planes[i][2] * s[2] + planes[i][3] < -r)
-			return false;
-	}
-	return true;
 }
 
 } // namespace
@@ -818,15 +809,17 @@ void RetainedGpuRenderer::DrawDirectSmallPass(const FrameCB &baseCb, const std::
 
 	RigidBindState st{}; st.curDs = ds;
 	const size_t nRefs = refs.size();
+	FrustumSse cull;
+	cull.Build(baseCb.frustumPlanes);
 	for (size_t i = 0; i < nRefs; ) {
 		const TransDrawRef &r = refs[i];
-		if (!m_recordingReplayCl && !SmallSphereInFrustum(r.boundSphere, baseCb.frustumPlanes)) { ++i; continue; }
+		if (!m_recordingReplayCl && !cull.Test(r.boundSphere)) { ++i; continue; }
 		uint32_t run = 1u;
 		while (i + run < nRefs) {
 			const TransDrawRef &nx = refs[i + run];
 			if (nx.sortOrder != r.sortOrder + run || nx.baseVertex != r.baseVertex || nx.indexStart != r.indexStart || nx.indexCount != r.indexCount ||
 			    nx.cullMode != r.cullMode || nx.bucketId != r.bucketId || nx.singleSrv != r.singleSrv || nx.envSrv != r.envSrv || nx.carShader != r.carShader) break;
-			if (!m_recordingReplayCl && !SmallSphereInFrustum(nx.boundSphere, baseCb.frustumPlanes)) break;
+			if (!m_recordingReplayCl && !cull.Test(nx.boundSphere)) break;
 			++run;
 		}
 		BindRigidMaterialState(st, r.cullMode, r.bucketId, r.singleSrv, r.envSrv, r.carShader, opaqueEarlyZ);

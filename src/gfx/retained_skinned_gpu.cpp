@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "retained_gpu.h"
+#include "frustum_cull.h"
 #include "d3d11_shaders.h"
 #include "../input/camera_1000hz.h"
 #include "../retained/local_live_pose.h"
@@ -34,17 +35,6 @@ void MergeBoundSpheresSk(float dst[4], const float src[4])
 	dst[1] += dy * t;
 	dst[2] += dz * t;
 	dst[3]  = newR;
-}
-
-bool SphereInFrustumSk(const float s[4], const float planes[6][4])
-{
-	if (s[3] <= 0.0f) return true;
-	const float r = s[3] + 0.5f;
-	for (int i = 0; i < 6; ++i) {
-		if (planes[i][0] * s[0] + planes[i][1] * s[1] + planes[i][2] * s[2] + planes[i][3] < -r)
-			return false;
-	}
-	return true;
 }
 
 } // namespace
@@ -297,6 +287,8 @@ void RetainedGpuRenderer::DrawSkinnedRuns(const RetainedFrameEnv &env, const std
 	m_ctx->PSSetSamplers(0, 1, &smp);
 
 	bool anyLocalPedRun = false;
+	FrustumSse cull;
+	cull.Build(cb.frustumPlanes);
 	for (const SkinnedInstRun &r : runs) {
 		if (r.indexCount != 0 && r.instanceCount != 0 && r.isLocalPed != 0u) { anyLocalPedRun = true; break; }
 	}
@@ -341,7 +333,9 @@ void RetainedGpuRenderer::DrawSkinnedRuns(const RetainedFrameEnv &env, const std
 			continue;
 		}
 		const bool useLocalLive = hasLiveLocalPed && (r.isLocalPed != 0u);
-		if (!useLocalLive && !SphereInFrustumSk(r.boundSphere, cb.frustumPlanes)) {
+		// Degenerate spheres (radius <= 0) were always treated as visible by the old helper, so keep
+		// that rule here instead of letting the shared test cull them.
+		if (!useLocalLive && r.boundSphere[3] > 0.0f && !cull.Test(r.boundSphere)) {
 			if (m_traceSkin) m_skinTrace.culled += r.instanceCount;
 			continue;
 		}
