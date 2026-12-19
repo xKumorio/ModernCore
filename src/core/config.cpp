@@ -88,6 +88,9 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Hardware Hi-Z occlusion culling skips hidden geometry behind walls and buildings\r\n"
 			"HiZCulling=%u\r\n"
 			"\r\n"
+			"; Fold adjacent same-state draws into one draw call (less CPU and driver overhead; 1 = on [default])\r\n"
+			"MergeDraws=%u\r\n"
+			"\r\n"
 			"; Native D3D11 HBAO+ Ambient Occlusion (0 = off [default], 1 = medium, 2 = high / NVIDIA Inspector look)\r\n"
 			"AmbientOcclusion=%u\r\n"
 			"\r\n"
@@ -160,7 +163,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Language: 0 = Russian (default), 1 = English, 2 = Chinese\r\n"
 			"Language=%u\r\n"
 			"English=%u\r\n"
-			"ConfigVersion=22\r\n",
+			"ConfigVersion=23\r\n",
 			g_cfg.enabled ? 1u : 0u,
 			g_cfg.allowTearing ? 1u : 0u,
 			g_cfg.asyncPresent ? 1u : 0u,
@@ -173,6 +176,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.retainedDynamic ? 1u : 0u,
 			g_cfg.retainedIm3D ? 1u : 0u,
 			g_cfg.hiZCulling ? 1u : 0u,
+			g_cfg.mergeDraws ? 1u : 0u,
 			g_cfg.ambientOcclusion,
 			g_cfg.shaderFog ? 1u : 0u,
 			g_cfg.decoupledTick ? 1u : 0u,
@@ -238,6 +242,9 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"\r\n"
 			"; Отсечение невидимых объектов за стенами и зданиями силами видеокарты (Hi-Z)\r\n"
 			"HiZCulling=%u\r\n"
+			"\r\n"
+			"; Склейка подряд идущих draw call с одинаковым состоянием в один вызов (меньше нагрузки на CPU и драйвер; 1 = вкл [по умолчанию])\r\n"
+			"MergeDraws=%u\r\n"
 			"\r\n"
 			"; Встроенный D3D11 HBAO+ Ambient Occlusion (0 = выкл [по умолчанию], 1 = средний, 2 = высокий как NVIDIA AO)\r\n"
 			"AmbientOcclusion=%u\r\n"
@@ -311,7 +318,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Язык интерфейса: 0 = Русский (по умолчанию), 1 = English, 2 = 中文\r\n"
 			"Language=%u\r\n"
 			"English=%u\r\n"
-			"ConfigVersion=22\r\n",
+			"ConfigVersion=23\r\n",
 			g_cfg.enabled ? 1u : 0u,
 			g_cfg.allowTearing ? 1u : 0u,
 			g_cfg.asyncPresent ? 1u : 0u,
@@ -324,6 +331,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.retainedDynamic ? 1u : 0u,
 			g_cfg.retainedIm3D ? 1u : 0u,
 			g_cfg.hiZCulling ? 1u : 0u,
+			g_cfg.mergeDraws ? 1u : 0u,
 			g_cfg.ambientOcclusion,
 			g_cfg.shaderFog ? 1u : 0u,
 			g_cfg.decoupledTick ? 1u : 0u,
@@ -580,6 +588,11 @@ void LoadConfig()
 	}
 	if (cfgVer < 22u) {
 		// Remove ForcedLevel from user INI (engine tier is managed automatically by Boot Sentinel).
+		migrated = true;
+	}
+	if (cfgVer < 23u) {
+		// Write the MergeDraws knob into existing INIs; before it was read-only, so a user who turned it
+		// off lost the setting on the next rewrite.
 		migrated = true;
 	}
 
