@@ -445,8 +445,10 @@ ID3D11SamplerState *D3D11Executor::GetSamplerState(uint32_t s)
 	// INI-only global bias on top of the game's own per-sampler value. Positive bias samples coarser
 	// mips: less texture bandwidth on GPU-bound scenes, softer ground textures. Default 0 keeps D3D9 exact.
 	if (mc::g_cfg.lodBias != 0.0f) biasF += mc::g_cfg.lodBias;
-	if (biasF < -8.0f) biasF = -8.0f;
-	if (biasF >  8.0f) biasF =  8.0f;
+	// NaN-safe: D3DSAMP_MIPMAPLODBIAS carries float bit patterns, and a comparison-based clamp lets NaN
+	// through to the sampler (where it can poison the whole sampler state). Reject anything non-finite.
+	if (!(biasF >= -8.0f)) biasF = (biasF < 0.0f) ? -8.0f : 0.0f; // -inf -> -8, NaN -> 0
+	else if (biasF > 8.0f) biasF = 8.0f;                           // +inf -> 8
 	const int32_t qBias = static_cast<int32_t>(biasF * 4.0f + (biasF >= 0.0f ? 0.5f : -0.5f));
 	const uint32_t maxMip = (std::min)(15u, static_cast<uint32_t>(m_smp[s][D3DSAMP_MAXMIPLEVEL]));
 	const uint32_t addrU  = m_smp[s][D3DSAMP_ADDRESSU] & 7u;

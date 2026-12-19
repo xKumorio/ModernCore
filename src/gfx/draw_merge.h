@@ -54,6 +54,19 @@ inline uint32_t MergePrimVerts(uint32_t primType, uint32_t primCount)
 	}
 }
 
+// D3D11Executor::BindPipelineForDraw() classifies a z-less, unlit, untextured TRIANGLELIST with at most
+// this many primitives as a flat sky-gradient curtain and keeps the sim view for it instead of handing it
+// the live 1000 Hz camera. The class is a function of primCount, so a merge that pushes the count over the
+// boundary would silently reclassify the draw and change the view matrix in Replay. Both halves and the
+// merged result therefore have to land in the same bucket - the constant is shared with the executor so
+// the two can never drift apart.
+constexpr uint32_t kFlatSkyGradMaxPrims = 16u;
+
+inline bool IsFlatSkyGradClass(uint32_t primCount)
+{
+	return primCount > 0u && primCount <= kFlatSkyGradMaxPrims;
+}
+
 // Only lists can be widened: their element ranges are independent (stride == element count).
 inline bool CanMergeListPrimitive(uint32_t primType)
 {
@@ -104,8 +117,15 @@ inline MergeDrawResult TryMergeDraws(const MergeDrawState &prev, MergeDrawKind k
 	// pull in elements the game never asked for.
 	if (rangeStart != prev.rangeStart + prevElems) return r;
 
+	// Render-class guard: the merged draw must classify exactly like both of its halves. All other terms
+	// of the executor's classification (topology, texture stage 0, Z/ZWrite/Lighting) are already equal by
+	// construction here - only primCount can cross a boundary.
+	const uint32_t mergedPrims = prev.primCount + primCount;
+	const bool mergedClass = IsFlatSkyGradClass(mergedPrims);
+	if (mergedClass != IsFlatSkyGradClass(prev.primCount) || mergedClass != IsFlatSkyGradClass(primCount)) return r;
+
 	r.merged    = true;
-	r.primCount = prev.primCount + primCount;
+	r.primCount = mergedPrims;
 	if (kind == MergeDrawKind::Indexed) {
 		// numVertices is only a hint for D3D11 and a dirty-range hint for dynamic buffers, so the union
 		// of both ranges is always safe (a superset can never drop vertices the draw reads).

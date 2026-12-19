@@ -468,13 +468,20 @@ void LoadConfig()
 	g_cfg.retainedDynamic   = getBool("RetainedDynamic", 1);
 	g_cfg.retainedIm3D      = getBool("RetainedIm3D", 1);
 	g_cfg.hiZCulling        = getBool("HiZCulling", 1);
-	g_cfg.mergeDraws        = getBool("MergeDraws", 1);
+	g_cfg.mergeDraws        = getBool("MergeDraws", 0);
 	{
 		// INI-only float knob: not written into the generated file, so existing configs keep 0.0 (exact D3D9 LOD).
 		char biasBuf[32] = {};
 		GetPrivateProfileStringA("ModernCore", "LodBias", "0", biasBuf, sizeof(biasBuf), g_iniPath);
-		const float bias = static_cast<float>(atof(biasBuf));
-		g_cfg.lodBias = (bias > 3.0f) ? 3.0f : ((bias < -3.0f) ? -3.0f : bias);
+		// atof happily yields NaN for junk ("nan", "abc") and every comparison against NaN is false, so a
+		// plain range clamp would pass it straight through to the sampler. Fall back to the exact D3D9
+		// result unless the parsed value is provably inside the range.
+		const float raw = static_cast<float>(atof(biasBuf));
+		float bias = 0.0f;
+		if (raw >= -3.0f && raw <= 3.0f) bias = raw;
+		else if (raw > 3.0f) bias = 3.0f;
+		else if (raw < -3.0f) bias = -3.0f;
+		g_cfg.lodBias = bias;
 	}
 	g_cfg.ambientOcclusion  = static_cast<uint32_t>(GetPrivateProfileIntA("ModernCore", "AmbientOcclusion", 0, g_iniPath));
 	if (g_cfg.ambientOcclusion > 2u) g_cfg.ambientOcclusion = 2u;

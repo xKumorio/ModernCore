@@ -162,6 +162,35 @@ int main()
 		      "a primitive count overflow blocks merging");
 	}
 
+	// --- render-class boundary: the executor keeps the sim view for a z-less, unlit, untextured
+	// TRIANGLELIST of at most kFlatSkyGradMaxPrims primitives. A merge must never push a draw across it,
+	// otherwise Replay hands the merged draw the live camera and the view matrix changes.
+	{
+		Check(IsFlatSkyGradClass(1u) && IsFlatSkyGradClass(8u) && IsFlatSkyGradClass(16u),
+		      "flat-sky class covers 1..16 primitives");
+		Check(!IsFlatSkyGradClass(0u) && !IsFlatSkyGradClass(17u) && !IsFlatSkyGradClass(4096u),
+		      "flat-sky class excludes 0 and everything above the boundary");
+
+		const auto eight = Prev(MergeDrawKind::Prim, kPrimTriangleList, 0u, 8u, 1u);
+		const auto ok = Try(eight, MergeDrawKind::Prim, kPrimTriangleList, 0, 24u, 8u);
+		Check(ok.merged && ok.primCount == 16u, "8+8 stays on the small side of the boundary and merges");
+
+		const auto nine = Prev(MergeDrawKind::Prim, kPrimTriangleList, 0u, 9u, 1u);
+		const auto crosses = Try(nine, MergeDrawKind::Prim, kPrimTriangleList, 0, 27u, 9u);
+		Check(!crosses.merged, "9+9 would cross the 16-primitive boundary and must not merge");
+
+		const auto sixteen = Prev(MergeDrawKind::Prim, kPrimTriangleList, 0u, 16u, 1u);
+		Check(!Try(sixteen, MergeDrawKind::Prim, kPrimTriangleList, 0, 48u, 1u).merged,
+		      "16+1 leaves the small side and must not merge");
+
+		const auto big = Prev(MergeDrawKind::Prim, kPrimTriangleList, 0u, 20u, 1u);
+		const auto bigOk = Try(big, MergeDrawKind::Prim, kPrimTriangleList, 0, 60u, 20u);
+		Check(bigOk.merged, "20+20 stays on the large side of the boundary and merges");
+
+		const auto one = Prev(MergeDrawKind::Prim, kPrimTriangleList, 0u, 1u, 1u);
+		Check(Try(one, MergeDrawKind::Prim, kPrimTriangleList, 0, 3u, 1u).merged, "1+1 stays small and merges");
+	}
+
 	if (g_failures) {
 		printf("draw merge: %d failure(s)\n", g_failures);
 		return 1;
