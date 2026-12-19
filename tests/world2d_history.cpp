@@ -101,6 +101,15 @@ int main()
 	collector.ResetFrame();
 	check(!label(), "discard label history across a disabled frame");
 	check(!label(1920), "discard screen positions across a viewport resize");
+	collector.RecordCalcScreenAnchor(0.0f, 0.0f, 5.0f, 280.0f, 150.0f, 5.0f);
+	collector.RecordCalcScreenAnchor(0.0f, 0.0f, 5.0f, 320.0f, 150.0f, 5.0f);
+	submit(1920);
+	check(label(1920) && sink.first.prevScreenPos[0] == 320.0f,
+	      "preserve first history match when two anchors have zero distance");
+	collector.RecordCalcScreenAnchor(0.6f, 0.0f, 5.0f, 240.0f, 150.0f, 5.0f);
+	submit(1920);
+	check((sink.first.flags & 0x10u) != 0u && sink.first.prevScreenPos[0] == 200.0f,
+	      "preserve nonzero history matches across world grid cells");
 	collector.Shutdown();
 
 	static mc::gfx::World2DReproj render;

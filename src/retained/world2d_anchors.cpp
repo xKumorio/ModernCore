@@ -320,12 +320,18 @@ bool World2DAnchorCollector::FindPrevCalcAnchor(float wx, float wy, float wz,
 	const int gx = static_cast<int>(floorf(wx * 2.0f));
 	const int gy = static_cast<int>(floorf(wy * 2.0f));
 	const int gz = static_cast<int>(floorf(wz * 2.0f));
+	// The masked XOR hash allows each X contribution to be reused without changing bucket order.
+	const uint32_t xBuckets[] = {
+		Hash3DCell(gx - 2, 0, 0), Hash3DCell(gx - 1, 0, 0), Hash3DCell(gx, 0, 0),
+		Hash3DCell(gx + 1, 0, 0), Hash3DCell(gx + 2, 0, 0)
+	};
 	float bestD2 = 0.75f * 0.75f; // up to 0.75m/tick (covers fast-running peds while rejecting unrelated neighbors)
-	bool found = false;
+	const PrevCalcEntry *best = nullptr;
 	for (int dz = -2; dz <= 2; ++dz) {
 		for (int dy = -2; dy <= 2; ++dy) {
-			for (int dx = -2; dx <= 2; ++dx) {
-				const uint32_t b = Hash3DCell(gx + dx, gy + dy, gz + dz);
+			const uint32_t yz = Hash3DCell(0, gy + dy, gz + dz);
+			for (const uint32_t x : xBuckets) {
+				const uint32_t b = x ^ yz;
 				if (g.gen[b] != g.curGen) continue;
 				for (uint16_t k = g.head[b]; k != 0u; k = g.next[k]) {
 					const auto &p = m_prevCalcAnchors[k - 1u];
@@ -333,16 +339,20 @@ bool World2DAnchorCollector::FindPrevCalcAnchor(float wx, float wy, float wz,
 					const float d2 = ox * ox + oy * oy + oz * oz;
 					if (d2 < bestD2) {
 						bestD2 = d2;
-						outPrevWorld[0] = p.worldPos[0]; outPrevWorld[1] = p.worldPos[1]; outPrevWorld[2] = p.worldPos[2];
-						outPrevScreen[0] = p.screenPos[0]; outPrevScreen[1] = p.screenPos[1];
-						found = true;
+					best = &p;
+					if (d2 == 0.0f)
+						goto matched;
 					}
 				}
 			}
 		}
 	}
+matched:
 	outDistSq = bestD2;
-	return found;
+	if (!best) return false;
+	memcpy(outPrevWorld, best->worldPos, sizeof(best->worldPos));
+	memcpy(outPrevScreen, best->screenPos, sizeof(best->screenPos));
+	return true;
 }
 
 void World2DAnchorCollector::FinalizeAndSubmit(mc::gfx::ProxyD3D11Device9 *dev,
