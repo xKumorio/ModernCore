@@ -39,7 +39,10 @@ inline uint32_t FloatSortBits(float f)
 // key inverts the distance part: sorting ascending ends up ordering near-to-far as descending.
 inline uint64_t BackToFrontKey(float distSq, uint32_t sortOrder)
 {
-	return (static_cast<uint64_t>(~FloatSortBits(distSq)) << 32) | sortOrder;
+	// Invert in 32-bit and widen afterwards: `~` on an expression that is then widened trips MSVC
+	// C4319 ("zero extending uint32_t to uint64_t"), which /WX turns into an error.
+	const uint32_t invDist = ~FloatSortBits(distSq);
+	return (static_cast<uint64_t>(invDist) << 32) | static_cast<uint64_t>(sortOrder);
 }
 
 // Below this many refs the radix passes cost more than a comparison sort of an already packed key.
