@@ -511,17 +511,19 @@ void RetainedGpuRenderer::SortCutoutBackToFront(std::vector<TransDrawRef> &refs,
 {
 	const size_t n = refs.size();
 	if (n <= 1u) return;
-	struct SortKey { float distSq; uint32_t idx; };
+	// sortOrder travels inside the key: the comparator then never chases refs[] through memory, which is
+	// what made this sort indirection-bound on scenes with thousands of cutout refs. Same total order.
+	struct SortKey { float distSq; uint32_t sortOrder; uint32_t idx; };
 	static thread_local std::vector<SortKey> keys;
 	static thread_local std::vector<TransDrawRef> tmp;
 	keys.resize(n);
 	for (size_t i = 0; i < n; ++i) {
 		const float dx = refs[i].boundSphere[0] - camPos[0], dy = refs[i].boundSphere[1] - camPos[1], dz = refs[i].boundSphere[2] - camPos[2];
-		keys[i] = { dx * dx + dy * dy + dz * dz, static_cast<uint32_t>(i) };
+		keys[i] = { dx * dx + dy * dy + dz * dz, refs[i].sortOrder, static_cast<uint32_t>(i) };
 	}
-	std::sort(keys.begin(), keys.end(), [&](const SortKey &a, const SortKey &b) {
+	std::sort(keys.begin(), keys.end(), [](const SortKey &a, const SortKey &b) {
 		if (a.distSq != b.distSq) return a.distSq > b.distSq;
-		return refs[a.idx].sortOrder < refs[b.idx].sortOrder;
+		return a.sortOrder < b.sortOrder;
 	});
 	tmp.resize(n);
 	for (size_t i = 0; i < n; ++i) tmp[i] = refs[keys[i].idx];
