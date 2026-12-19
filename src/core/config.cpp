@@ -468,6 +468,7 @@ void LoadConfig()
 	g_cfg.retainedDynamic   = getBool("RetainedDynamic", 1);
 	g_cfg.retainedIm3D      = getBool("RetainedIm3D", 1);
 	g_cfg.hiZCulling        = getBool("HiZCulling", 1);
+	g_cfg.mergeDraws        = getBool("MergeDraws", 1);
 	g_cfg.ambientOcclusion  = static_cast<uint32_t>(GetPrivateProfileIntA("ModernCore", "AmbientOcclusion", 0, g_iniPath));
 	if (g_cfg.ambientOcclusion > 2u) g_cfg.ambientOcclusion = 2u;
 	g_cfg.shaderFog         = getBool("ShaderFog", 1);

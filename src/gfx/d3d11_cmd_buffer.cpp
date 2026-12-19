@@ -177,6 +177,8 @@ void FrameCmdBuffer::Reset(uint32_t newSeq)
 	m_storageFailure = false;
 	const size_t prevArena = m_arenaBytes;
 	m_cmdBytes = 0; m_arenaBytes = 0; m_frameSeq = newSeq; m_motionDeltas.clear(); m_retainedDraws.clear();
+	// Restart the emit sequence so merge offsets recorded against the previous frame can never match.
+	m_emitSeq = 0;
 	// Shrink transient spikes > 16 MB back to 4 MB only after 120 small frames (avoids CEF realloc thrash).
 	if (m_arenaCap > 16u * 1024u * 1024u && prevArena <= 8u * 1024u * 1024u) {
 		if (++m_arenaSmallStreak >= 120u) {

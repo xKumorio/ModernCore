@@ -4,12 +4,20 @@
 #include "../core/debug_diag.h"
 #include "../core/gta_addrs.h"
 #include "../core/log.h"
+#include "../core/config.h"
 
 #include <math.h>
 #include <string.h>
 #include <vector>
 
 namespace mc::gfx {
+
+static_assert(mc::gfx::kPrimPointList     == static_cast<uint32_t>(D3DPT_POINTLIST),     "draw_merge primitive ids must match d3d9.h");
+static_assert(mc::gfx::kPrimLineList      == static_cast<uint32_t>(D3DPT_LINELIST),      "draw_merge primitive ids must match d3d9.h");
+static_assert(mc::gfx::kPrimLineStrip     == static_cast<uint32_t>(D3DPT_LINESTRIP),     "draw_merge primitive ids must match d3d9.h");
+static_assert(mc::gfx::kPrimTriangleList  == static_cast<uint32_t>(D3DPT_TRIANGLELIST),  "draw_merge primitive ids must match d3d9.h");
+static_assert(mc::gfx::kPrimTriangleStrip == static_cast<uint32_t>(D3DPT_TRIANGLESTRIP), "draw_merge primitive ids must match d3d9.h");
+static_assert(mc::gfx::kPrimTriangleFan   == static_cast<uint32_t>(D3DPT_TRIANGLEFAN),   "draw_merge primitive ids must match d3d9.h");
 
 namespace {
 
@@ -69,7 +77,32 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawPrimitive(D3DPRIMITIVETYPE pt, 
 			m_vb[s]->FlushForDraw(cmd, fid, needStart, needEnd);
 		}
 	}
+	// Fold this draw into the previous one when nothing was recorded since: identical state and an
+	// adjacent vertex range mean the two draws rasterise exactly the primitives one merged draw would.
+	const size_t drawOff = cmd.CmdBytes();
+	if (mc::g_cfg.mergeDraws) {
+		const auto merged = TryMergeDraws(m_mergeState, MergeDrawKind::Prim, static_cast<uint32_t>(pt), 0,
+		                                  startV, primCnt, 0u, 0u, cmd.EmitSeq(), cmd.FrameSeq(), false);
+		if (merged.merged) {
+			if (auto *prev = cmd.CmdPayloadMut<CmdDrawPrim>(m_mergeState.cmdOff)) {
+				prev->primCount        = merged.primCount;
+				m_mergeState.primCount = merged.primCount;
+				++m_curStats.merged;
+				return D3D_OK;
+			}
+		}
+	}
 	cmd.Emit(CmdOp::DrawPrim, CmdDrawPrim{ pt, startV, primCnt });
+	m_mergeState = MergeDrawState{};
+	if (mc::g_cfg.mergeDraws) {
+		m_mergeState.kind       = MergeDrawKind::Prim;
+		m_mergeState.primType   = static_cast<uint32_t>(pt);
+		m_mergeState.rangeStart = startV;
+		m_mergeState.primCount  = primCnt;
+		m_mergeState.cmdOff     = drawOff;
+		m_mergeState.emitSeq    = cmd.EmitSeq();
+		m_mergeState.frameSeq   = cmd.FrameSeq();
+	}
 	return D3D_OK;
 }
 
@@ -183,7 +216,42 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawIndexedPrimitive(D3DPRIMITIVETY
 			}
 		}
 	}
+	// Same fold as DrawPrimitive, with the index range adjacency check and the union of the vertex hints.
+	// Fans are already expanded into the arena (fanOff valid) and strips carry implicit adjacency, so the
+	// predicate in draw_merge.h excludes both.
+	const size_t drawOff     = cmd.CmdBytes();
+	const bool   fanExpanded = (fanOff != FrameCmdBuffer::kInvalidArenaOff);
+	if (mc::g_cfg.mergeDraws) {
+		const auto merged = TryMergeDraws(m_mergeState, MergeDrawKind::Indexed, static_cast<uint32_t>(pt), baseV,
+		                                  startI, primCnt, minV, numV, cmd.EmitSeq(), cmd.FrameSeq(), fanExpanded);
+		if (merged.merged) {
+			if (auto *prev = cmd.CmdPayloadMut<CmdDrawIndexed>(m_mergeState.cmdOff)) {
+				prev->primCount          = merged.primCount;
+				prev->minVertex          = merged.minVertex;
+				prev->numVertices        = merged.numVertices;
+				m_mergeState.primCount   = merged.primCount;
+				m_mergeState.minVertex   = merged.minVertex;
+				m_mergeState.numVertices = merged.numVertices;
+				++m_curStats.merged;
+				return D3D_OK;
+			}
+		}
+	}
 	cmd.Emit(CmdOp::DrawIndexed, CmdDrawIndexed{ pt, baseV, minV, numV, startI, primCnt, fanOff, fanBytes });
+	m_mergeState = MergeDrawState{};
+	if (mc::g_cfg.mergeDraws) {
+		m_mergeState.kind        = MergeDrawKind::Indexed;
+		m_mergeState.primType    = static_cast<uint32_t>(pt);
+		m_mergeState.baseVertex  = baseV;
+		m_mergeState.rangeStart  = startI;
+		m_mergeState.primCount   = primCnt;
+		m_mergeState.minVertex   = minV;
+		m_mergeState.numVertices = numV;
+		m_mergeState.cmdOff      = drawOff;
+		m_mergeState.emitSeq     = cmd.EmitSeq();
+		m_mergeState.frameSeq    = cmd.FrameSeq();
+		m_mergeState.fanExpanded = fanExpanded;
+	}
 	return D3D_OK;
 }
 

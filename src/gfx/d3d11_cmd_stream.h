@@ -144,6 +144,22 @@ public:
 		hdr->size = static_cast<uint16_t>(total);
 		memcpy(hdr + 1, &payload, sizeof(T));
 		m_cmdBytes += total;
+		++m_emitSeq;
+	}
+
+	// Monotonic counter of recorded commands. Draw merging uses it as the state-equality proof: if it
+	// did not move between two draws, no setter, upload or target change was recorded in between.
+	uint32_t EmitSeq() const { return m_emitSeq; }
+
+	// Mutable payload of an already recorded command, for widening a draw in place. Returns nullptr if
+	// the offset or the payload size does not match, so a stale offset can never corrupt the stream.
+	template <typename T>
+	T *CmdPayloadMut(size_t cmdOff)
+	{
+		if (cmdOff > m_cmdBytes || m_cmdBytes - cmdOff < sizeof(CmdHeader) + sizeof(T)) return nullptr;
+		auto *hdr = reinterpret_cast<CmdHeader *>(m_cmdData + cmdOff);
+		if (hdr->size != static_cast<uint16_t>(sizeof(CmdHeader) + sizeof(T))) return nullptr;
+		return reinterpret_cast<T *>(hdr + 1);
 	}
 
 	const uint8_t *CmdData() const { return m_cmdData; }
@@ -192,6 +208,7 @@ private:
 
 	uint8_t                 *m_cmdData  = nullptr;
 	size_t                   m_cmdBytes = 0;
+	uint32_t                 m_emitSeq  = 0;
 	size_t                   m_cmdCap   = 0;
 	uint8_t                 *m_arena      = nullptr;
 	size_t                   m_arenaBytes = 0;

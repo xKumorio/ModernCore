@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_cmd_stream.h"
+#include "draw_merge.h"
 #include "d3d9_halfpx.h"
 #include "../core/config.h"
 #include "../input/camera_1000hz.h"
@@ -363,7 +364,7 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 		// (never hijack offscreen 3D RTs, and keep flat simView-aligned sky gradient curtains fullscreen!).
 		const bool onMainRt = (!m_execMainRtv || m_curRtv == m_execMainRtv);
 		const bool isFlatSkyGrad = (!m_rs[D3DRS_ZENABLE] && !m_rs[D3DRS_ZWRITEENABLE] && !m_rs[D3DRS_LIGHTING] &&
-		                            !m_texRes[0] && primType == D3DPT_TRIANGLELIST && primCount > 0u && primCount <= 16u);
+		                            !m_texRes[0] && primType == D3DPT_TRIANGLELIST && IsFlatSkyGradClass(primCount));
 		const bool useLiveView = (!isRhw && !isFlatSkyGrad && (onMainRt || m_world2d.MatchesMain3DCam(m_curRtW, m_curRtH, m_view, m_proj)) &&
 		                          m_replayLiveView && IsPerspective3DProj(m_proj) && !IsIdentityMat(m_view));
 		m_boundFfpUsedLiveView = useLiveView;
