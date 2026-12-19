@@ -4,6 +4,7 @@
 #include "../core/debug_diag.h"
 #include "../core/debug_session.h"
 #include "../core/log.h"
+#include "../core/config.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -177,6 +178,8 @@ void FrameCmdBuffer::Reset(uint32_t newSeq)
 	m_storageFailure = false;
 	const size_t prevArena = m_arenaBytes;
 	m_cmdBytes = 0; m_arenaBytes = 0; m_frameSeq = newSeq; m_motionDeltas.clear(); m_retainedDraws.clear();
+	// Restart the emit sequence so merge offsets recorded against the previous frame can never match.
+	m_emitSeq = 0;
 	// Shrink transient spikes > 16 MB back to 4 MB only after 120 small frames (avoids CEF realloc thrash).
 	if (m_arenaCap > 16u * 1024u * 1024u && prevArena <= 8u * 1024u * 1024u) {
 		if (++m_arenaSmallStreak >= 120u) {
@@ -439,6 +442,9 @@ ID3D11SamplerState *D3D11Executor::GetSamplerState(uint32_t s)
 	const uint32_t maxAniso = (std::min)(anisoCap, (std::max)(1u, static_cast<uint32_t>(m_smp[s][D3DSAMP_MAXANISOTROPY])));
 	float biasF = 0.0f;
 	memcpy(&biasF, &m_smp[s][D3DSAMP_MIPMAPLODBIAS], 4);
+	// INI-only global bias on top of the game's own per-sampler value. Positive bias samples coarser
+	// mips: less texture bandwidth on GPU-bound scenes, softer ground textures. Default 0 keeps D3D9 exact.
+	if (mc::g_cfg.lodBias != 0.0f) biasF += mc::g_cfg.lodBias;
 	if (biasF < -8.0f) biasF = -8.0f;
 	if (biasF >  8.0f) biasF =  8.0f;
 	const int32_t qBias = static_cast<int32_t>(biasF * 4.0f + (biasF >= 0.0f ? 0.5f : -0.5f));

@@ -469,6 +469,13 @@ void LoadConfig()
 	g_cfg.retainedIm3D      = getBool("RetainedIm3D", 1);
 	g_cfg.hiZCulling        = getBool("HiZCulling", 1);
 	g_cfg.mergeDraws        = getBool("MergeDraws", 1);
+	{
+		// INI-only float knob: not written into the generated file, so existing configs keep 0.0 (exact D3D9 LOD).
+		char biasBuf[32] = {};
+		GetPrivateProfileStringA("ModernCore", "LodBias", "0", biasBuf, sizeof(biasBuf), g_iniPath);
+		const float bias = static_cast<float>(atof(biasBuf));
+		g_cfg.lodBias = (bias > 3.0f) ? 3.0f : ((bias < -3.0f) ? -3.0f : bias);
+	}
 	g_cfg.ambientOcclusion  = static_cast<uint32_t>(GetPrivateProfileIntA("ModernCore", "AmbientOcclusion", 0, g_iniPath));
 	if (g_cfg.ambientOcclusion > 2u) g_cfg.ambientOcclusion = 2u;
 	g_cfg.shaderFog         = getBool("ShaderFog", 1);

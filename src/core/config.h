@@ -19,6 +19,7 @@ struct Config {
 	bool     retainedIm3D         = true;
 	bool     hiZCulling           = true;
 	bool     mergeDraws           = true;  // INI-only: fold adjacent same-state D3D9 draws into one (less draw-call overhead)
+	float    lodBias              = 0.0f;  // INI-only: extra sampler LOD bias (-3..3); >0 trades texture sharpness for bandwidth
 	uint32_t ambientOcclusion     = 0;     // Native D3D11 HBAO+: 0 = off (default), 1 = medium, 2 = high (NVIDIA HQ)
 	bool     shaderFog            = true;  // D3D9 SM1.x/2.0 fixed-function fog on custom shaders (1 = on [default], restores fogdist on Amazing/mods)
 	bool     decoupledTick        = true;
