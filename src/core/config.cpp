@@ -479,6 +479,19 @@ void LoadConfig()
 	g_cfg.staticShadowCache = getBool("StaticShadowCache", 1);
 	g_cfg.occlusionOff      = getBool("OcclusionOff", 1);
 	g_cfg.mathSse2          = getBool("MathSse2", 1);
+	{
+		// INI-only float knob: never written into the generated file, so existing configs keep 0.0 (exact
+		// D3D9 LOD). atof() yields NaN for junk and every comparison against NaN is false, so the value is
+		// only accepted when it is provably inside the range - otherwise the sampler sees NaN.
+		char biasBuf[32] = {};
+		GetPrivateProfileStringA("ModernCore", "LodBias", "0", biasBuf, sizeof(biasBuf), g_iniPath);
+		const float raw = static_cast<float>(atof(biasBuf));
+		float bias = 0.0f;
+		if (raw >= -3.0f && raw <= 3.0f) bias = raw;
+		else if (raw > 3.0f) bias = 3.0f;
+		else if (raw < -3.0f) bias = -3.0f;
+		g_cfg.lodBias = bias;
+	}
 	g_cfg.arizonaCpuOpt     = getBool("ArizonaCpuOpt", 1);
 	g_cfg.hudEnabled        = getBool("HudEnabled", 1);
 	{
