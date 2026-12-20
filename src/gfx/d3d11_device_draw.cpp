@@ -270,12 +270,82 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawPrimitiveUP(D3DPRIMITIVETYPE pt
 	MarkRtWritten(m_curRT); if (m_rs[D3DRS_ZWRITEENABLE] || m_rs[D3DRS_STENCILENABLE]) MarkDsWritten(m_curDS);
 	const uint32_t vBytes = VertCountForPrims(pt, primCnt) * stride;
 	if (vBytes == 0) return D3D_OK;
+	const uint32_t vCount = VertCountForPrims(pt, primCnt);
+
+	// Strip stitching (opt-in): repeat this strip's first vertex and the previous strip's last vertex in
+	// front of the new vertices, then widen the previous command. The two bridging triangles are
+	// degenerate, so the rasterised result and the draw order are unchanged, and one replay call (plus
+	// one driver draw) disappears per merged pair.
+	if (mc::g_cfg.mergeDrawsStrip && pt == D3DPT_TRIANGLESTRIP && vCount >= 2u && stride <= kMergeMaxBridgeStride) {
+		const MergeUpStripResult stripMerge = TryMergeUpStrips(m_mergeUpState, static_cast<uint32_t>(pt), stride,
+		                                                       primCnt, Cmd().EmitSeq(), Cmd().FrameSeq());
+		// Never flush the arena in the middle of the decision: a flush would move the previous strip's
+		// vertices out from under the command that is about to be widened.
+		if (stripMerge.merged && Cmd().ArenaBytes() + stripMerge.bridgeBytes + vBytes <= (32u * 1024u * 1024u)) {
+			auto &cmdS = Cmd();
+			const uint32_t tailOff  = cmdS.AllocArena(m_mergeUpState.lastVert, stride);
+			const uint32_t headOff  = (tailOff == FrameCmdBuffer::kInvalidArenaOff)
+			                              ? FrameCmdBuffer::kInvalidArenaOff
+			                              : cmdS.AllocArena(vData, stride);
+			const uint32_t stripOff = (headOff == FrameCmdBuffer::kInvalidArenaOff)
+			                              ? FrameCmdBuffer::kInvalidArenaOff
+			                              : cmdS.AllocArena(vData, vBytes);
+			if (stripOff != FrameCmdBuffer::kInvalidArenaOff) {
+				if (auto *prev = cmdS.CmdPayloadMut<CmdDrawUP>(m_mergeUpState.cmdOff)) {
+					prev->primCount          = stripMerge.primCount;
+					prev->vertBytes          = stripMerge.vertBytes;
+					m_mergeUpState.primCount = stripMerge.primCount;
+					m_mergeUpState.vertBytes = stripMerge.vertBytes;
+					memcpy(m_mergeUpState.lastVert,
+					       static_cast<const uint8_t *>(vData) + static_cast<size_t>(vCount - 1u) * stride, stride);
+					++m_curStats.passthrough;
+					++m_curStats.merged;
+					return D3D_OK;
+				}
+			}
+		}
+	}
+
 	if (Cmd().ArenaBytes() + vBytes > (32u * 1024u * 1024u)) FlushArenaIfNearFull(vBytes);
 	auto &cmd = Cmd();
 	const uint32_t vOff = cmd.AllocArena(vData, vBytes);
 	if (vOff == FrameCmdBuffer::kInvalidArenaOff) return D3D_OK;
 	++m_curStats.passthrough;
+	// Fold this immediate-mode draw into the previous one when nothing was recorded since and the arena
+	// holds both vertex spans back to back: HUD, text and menu drawing is thousands of these calls per
+	// frame, all with unchanged state between them.
+	const size_t upDrawOff = cmd.CmdBytes();
+	if (mc::g_cfg.mergeDrawsUp) {
+		const MergeUpDrawResult merged = TryMergeUpDraws(m_mergeUpState, static_cast<uint32_t>(pt), stride, vOff,
+		                                                 vBytes, primCnt, cmd.EmitSeq(), cmd.FrameSeq());
+		if (merged.merged) {
+			if (auto *prev = cmd.CmdPayloadMut<CmdDrawUP>(m_mergeUpState.cmdOff)) {
+				prev->primCount          = merged.primCount;
+				prev->vertBytes          = merged.vertBytes;
+				m_mergeUpState.primCount = merged.primCount;
+				m_mergeUpState.vertBytes = merged.vertBytes;
+				++m_curStats.merged;
+				return D3D_OK;
+			}
+		}
+	}
 	cmd.Emit(CmdOp::DrawUP, CmdDrawUP{ pt, primCnt, vOff, vBytes, stride });
+	m_mergeUpState = MergeUpDrawState{};
+	if (mc::g_cfg.mergeDrawsUp || mc::g_cfg.mergeDrawsStrip) {
+		m_mergeUpState.valid     = true;
+		m_mergeUpState.primType  = static_cast<uint32_t>(pt);
+		m_mergeUpState.stride    = stride;
+		m_mergeUpState.arenaOff  = vOff;
+		m_mergeUpState.vertBytes = vBytes;
+		m_mergeUpState.primCount = primCnt;
+		m_mergeUpState.cmdOff    = upDrawOff;
+		m_mergeUpState.emitSeq   = cmd.EmitSeq();
+		m_mergeUpState.frameSeq  = cmd.FrameSeq();
+		if (pt == D3DPT_TRIANGLESTRIP && stride <= kMergeMaxBridgeStride && vCount > 0u) {
+			memcpy(m_mergeUpState.lastVert,
+			       static_cast<const uint8_t *>(vData) + static_cast<size_t>(vCount - 1u) * stride, stride);
+		}
+	}
 	// Preserve m_vb[0] in CPU/executor state so RenderWare's CPU stream cache (d3d92drend.c)
 	// is never desynchronized when mods or overlays call DrawPrimitiveUP without a StateBlock.
 	return D3D_OK;

@@ -138,4 +138,107 @@ inline MergeDrawResult TryMergeDraws(const MergeDrawState &prev, MergeDrawKind k
 	return r;
 }
 
+
+// ---------------------------------------------------------------------------------------------------
+// Immediate-mode draws (DrawPrimitiveUP) take a different route: the proxy copies the caller's vertices
+// into the command-stream arena and replays them from a shared streaming vertex buffer, so there is no
+// vertex/index buffer to compare. What makes two of them mergeable is the arena itself: the recorder
+// appends vertices in call order, so "the next draw starts exactly where the previous one ended" is the
+// same proof of adjacency the buffer path uses with index ranges, and the replayed draw reads one
+// contiguous vertex span instead of two.
+//
+// This is where the overlay-heavy frames live: HUD, text, radar and menu drawing is thousands of
+// immediate-mode calls per frame, most of them with unchanged state between them.
+// ---------------------------------------------------------------------------------------------------
+// Longest vertex stride the strip bridge can copy (xyzrhw + diffuse + 2 uv sets is 40 bytes; 64 leaves
+// room for mod vertex formats).
+constexpr uint32_t kMergeMaxBridgeStride = 64u;
+
+struct MergeUpDrawState {
+	bool     valid     = false;
+	uint32_t primType  = 0;
+	uint32_t stride    = 0;
+	uint32_t arenaOff  = 0; // arena offset of the first merged draw's vertices
+	uint32_t vertBytes = 0;
+	uint32_t primCount = 0;
+	size_t   cmdOff    = 0;
+	uint32_t frameSeq  = 0;
+	uint32_t emitSeq   = 0;
+	// Copy of the last vertex of the recorded draw, so two strips can be stitched with a degenerate
+	// bridge. Only filled for strips, and only while the stride fits.
+	uint8_t  lastVert[kMergeMaxBridgeStride];
+};
+
+struct MergeUpDrawResult {
+	bool     merged     = false;
+	uint32_t primCount  = 0;
+	uint32_t vertBytes  = 0;
+};
+
+
+// Two consecutive TRIANGLESTRIP draws with identical state can become one strip by repeating the last
+// vertex of the first and the first vertex of the second: the two bridging triangles are degenerate and
+// rasterise nothing, and the draw order (and therefore blending) is preserved.
+//
+// Unlike the list path this needs no arena adjacency - the recorder writes the two bridge vertices
+// itself - so the only requirements are the state proof, equal stride, a strip on both sides, at least
+// one triangle in each half, no overflow and the same flat-sky class as both halves.
+struct MergeUpStripResult {
+	bool     merged     = false;
+	uint32_t primCount  = 0; // includes the two degenerate bridging triangles
+	uint32_t vertBytes  = 0;
+	uint32_t bridgeBytes = 0; // 2 * stride, reserved in front of the next strip's vertices
+};
+
+inline MergeUpStripResult TryMergeUpStrips(const MergeUpDrawState &prev, uint32_t primType, uint32_t stride,
+                                           uint32_t primCount, uint32_t emitSeqNow, uint32_t frameSeqNow)
+{
+	MergeUpStripResult r{};
+	if (!prev.valid) return r;
+	if (primType != kPrimTriangleStrip || prev.primType != kPrimTriangleStrip) return r;
+	if (prev.emitSeq != emitSeqNow || prev.frameSeq != frameSeqNow) return r;
+	if (stride == 0u || stride != prev.stride || stride > kMergeMaxBridgeStride) return r;
+	if (primCount == 0u || prev.primCount == 0u) return r;
+	if (primCount > 0xFFFFFFFFu - prev.primCount - 2u) return r; // + 2 bridging triangles
+	if (stride > (0xFFFFFFFFu - prev.vertBytes) / 2u) return r;
+
+	const uint32_t mergedPrims = prev.primCount + 2u + primCount;
+	const bool mergedClass = IsFlatSkyGradClass(mergedPrims);
+	if (mergedClass != IsFlatSkyGradClass(prev.primCount) || mergedClass != IsFlatSkyGradClass(primCount)) return r;
+
+	r.merged      = true;
+	r.primCount   = mergedPrims;
+	r.bridgeBytes = stride * 2u;
+	r.vertBytes   = prev.vertBytes + r.bridgeBytes + MergePrimVerts(primType, primCount) * stride;
+	return r;
+}
+
+inline MergeUpDrawResult TryMergeUpDraws(const MergeUpDrawState &prev, uint32_t primType, uint32_t stride,
+                                         uint32_t arenaOff, uint32_t vertBytes, uint32_t primCount,
+                                         uint32_t emitSeqNow, uint32_t frameSeqNow)
+{
+	MergeUpDrawResult r{};
+	if (!prev.valid) return r;
+	if (prev.emitSeq != emitSeqNow) return r;  // something else was recorded in between
+	if (prev.frameSeq != frameSeqNow) return r; // new frame: arena offsets restart
+	if (prev.primType != primType || prev.stride != stride) return r;
+	if (stride == 0u) return r;
+	if (!CanMergeListPrimitive(primType)) return r;
+	if (primCount == 0u || prev.primCount == 0u || vertBytes == 0u) return r;
+	if (primCount > 0xFFFFFFFFu - prev.primCount) return r;
+	if (vertBytes > 0xFFFFFFFFu - prev.vertBytes) return r;
+	// The vertices of the next draw must begin exactly where the previous draw's vertices ended:
+	// anything else would either drop vertices or replay bytes the game never submitted here.
+	if (arenaOff != prev.arenaOff + prev.vertBytes) return r;
+
+	const uint32_t mergedPrims = prev.primCount + primCount;
+	const bool mergedClass = IsFlatSkyGradClass(mergedPrims);
+	if (mergedClass != IsFlatSkyGradClass(prev.primCount) || mergedClass != IsFlatSkyGradClass(primCount)) return r;
+
+	r.merged    = true;
+	r.primCount = mergedPrims;
+	r.vertBytes = prev.vertBytes + vertBytes;
+	return r;
+}
+
 } // namespace mc::gfx
