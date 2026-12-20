@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "overlay_model.h"
+#include "numeric_edit.h"
 #include "../core/config.h"
 #include "../core/log.h"
 #include "../core/telemetry.h"
@@ -614,11 +615,8 @@ void ApplySettingUint(int32_t row, uint32_t val, bool persistNow)
 
 bool CommitSettingNumericText(int32_t row, const char *text, bool persistNow)
 {
-	if (!text || !text[0]) return false;
-	char *end = nullptr;
-	const unsigned long raw = strtoul(text, &end, 10);
-	if (end == text) return false;
-	uint32_t val = static_cast<uint32_t>((raw > 100000ul) ? 100000ul : raw);
+	uint32_t val = 0;
+	if (!ParseSettingNumber(text, val)) return false;
 	ApplySettingUint(row, val, persistNow);
 	return true;
 }
