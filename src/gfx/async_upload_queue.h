@@ -2,6 +2,7 @@
 #pragma once
 
 #include <Windows.h>
+#include <algorithm>
 #include <atomic>
 #include <utility>
 #include <vector>
@@ -9,6 +10,11 @@
 namespace mc::gfx {
 
 inline constexpr size_t kMidFrameUploadBytes = 32u * 1024u * 1024u;
+
+// Bounded operation count per batch: growth happens in a handful of doubling steps and then the
+// queue reports "rejected" instead of letting std::vector reallocate (and possibly throw, which the
+// /EHs-c- build cannot catch) inside the producer lock.
+inline constexpr size_t kMaxPendingOps = 1024u;
 
 template<class Op>
 class AsyncUploadQueue {
@@ -26,6 +32,7 @@ public:
 			    textureBytes > kMidFrameUploadBytes - m_pendingBytes ||
 			    sizeof(Op) > kMidFrameUploadBytes - m_pendingBytes - textureBytes))
 				__leave;
+			if (m_pending.size() >= m_pending.capacity() && !ReservePending()) __leave;
 			m_pending.push_back(std::move(op));
 			m_pendingBytes += sizeof(Op) + textureBytes;
 			m_hasPending.store(true, std::memory_order_release);
@@ -91,6 +98,14 @@ public:
 	}
 
 private:
+	bool ReservePending()
+	{
+		const size_t cap = m_pending.capacity();
+		if (cap >= kMaxPendingOps) return false;
+		m_pending.reserve((std::min)(kMaxPendingOps, cap ? cap * 2u : 64u));
+		return m_pending.capacity() > cap;
+	}
+
 	SRWLOCK m_lock = SRWLOCK_INIT; // Leaf lock, shared by upload producers and batch consumers.
 	std::atomic<bool> m_hasPending{false}; // [Atomic: Producer->Consumer]
 	size_t m_pendingBytes = 0; // [Producer/Consumer: m_lock]
