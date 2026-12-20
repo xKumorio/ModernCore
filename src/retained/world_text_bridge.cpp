@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "world_text_bridge.h"
+#include "stage_counter.h"
 #include "../core/config.h"
 #include "../core/log.h"
 #include "../core/patch.h"
@@ -56,7 +57,8 @@ uint32_t                g_tagCount       = 0;
 bool                    g_inTagPass      = false;
 
 gfx::WorldTextAnchor    g_hpStaged[kMaxAnchors]{};
-uint32_t                g_hpCount        = 0;
+StageCounter            g_hpStage{ 0u, kMaxAnchors, 0u };
+uint32_t                g_hpLoggedOverflows = 0u;
 
 struct RecentTagMotion {
 	float pos[3]{};
@@ -384,8 +386,16 @@ void StageTagSeh(const float *pos, const char *text, uint32_t color, float dist)
 void StageHealthBarSeh(const float *pos, float health, float armor, float dist)
 {
 	__try {
-		if (!pos || !gfx::IsValidHealthBarValue(health) || g_hpCount >= kMaxAnchors) return;
-		gfx::WorldTextAnchor &a = g_hpStaged[g_hpCount];
+		if (!pos || !gfx::IsValidHealthBarValue(health)) return;
+		const int32_t slot = g_hpStage.Acquire();
+		if (slot < 0) return;
+		if (g_hpStage.overflows != g_hpLoggedOverflows) {
+			// Health bars have no Begin hook: a pass that skipped End would otherwise keep every
+			// later bar out of the batch. Report it so the case is visible in debug reports.
+			g_hpLoggedOverflows = g_hpStage.overflows;
+			mc::LogWarn("WorldTextBridge: health bar batch overflow (%u), dropped the stale batch", g_hpStage.overflows);
+		}
+		gfx::WorldTextAnchor &a = g_hpStaged[slot];
 		a.pos[0] = pos[0];
 		a.pos[1] = pos[1];
 		a.pos[2] = pos[2] + 0.20f + dist * 0.0475f;
@@ -395,7 +405,6 @@ void StageHealthBarSeh(const float *pos, float health, float armor, float dist)
 		a.health  = health;
 		a.armor   = (isfinite(armor) && armor > 0.0f) ? armor : 0.0f;
 		a.text[0] = '\0';
-		++g_hpCount;
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
 		SentinelStepDown("WorldTextBridge healthbar stage fault");
 	}
@@ -404,7 +413,7 @@ void StageHealthBarSeh(const float *pos, float health, float armor, float dist)
 void FlushHealthBarsSeh()
 {
 	__try {
-		if (g_hpCount == 0 || !g_dev) return;
+		if (g_hpStage.count == 0 || !g_dev) return;
 		if (IsSubTickInterpActive()) {
 			const uint64_t cf = g_dev->CurrentFrameId();
 			if (cf != g_hpCurrFrame) {
@@ -422,7 +431,7 @@ void FlushHealthBarsSeh()
 				g_hpCurrCount = 0;
 				g_hpCurrFrame = cf;
 			}
-			for (uint32_t hi = 0; hi < g_hpCount; ++hi) {
+			for (uint32_t hi = 0; hi < g_hpStage.count; ++hi) {
 				auto &a = g_hpStaged[hi];
 				g_tmpCarry[hi] = AnchorCarryMeta{};
 				g_tmpCarry[hi].streamKind = 2u;
@@ -487,9 +496,9 @@ void FlushHealthBarsSeh()
 				}
 			}
 		}
-		const uint32_t sIdx = g_dev->SubmitWorldTextBatch(g_hpStaged, g_hpCount);
+		const uint32_t sIdx = g_dev->SubmitWorldTextBatch(g_hpStaged, g_hpStage.count);
 		if (IsSubTickInterpActive())
-			RecordSubmittedWtBatch(g_dev->CurrentFrameId(), sIdx, g_tmpCarry, g_hpCount);
+			RecordSubmittedWtBatch(g_dev->CurrentFrameId(), sIdx, g_tmpCarry, g_hpStage.count);
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
 		SentinelStepDown("WorldTextBridge healthbar flush fault");
 	}
@@ -613,10 +622,10 @@ void __fastcall hkHealthBarEnd(void *self, void *edx)
 {
 	if (g_origHealthBarEnd)
 		g_origHealthBarEnd(self, edx);
-	if (g_hpCount > 0) {
+	if (g_hpStage.count > 0) {
 		if (IsL5Active())
 			FlushHealthBarsSeh();
-		g_hpCount = 0;
+		g_hpStage.Reset();
 	}
 }
 
@@ -750,7 +759,8 @@ void DetachWorldTextDevice()
 {
 	g_dev = nullptr;
 	g_inLabelPass = g_inTagPass = false;
-	g_labelCount = g_labelTextBytes = g_tagCount = g_hpCount = 0u;
+	g_labelCount = g_labelTextBytes = g_tagCount = 0u;
+	g_hpStage.Reset();
 	g_recentTagCount = g_hpPrevCount = g_hpCurrCount = 0u;
 	g_prevLabelCount = g_currLabelCount = g_prevTagCount = g_currTagCount = 0u;
 	g_recentTagFrame = g_hpPrevFrame = g_hpCurrFrame = UINT64_MAX;
