@@ -54,10 +54,12 @@ int main()
 	Expect(Make(2048u, 2048u, 12u, DXGI_FORMAT_BC1_UNORM), false, "BC1 2048x2048 exceeds the 1024 cap");
 	Expect(Make(2u, 2u, 2u, DXGI_FORMAT_BC1_UNORM), false, "BC1 below the 4x4 floor");
 
-	// Uncompressed: power of two, 16..512 only (32-bit VA budget).
+	// Uncompressed: every side a power of two, 16..512 only (32-bit VA budget). Non-square is fine.
 	Expect(Make(256u, 256u, 9u, DXGI_FORMAT_B8G8R8A8_UNORM), true, "BGRA8 256x256 pow2 buckets");
 	Expect(Make(512u, 512u, 10u, DXGI_FORMAT_R8G8B8A8_UNORM), true, "RGBA8 512x512 pow2 buckets");
-	Expect(Make(512u, 256u, 10u, DXGI_FORMAT_B8G8R8A8_UNORM), false, "BGRA8 512x256 is not pow2");
+	Expect(Make(512u, 256u, 10u, DXGI_FORMAT_B8G8R8A8_UNORM), true, "BGRA8 512x256 buckets (each side pow2)");
+	Expect(Make(512u, 384u, 9u, DXGI_FORMAT_B8G8R8A8_UNORM), false, "BGRA8 512x384 is not pow2 on both sides");
+	Expect(Make(300u, 300u, 9u, DXGI_FORMAT_B8G8R8A8_UNORM), false, "BGRA8 300x300 is not pow2");
 	Expect(Make(8u, 8u, 4u, DXGI_FORMAT_B8G8R8A8_UNORM), false, "BGRA8 8x8 is below the 16px floor");
 	Expect(Make(1024u, 1024u, 11u, DXGI_FORMAT_B8G8R8A8_UNORM), false, "BGRA8 1024x1024 exceeds the 512 cap");
 
