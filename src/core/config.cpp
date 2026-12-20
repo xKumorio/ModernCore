@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "config.h"
+#include "config_defaults.h"
 #include "samp_detect.h"
 
 #include <atomic>
@@ -666,7 +667,9 @@ void ResetConfigDefaults()
 	const bool prevLog = g_cfg.logEnabled, prevTelemetry = g_cfg.telemetry;
 	char currentChatCommand[sizeof(g_cfg.chatCommandName)]{};
 	strcpy_s(currentChatCommand, g_cfg.chatCommandName);
-	g_cfg = Config{};
+	// Field-wise, not `g_cfg = Config{}`: render and sim threads read g_cfg without a lock.
+	const Config defaults{};
+	ApplyConfigDefaults(g_cfg, defaults);
 	strcpy_s(g_cfg.chatCommandName, currentChatCommand);
 	g_cfg.simHz = DetectDefaultSimHz();
 	g_cfg.logEnabled = prevLog;
