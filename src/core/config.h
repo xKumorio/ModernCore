@@ -29,6 +29,7 @@ struct Config {
 	bool     staticShadowCache    = true;  // Cache empty CShadows::StoreStaticShadow results (up to -60% CPU in mapping)
 	bool     occlusionOff         = true;  // Disable 2004 PS2 CPU software occlusion (-5-19% CPU in dense city)
 	bool     mathSse2             = true;  // SSE2 GTA:SA collision, CMatrix & Slerp/HAnim math (-15-20% Sim CPU)
+	float    lodBias              = 0.0f;  // INI-only: extra sampler LOD bias (-3..3); >0 trades texture sharpness for bandwidth
 	bool     arizonaCpuOpt        = true;  // Arizona RP ONLY: MinGW SJLJ TEB TLS fast-path + main-thread WinAPI caches
 	bool     hudEnabled           = true;  // M6 Telemetry HUD (HudToggleKey / /mc hud)
 	uint32_t hudToggleVk          = 0x7Bu; // VK_F12 default (configurable via HudToggleKey in ModernCore.ini)

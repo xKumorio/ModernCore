@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "gfx/d3d11_device9.h"
+#include "core/config.h"
 #include "core/debug_diag.h"
 #include <cstdio>
 #include <cstdlib>
@@ -25,6 +26,9 @@ void *operator new(size_t n, const std::nothrow_t &) noexcept
 }
 
 namespace mc {
+// d3d11_cmd_buffer.cpp reads the INI-only LodBias through g_cfg while building sampler states, so this
+// translation unit has to provide the definition it links against (same shape as radar_zmask).
+Config g_cfg{};
 DiagCounters &Diag() { static DiagCounters d{}; return d; }
 bool ShouldLogAnomaly(std::atomic<uint32_t> &, uint32_t) { return false; }
 void LogWarn(const char *, ...) {}
