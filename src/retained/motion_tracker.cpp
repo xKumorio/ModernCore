@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "motion_tracker.h"
+#include "../gfx/handoff_carry.h"
 #include "local_live_pose.h"
 #include "ped_attach_lock.h"
 #include "../input/camera_1000hz.h"
@@ -946,9 +947,10 @@ void MotionTracker::PatchHandoffUPrev(mc::gfx::ProxyD3D11Device9 *dev, float uPr
 {
 	const uint32_t cnt = static_cast<uint32_t>(m_deltas.size());
 	float maxCarryCm = 0.0f, maxCarryDeg = 0.0f;
-	const bool spikeClear = (uPrev < 0.0f);
-	const float effU      = spikeClear ? 0.0f : ((uPrev > 0.98f) ? 0.98f : uPrev);
-	const bool applyCarry = (effU > 1e-4f);
+	const gfx::HandoffCarry carry = gfx::PlanHandoffCarry(uPrev);
+	const bool spikeClear = carry.spikeClear;
+	const float effU      = carry.weight;
+	const bool applyCarry = carry.apply;
 	bool anyPatched = false;
 	for (uint32_t i = 1u; i < cnt; ++i) {
 		Entry *e = (i < m_deltaEntries.size()) ? m_deltaEntries[i] : nullptr;
@@ -958,9 +960,9 @@ void MotionTracker::PatchHandoffUPrev(mc::gfx::ProxyD3D11Device9 *dev, float uPr
 			const float cy = effU * e->prevNegDelta[1];
 			const float cz = effU * e->prevNegDelta[2];
 			const float nx = gd.negDeltaPos[0] + cx, ny = gd.negDeltaPos[1] + cy, nz = gd.negDeltaPos[2] + cz;
-			const float nd2 = nx * nx + ny * ny + nz * nz;
-			const float maxCarryD2 = (std::max)(400.0f, m_frameMaxDistSq * 2.25f);
-			if (nd2 <= maxCarryD2) {
+			const float nd[3] = { nx, ny, nz };
+			if (gfx::HandoffCarryWithinLimit(nd, m_frameMaxDistSq)) {
+				const float nd2 = nx * nx + ny * ny + nz * nz;
 				gd.negDeltaPos[0] = nx; gd.negDeltaPos[1] = ny; gd.negDeltaPos[2] = nz;
 				gd.pivot[3] = sqrtf(nd2);
 				const float cCm = sqrtf(cx * cx + cy * cy + cz * cz) * 100.0f;

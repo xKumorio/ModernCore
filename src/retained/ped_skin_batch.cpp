@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "ped_skin_batch.h"
+#include "../gfx/handoff_carry.h"
 #include "vertex_alpha.h"
 #include "local_live_pose.h"
 #include "../input/camera_1000hz.h"
@@ -1026,9 +1027,10 @@ void PedSkinBatcher::PatchHandoffUPrev(mc::gfx::ProxyD3D11Device9 *dev, float uP
 {
 	if (!dev || m_framePatchId != dev->CurrentFrameId() || m_framePatchJobs.empty())
 		return;
-	const bool spikeClear = (uPrev < 0.0f);
-	const float effU = spikeClear ? 0.0f : ((uPrev > 0.98f) ? 0.98f : uPrev);
-	const bool applyCarry = (effU > 1e-4f);
+	const gfx::HandoffCarry carry = gfx::PlanHandoffCarry(uPrev);
+	const bool spikeClear = carry.spikeClear;
+	const float effU = carry.weight;
+	const bool applyCarry = carry.apply;
 	for (const auto &pj : m_framePatchJobs) {
 		auto it = m_prevBones.find(pj.atomicKey);
 		if (it == m_prevBones.end() || it->second.poses[m_framePatchId & 1u].boneCount != pj.boneCount)

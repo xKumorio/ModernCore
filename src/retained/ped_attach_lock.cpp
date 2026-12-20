@@ -2,6 +2,7 @@
 #include "retained/ped_attach_lock.h"
 #include "leaf_capture.h"
 #include "retained/motion_tracker.h"
+#include "gfx/handoff_carry.h"
 
 #include "core/config.h"
 #include "core/gta_addrs.h"
@@ -942,12 +943,14 @@ bool PedAttachLock::ResolveRemoteAttach(uint64_t frameId, uintptr_t targetRootKe
 }
 
 void PedAttachLock::AdvanceBoneCarry(float &ndX, float &ndY, float &ndZ, float bq[4],
-                                     bool &ioHasCarry, float ioCarryNd[3], float ioCarryBq[4], float uPrev)
+                                     bool &ioHasCarry, float ioCarryNd[3], float ioCarryBq[4],
+                                     const gfx::HandoffCarry &carry)
 {
+	const float uPrev = carry.weight;
 	const float bd2 = ndX * ndX + ndY * ndY + ndZ * ndZ;
 	const bool boneMoved = (bd2 > 1e-12f || bq[3] < 0.9999999f);
 	if (boneMoved) {
-		if (ioHasCarry && fabsf(uPrev) > 1e-4f) {
+		if (ioHasCarry && carry.apply) {
 			ndX += uPrev * ioCarryNd[0];
 			ndY += uPrev * ioCarryNd[1];
 			ndZ += uPrev * ioCarryNd[2];
@@ -973,17 +976,16 @@ void PedAttachLock::AdvanceBoneCarry(float &ndX, float &ndY, float &ndZ, float b
 
 void PedAttachLock::PatchHandoffUPrev(float uPrev)
 {
-	const bool spikeClear = (uPrev < 0.0f);
-	const float effU = spikeClear ? 0.0f : ((uPrev > 0.98f) ? 0.98f : uPrev);
+	const gfx::HandoffCarry carry = gfx::PlanHandoffCarry(uPrev);
 	for (uint32_t i = 0; i < g_activeCount; ++i) {
 		RemotePedEntry &pe = g_peds[g_activeSlots[i]];
 		for (uint32_t b = 0; b < pe.boneCount; ++b) {
 			BoneCarry &pc = pe.prevCarry[b];
-			if (!pe.rawValid[b] || spikeClear) { pc.hasPrev = 0u; continue; }
+			if (!pe.rawValid[b] || carry.spikeClear) { pc.hasPrev = 0u; continue; }
 			float ndX = pe.rawNegDelta[b][0], ndY = pe.rawNegDelta[b][1], ndZ = pe.rawNegDelta[b][2];
 			float bq[4]; memcpy(bq, pe.rawBackQuat[b], 16u);
 			bool hasCarry = (pc.hasPrev != 0u);
-			AdvanceBoneCarry(ndX, ndY, ndZ, bq, hasCarry, pc.negDelta, pc.backQuat, effU);
+			AdvanceBoneCarry(ndX, ndY, ndZ, bq, hasCarry, pc.negDelta, pc.backQuat, carry);
 			pc.hasPrev = hasCarry ? 1u : 0u;
 		}
 	}

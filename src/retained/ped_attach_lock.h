@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+#include "../gfx/handoff_carry.h"
+
 namespace mc::gfx { class ProxyD3D11Device9; }
 
 namespace mc::retained {
@@ -56,7 +58,8 @@ public:
 
 	// Exposed for deterministic C++ math unit tests.
 	static void AdvanceBoneCarry(float &ndX, float &ndY, float &ndZ, float bq[4],
-	                             bool &ioHasCarry, float ioCarryNd[3], float ioCarryBq[4], float uPrev);
+	                             bool &ioHasCarry, float ioCarryNd[3], float ioCarryBq[4],
+	                             const gfx::HandoffCarry &carry);
 
 private:
 	PedAttachLock() = default;

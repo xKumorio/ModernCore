@@ -8,6 +8,8 @@
 #include "../core/sentinel.h"
 #include "../gfx/d3d11_device9.h"
 #include "../gfx/world_text_gpu.h"
+#include "../gfx/handoff_carry.h"
+#include "motion_tracker.h"
 #include "../sim/static_los.h"
 
 #include <math.h>
@@ -698,7 +700,11 @@ void PatchWorldTextHandoffUPrev(gfx::ProxyD3D11Device9 *dev, float uPrev)
 {
 	if (!dev || !g_installed || g_wtFramePatchId != dev->CurrentFrameId() || g_wtFrameBatchCount == 0u)
 		return;
-	const bool applyCarry = (fabsf(uPrev) > 1e-4f);
+	// Same weight as the geometry, skinned-batch and attachment patches (main.cpp feeds all four the
+	// same u). Without the clamp and the negative-spike rule the nametag of a ped carried a different
+	// fraction of the previous delta than the ped itself: tags and models shake against each other.
+	const gfx::HandoffCarry carry = gfx::PlanHandoffCarry(uPrev);
+	const float frameMaxD2 = MotionTracker::Instance().FrameMaxDistSq();
 	for (uint32_t bi = 0; bi < g_wtFrameBatchCount; ++bi) {
 		const auto &b = g_wtFrameBatches[bi];
 		uint32_t cnt = 0;
@@ -712,24 +718,31 @@ void PatchWorldTextHandoffUPrev(gfx::ProxyD3D11Device9 *dev, float uPrev)
 			                 a.negDeltaPos[1] * a.negDeltaPos[1] +
 			                 a.negDeltaPos[2] * a.negDeltaPos[2];
 			const bool moved = (d2 > 1e-12f);
-			if (moved && applyCarry && m.hasPrevDelta) {
-				a.negDeltaPos[0] += uPrev * m.prevNegDelta[0];
-				a.negDeltaPos[1] += uPrev * m.prevNegDelta[1];
-				a.negDeltaPos[2] += uPrev * m.prevNegDelta[2];
+			if (moved && carry.apply && m.hasPrevDelta) {
+				const float carried[3] = {
+					a.negDeltaPos[0] + carry.weight * m.prevNegDelta[0],
+					a.negDeltaPos[1] + carry.weight * m.prevNegDelta[1],
+					a.negDeltaPos[2] + carry.weight * m.prevNegDelta[2],
+				};
+				if (gfx::HandoffCarryWithinLimit(carried, frameMaxD2)) {
+					a.negDeltaPos[0] = carried[0];
+					a.negDeltaPos[1] = carried[1];
+					a.negDeltaPos[2] = carried[2];
+				}
 			}
 			if (m.currIdx != 0xFFFFu) {
 				if (m.streamKind == 0u && m.currIdx < g_currLabelCount) {
 					auto &dst = g_currLabels[m.currIdx];
 					dst.prevNegDelta[0] = a.negDeltaPos[0]; dst.prevNegDelta[1] = a.negDeltaPos[1]; dst.prevNegDelta[2] = a.negDeltaPos[2];
-					dst.hasPrevDelta = moved;
+					dst.hasPrevDelta = moved && !carry.spikeClear;
 				} else if (m.streamKind == 1u && m.currIdx < g_currTagCount) {
 					auto &dst = g_currTags[m.currIdx];
 					dst.prevNegDelta[0] = a.negDeltaPos[0]; dst.prevNegDelta[1] = a.negDeltaPos[1]; dst.prevNegDelta[2] = a.negDeltaPos[2];
-					dst.hasPrevDelta = moved;
+					dst.hasPrevDelta = moved && !carry.spikeClear;
 				} else if (m.streamKind == 2u && m.currIdx < g_hpCurrCount) {
 					auto &dst = g_hpCurr[m.currIdx];
 					dst.prevNegDelta[0] = a.negDeltaPos[0]; dst.prevNegDelta[1] = a.negDeltaPos[1]; dst.prevNegDelta[2] = a.negDeltaPos[2];
-					dst.hasPrevDelta = moved;
+					dst.hasPrevDelta = moved && !carry.spikeClear;
 				}
 			}
 		}
