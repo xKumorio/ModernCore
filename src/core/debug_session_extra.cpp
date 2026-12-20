@@ -108,6 +108,7 @@ struct WorldTexIntegrityAgg {
 };
 WorldTexIntegrityAgg g_wtiAgg{};
 std::atomic<uint64_t> g_texPoolEvt[8]{};
+std::atomic<uint64_t> g_vertAlphaEvt[3]{};
 std::atomic<uint64_t> g_texUpPath[3]{};
 std::atomic<uint64_t> g_sbPath[5]{};
 std::atomic<uint64_t> g_sbReplay{ 0 }, g_sbFastCam{ 0 }, g_sbVisPrevClr{ 0 }, g_sbCpuCutCulled{ 0 };
@@ -234,6 +235,7 @@ void DebugSessionExtraReset(bool enableSampler)
 	mc::retained::ResetLocalLivePoseStats();
 	for (auto &a : g_texPoolEvt) a.store(0, std::memory_order_relaxed);
 	for (auto &a : g_texUpPath)  a.store(0, std::memory_order_relaxed);
+	for (auto &a : g_vertAlphaEvt) a.store(0, std::memory_order_relaxed);
 	for (auto &a : g_sbPath)     a.store(0, std::memory_order_relaxed);
 	g_sbReplay.store(0, std::memory_order_relaxed);
 	g_sbFastCam.store(0, std::memory_order_relaxed);
@@ -592,6 +594,12 @@ void DebugSessionRecordTexPoolEvent(uint8_t kind)
 	g_texPoolEvt[kind].fetch_add(1, std::memory_order_relaxed);
 }
 
+void DebugSessionRecordVertexAlphaDraw(uint8_t kind)
+{
+	if (!IsDebugSessionActive() || kind >= 3u) return;
+	g_vertAlphaEvt[kind].fetch_add(1, std::memory_order_relaxed);
+}
+
 void DebugSessionRecordTexUploadPath(uint8_t kind)
 {
 	if (!IsDebugSessionActive() || kind >= 3u) return;
@@ -898,6 +906,16 @@ void DebugSessionExtraAppendReport(std::string &out)
 		            static_cast<unsigned long long>(g_sbFastCam.load(std::memory_order_relaxed)),
 		            static_cast<unsigned long long>(g_sbVisPrevClr.load(std::memory_order_relaxed)));
 		out += line;
+		if (g_vertAlphaEvt[0].load(std::memory_order_relaxed) > 0u) {
+			// Shows whether the prelit vertex-alpha fix engages on this client and how often
+			// RenderWare itself asked for the blend; the rest keep the alpha byte ignored.
+			_snprintf_s(line, sizeof(line), _TRUNCATE,
+			            "  VertexAlpha: present=%llu blended=%llu ignoredNoBlend=%llu\n",
+			            static_cast<unsigned long long>(g_vertAlphaEvt[0].load(std::memory_order_relaxed)),
+			            static_cast<unsigned long long>(g_vertAlphaEvt[1].load(std::memory_order_relaxed)),
+			            static_cast<unsigned long long>(g_vertAlphaEvt[2].load(std::memory_order_relaxed)));
+			out += line;
+		}
 		_snprintf_s(line, sizeof(line), _TRUNCATE,
 		            "  TexArrayPool: hit=%llu promote=%llu revUpd=%llu mipMig=%llu evict=%llu budgetSkip=%llu unbucket=%llu fail=%llu | TexUp(stZC/detZC/arena)=%llu/%llu/%llu\n",
 		            static_cast<unsigned long long>(tpHit), static_cast<unsigned long long>(tpPro),

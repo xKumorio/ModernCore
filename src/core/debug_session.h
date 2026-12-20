@@ -159,6 +159,9 @@ void DebugSessionRecordCpuHiZDepth(float minZ, float avgZ, float maxZ, float non
 void DebugSessionRecordSbExec(uint8_t hiZPath, bool isReplay, bool fastCam, bool visPrevCleared, uint32_t cpuHiZCutCulled);
 void DebugSessionRecordTexPoolEvent(uint8_t kind); // 0=hit,1=promote,2=revUpd,3=mipMig,4=evict,5=budgetSkip,6=unbucket,7=allocFail
 void DebugSessionRecordTexUploadPath(uint8_t kind); // 0=staticZC,1=detachZC,2=arena
+// Prelit vertex alpha (DFF gradient decals): 0=alpha present,1=routed to a blending pass,
+// 2=alpha present but D3DRS_ALPHABLENDENABLE was off, so RenderWare ignores it.
+void DebugSessionRecordVertexAlphaDraw(uint8_t kind);
 extern std::atomic<bool> g_simInPaceSleep;
 
 struct DebugCamSimSample {

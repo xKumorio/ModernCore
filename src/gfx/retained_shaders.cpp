@@ -196,7 +196,9 @@ VsOut VsRetainedRigid(RigidVsIn inp)
 				}
 			}
 		}
-		o.color = float4(saturate(mCol.rgb * lit + extraPrelit), mCol.a);
+		// Prelit alpha is RW vertex alpha (prelit * material, as the skinned VS below already does);
+		// dropping it turned DFF gradient decals into hard seams (issue #133).
+		o.color = float4(saturate(mCol.rgb * lit + extraPrelit), vCol.a * mCol.a);
 	} else {
 		o.color = float4(saturate(vCol.rgb * mCol.rgb), vCol.a * mCol.a);
 	}
@@ -287,7 +289,7 @@ VsOutOpaque VsRetainedMergedOpaque(MergedVsIn inp)
 		float3 prelitAdd = (d.flags & 32u) ? vCol.rgb : float3(0.0f, 0.0f, 0.0f);
 		float dProp = (d.flags & 512u) ? f16tof32(d.envPack.w & 0xFFFFu) : 1.0f, aProp = (d.flags & 512u) ? f16tof32(d.envPack.w >> 16u) : 1.0f;
 		float3 aCol = ambientColor.rgb, sCol = sunColor.rgb; if (d.flags & 262144u) { float4 pl = UnpackRgba8(d.sortOrder) * 2.0f; aCol = pl.rgb; sCol *= pl.a; }
-		o.color = float4(saturate(mCol.rgb * (aCol * aProp + sCol * (dProp * ndotl) + prelitAdd)), mCol.a);
+		o.color = float4(saturate(mCol.rgb * (aCol * aProp + sCol * (dProp * ndotl) + prelitAdd)), vCol.a * mCol.a);
 	} else {
 		o.color = float4(saturate(vCol.rgb * mCol.rgb), vCol.a * mCol.a);
 	}
