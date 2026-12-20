@@ -66,7 +66,8 @@ int main()
 		      "geometry and world text must carry the same fraction");
 	}
 
-	// Teleport guard: a carry may not inflate a stale previous delta into a jump.
+	// Teleport guard used by the retained geometry: a carry may not inflate a stale previous delta
+	// into a jump.
 	Check(!HandoffCarryWithinLimit(nullptr, 100.0f), "a missing delta is not within the limit");
 	{
 		const float small[3] = { 3.0f, 4.0f, 0.0f }; // 5 cm

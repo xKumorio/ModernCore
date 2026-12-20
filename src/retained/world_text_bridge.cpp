@@ -9,7 +9,6 @@
 #include "../gfx/d3d11_device9.h"
 #include "../gfx/world_text_gpu.h"
 #include "../gfx/handoff_carry.h"
-#include "motion_tracker.h"
 #include "../sim/static_los.h"
 
 #include <math.h>
@@ -704,7 +703,6 @@ void PatchWorldTextHandoffUPrev(gfx::ProxyD3D11Device9 *dev, float uPrev)
 	// same u). Without the clamp and the negative-spike rule the nametag of a ped carried a different
 	// fraction of the previous delta than the ped itself: tags and models shake against each other.
 	const gfx::HandoffCarry carry = gfx::PlanHandoffCarry(uPrev);
-	const float frameMaxD2 = MotionTracker::Instance().FrameMaxDistSq();
 	for (uint32_t bi = 0; bi < g_wtFrameBatchCount; ++bi) {
 		const auto &b = g_wtFrameBatches[bi];
 		uint32_t cnt = 0;
@@ -719,16 +717,9 @@ void PatchWorldTextHandoffUPrev(gfx::ProxyD3D11Device9 *dev, float uPrev)
 			                 a.negDeltaPos[2] * a.negDeltaPos[2];
 			const bool moved = (d2 > 1e-12f);
 			if (moved && carry.apply && m.hasPrevDelta) {
-				const float carried[3] = {
-					a.negDeltaPos[0] + carry.weight * m.prevNegDelta[0],
-					a.negDeltaPos[1] + carry.weight * m.prevNegDelta[1],
-					a.negDeltaPos[2] + carry.weight * m.prevNegDelta[2],
-				};
-				if (gfx::HandoffCarryWithinLimit(carried, frameMaxD2)) {
-					a.negDeltaPos[0] = carried[0];
-					a.negDeltaPos[1] = carried[1];
-					a.negDeltaPos[2] = carried[2];
-				}
+				a.negDeltaPos[0] += carry.weight * m.prevNegDelta[0];
+				a.negDeltaPos[1] += carry.weight * m.prevNegDelta[1];
+				a.negDeltaPos[2] += carry.weight * m.prevNegDelta[2];
 			}
 			if (m.currIdx != 0xFFFFu) {
 				if (m.streamKind == 0u && m.currIdx < g_currLabelCount) {

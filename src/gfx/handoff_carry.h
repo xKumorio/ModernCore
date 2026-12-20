@@ -26,8 +26,10 @@ inline HandoffCarry PlanHandoffCarry(float uPrev)
 	return carry;
 }
 
-// A carry must never inflate a teleport-sized previous delta into a visible jump. The geometry path
-// limited the result to max(400 cm², 2.25 × frameMaxDistSq) and the text path did not.
+// A carry must never inflate a teleport-sized previous delta into a visible jump: the retained
+// geometry keeps clamping the patched delta to max(400 cm², 2.25 × frameMaxDistSq). The lighter
+// streams (skinned peds, attachments, world text) rely on the weight clamp alone, as they already
+// did before this header existed.
 inline bool HandoffCarryWithinLimit(const float negDelta[3], float frameMaxDistSq)
 {
 	if (!negDelta) return false;
