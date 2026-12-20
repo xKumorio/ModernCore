@@ -7,6 +7,33 @@
 
 namespace mc::gfx {
 
+// Bucketing policy, namespace-scope so it can be tested without a device (tests/tex_array_pool_policy.cpp).
+// Render targets, dynamic textures, arrays/MSAA, sizes outside 4..1024 and formats that cannot be
+// copied into a shared array stay on the direct-SRV fallback.
+inline bool IsBucketableDesc(const D3D11_TEXTURE2D_DESC &d)
+{
+	if (d.ArraySize != 1u || d.SampleDesc.Count != 1u)
+		return false;
+	if ((d.BindFlags & D3D11_BIND_RENDER_TARGET) != 0 || d.Usage == D3D11_USAGE_DYNAMIC)
+		return false;
+	if (d.Width < 4u || d.Height < 4u || d.Width > 1024u || d.Height > 1024u)
+		return false;
+	const bool isPow2 = ((d.Width & (d.Width - 1u)) == 0) && ((d.Height & (d.Height - 1u)) == 0);
+	switch (d.Format) {
+	case DXGI_FORMAT_BC1_UNORM:
+	case DXGI_FORMAT_BC2_UNORM:
+	case DXGI_FORMAT_BC3_UNORM:
+		// Allow all 4px-aligned BC sizes up to 1024x1024 (including 8x32 and custom 768x768 server textures).
+		return (d.Width & 3u) == 0u && (d.Height & 3u) == 0u;
+	case DXGI_FORMAT_B8G8R8A8_UNORM:
+	case DXGI_FORMAT_R8G8B8A8_UNORM:
+		// Keep uncompressed >512x512 textures in direct SRV fallback to avoid >100 MB 32-bit VA array spikes.
+		return isPow2 && d.Width >= 16u && d.Height >= 16u && d.Width <= 512u && d.Height <= 512u;
+	default:
+		return false;
+	}
+}
+
 struct TexArrayHandle {
 	static constexpr uint16_t kInvalidBucket = 0xFFFFu;
 	uint16_t bucketId = kInvalidBucket;
@@ -88,7 +115,6 @@ private:
 	void        EraseSlot(EntrySlot *s);
 	void        RehashEntries(size_t newCap);
 
-	static bool IsBucketable(const D3D11_TEXTURE2D_DESC &d);
 	bool        AllocBucket(Bucket &b);
 	void        CopyMipsToSlice(const Bucket &b, uint16_t slice, ID3D11Texture2D *srcTex);
 	bool        CopyWithGpuMipGen(const Bucket &b, uint16_t slice, ID3D11Texture2D *srcTex, DXGI_FORMAT srcFmt);

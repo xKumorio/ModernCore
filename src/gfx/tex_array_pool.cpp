@@ -74,31 +74,6 @@ void TexArrayPool::TrimUnused()
 	}
 }
 
-bool TexArrayPool::IsBucketable(const D3D11_TEXTURE2D_DESC &d)
-{
-	if (d.ArraySize != 1u || d.SampleDesc.Count != 1u)
-		return false;
-	// Render targets and dynamic textures change frequently -> route to direct SRV fallback bucket.
-	if ((d.BindFlags & D3D11_BIND_RENDER_TARGET) != 0 || d.Usage == D3D11_USAGE_DYNAMIC)
-		return false;
-	if (d.Width < 4u || d.Height < 4u || d.Width > 1024u || d.Height > 1024u)
-		return false;
-	const bool isPow2 = ((d.Width & (d.Width - 1u)) == 0) && ((d.Height & (d.Height - 1u)) == 0);
-	switch (d.Format) {
-	case DXGI_FORMAT_BC1_UNORM:
-	case DXGI_FORMAT_BC2_UNORM:
-	case DXGI_FORMAT_BC3_UNORM:
-		// Allow all 4px-aligned BC sizes up to 1024x1024 (including 8x32 and custom 768x768 server textures).
-		return (d.Width & 3u) == 0u && (d.Height & 3u) == 0u;
-	case DXGI_FORMAT_B8G8R8A8_UNORM:
-	case DXGI_FORMAT_R8G8B8A8_UNORM:
-		// Keep uncompressed >512x512 textures in direct SRV fallback to avoid >100 MB 32-bit VA array spikes.
-		return isPow2 && d.Width >= 16u && d.Height >= 16u && d.Width <= 512u && d.Height <= 512u;
-	default:
-		return false;
-	}
-}
-
 bool TexArrayPool::AllocBucket(Bucket &b)
 {
 	if (!m_dev || !m_ctx)
@@ -399,7 +374,13 @@ TexArrayHandle TexArrayPool::ResolveOrUpload(ID3D11Texture2D *srcTex, uint64_t u
 				return ent.handle;
 			}
 		} else {
-			return ent.handle;
+			// A negative entry only describes the descriptor it was created for. Reusing the key for
+			// a re-uploaded texture (other size/format) must be re-evaluated, otherwise that texture
+			// stays on the direct-SRV fallback — no array, no mip promotion — for the whole session.
+			if (ent.rev == contentRev) return ent.handle;
+			EraseSlot(slot);
+			++m_epoch;
+			mc::DebugSessionRecordTexPoolEvent(6u);
 		}
 	}
 
@@ -418,7 +399,7 @@ TexArrayHandle TexArrayPool::ResolveOrUpload(ID3D11Texture2D *srcTex, uint64_t u
 		? static_cast<uint16_t>(validMips)
 		: texMips;
 
-	if (!IsBucketable(td)) {
+	if (!IsBucketableDesc(td)) {
 		InsertEntry(uniqueKey, { {}, contentRev, texMips, 0 });
 		mc::DebugSessionRecordTexPoolEvent(6u);
 		return {};
