@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "ped_skin_batch.h"
+#include "vertex_alpha.h"
 #include "local_live_pose.h"
 #include "../input/camera_1000hz.h"
 #include "motion_tracker.h"
@@ -706,7 +707,9 @@ bool PedSkinBatcher::CaptureSkinnedAtomic(mc::gfx::ProxyD3D11Device9 *dev, rw::R
 		sd.sunDir[0]      = sunDir[0];
 		sd.sunDir[1]      = sunDir[1];
 		sd.sunDir[2]      = sunDir[2];
-		const bool isTranslucent = texHasAlpha || cs.hasVertexAlpha || (mCol.a < 255u);
+		// Vertex alpha is only translucent when the game asked for blending (VERTEXALPHAENABLE);
+		// the previous unconditional read made peds with stale prelit alpha render see-through.
+		const bool isTranslucent = texHasAlpha || VertAlphaBlends(cs.hasVertexAlpha, rs.alphaBlend) || (mCol.a < 255u);
 		const bool rwAlphaTest   = isTranslucent && rs.alphaFuncActive;
 		uint32_t flags = 0;
 		if (pTex) flags |= 1u;
