@@ -20,6 +20,7 @@ struct Config {
 	bool     hiZCulling           = true;
 	bool     mergeDraws           = true;  // INI-only: fold adjacent same-state D3D9 draws into one (less draw-call overhead)
 	bool     mergeDrawsUp         = true;  // INI-only: same fold for immediate-mode (DrawPrimitiveUP) HUD/text draws
+	bool     mergeDrawsStrip      = false; // INI-only: stitch adjacent TRIANGLESTRIP UP draws with a degenerate bridge (opt-in)
 	uint32_t ambientOcclusion     = 0;     // Native D3D11 HBAO+: 0 = off (default), 1 = medium, 2 = high (NVIDIA HQ)
 	bool     shaderFog            = true;  // D3D9 SM1.x/2.0 fixed-function fog on custom shaders (1 = on [default], restores fogdist on Amazing/mods)
 	bool     decoupledTick        = true;

@@ -248,6 +248,47 @@ int main()
 		      "a vertex-byte or primitive-count overflow must not merge");
 	}
 
+
+	// --- TRIANGLESTRIP stitching ----------------------------------------------------------------
+	{
+		const MergeUpDrawState strip = UpPrev(kPrimTriangleStrip, 20u, 4096u, 20u * 4u, 4u);
+		const auto r = TryMergeUpStrips(strip, kPrimTriangleStrip, 20u, 6u, 5u, 1u);
+		Check(r.merged, "two adjacent strips with equal stride stitch together");
+		Check(r.primCount == 12u, "the merged strip reports both halves plus two bridging triangles");
+		Check(r.bridgeBytes == 40u, "the bridge reserves two vertices");
+		Check(r.vertBytes == 20u * 4u + 40u + 20u * 8u,
+		      "the merged strip covers both vertex spans plus the bridge (6 triangles == 8 strip vertices)");
+
+		Check(!TryMergeUpStrips(strip, kPrimTriangleStrip, 24u, 6u, 5u, 1u).merged, "a different stride must not stitch");
+		Check(!TryMergeUpStrips(strip, kPrimTriangleStrip, 20u, 6u, 6u, 1u).merged,
+		      "a recorded command between the strips must not stitch");
+		Check(!TryMergeUpStrips(strip, kPrimTriangleStrip, 20u, 6u, 5u, 2u).merged,
+		      "a new frame must not stitch");
+		Check(!TryMergeUpStrips(strip, kPrimTriangleList, 20u, 6u, 5u, 1u).merged, "a list draw must not stitch into a strip");
+		Check(!TryMergeUpStrips(UpPrev(kPrimTriangleList, 20u, 0u, 80u, 4u), kPrimTriangleStrip, 20u, 6u, 5u, 1u).merged,
+		      "a strip must not stitch into a list draw");
+		Check(!TryMergeUpStrips(strip, kPrimTriangleStrip, 20u, 0u, 5u, 1u).merged, "an empty strip must not stitch");
+		Check(!TryMergeUpStrips(UpPrev(kPrimTriangleStrip, 20u, 0u, 80u, 0u), kPrimTriangleStrip, 20u, 6u, 5u, 1u).merged,
+		      "a preceding empty strip must not stitch");
+		Check(!TryMergeUpStrips(UpPrev(kPrimTriangleStrip, 20u, 0u, 80u, 4u, 5u, 1u, false), kPrimTriangleStrip, 20u, 6u,
+		                        5u, 1u).merged,
+		      "an unarmed state never stitches");
+		Check(!TryMergeUpStrips(UpPrev(kPrimTriangleStrip, kMergeMaxBridgeStride + 4u, 0u, 400u, 4u), kPrimTriangleStrip,
+		                        kMergeMaxBridgeStride + 4u, 6u, 5u, 1u).merged,
+		      "a stride too wide for the bridge buffer must not stitch");
+
+		const auto small = UpPrev(kPrimTriangleStrip, 12u, 0u, 12u * 3u, 3u);
+		Check(TryMergeUpStrips(small, kPrimTriangleStrip, 12u, 3u, 5u, 1u).merged,
+		      "3+3 stays below the flat-sky boundary and stitches");
+		const auto nine = UpPrev(kPrimTriangleStrip, 12u, 0u, 12u * 9u, 9u);
+		Check(!TryMergeUpStrips(nine, kPrimTriangleStrip, 12u, 9u, 5u, 1u).merged,
+		      "9+9 plus the bridge would cross the 16-primitive boundary and must not stitch");
+
+		const auto nearMax = UpPrev(kPrimTriangleStrip, 8u, 0u, 800u, 0xFFFFFFFEu);
+		Check(!TryMergeUpStrips(nearMax, kPrimTriangleStrip, 8u, 8u, 5u, 1u).merged,
+		      "a primitive-count overflow must not stitch");
+	}
+
 	if (g_failures) {
 		printf("draw merge: %d failure(s)\n", g_failures);
 		return 1;

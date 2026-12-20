@@ -94,6 +94,9 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Same fold for immediate-mode HUD, text and radar draws (0 restores one call per draw)\r\n"
 			"MergeDrawsUP=%u\r\n"
 			"\r\n"
+			"; Also stitch adjacent TRIANGLESTRIP immediate-mode draws with a degenerate bridge (0 = off [default])\r\n"
+			"MergeDrawsStrip=%u\r\n"
+			"\r\n"
 			"; Native D3D11 HBAO+ Ambient Occlusion (0 = off [default], 1 = medium, 2 = high / NVIDIA Inspector look)\r\n"
 			"AmbientOcclusion=%u\r\n"
 			"\r\n"
@@ -166,7 +169,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Language: 0 = Russian (default), 1 = English, 2 = Chinese\r\n"
 			"Language=%u\r\n"
 			"English=%u\r\n"
-			"ConfigVersion=24\r\n",
+			"ConfigVersion=25\r\n",
 			g_cfg.enabled ? 1u : 0u,
 			g_cfg.allowTearing ? 1u : 0u,
 			g_cfg.asyncPresent ? 1u : 0u,
@@ -181,6 +184,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.hiZCulling ? 1u : 0u,
 			g_cfg.mergeDraws ? 1u : 0u,
 			g_cfg.mergeDrawsUp ? 1u : 0u,
+			g_cfg.mergeDrawsStrip ? 1u : 0u,
 			g_cfg.ambientOcclusion,
 			g_cfg.shaderFog ? 1u : 0u,
 			g_cfg.decoupledTick ? 1u : 0u,
@@ -252,6 +256,9 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"\r\n"
 			"; Та же склейка для HUD, текста и радара в immediate-mode (0 = по одному вызову на draw)\r\n"
 			"MergeDrawsUP=%u\r\n"
+			"\r\n"
+			"; Плюс склейка соседних TRIANGLESTRIP-вызовов через вырожденный мост (0 = выкл [по умолчанию])\r\n"
+			"MergeDrawsStrip=%u\r\n"
 			"\r\n"
 			"; Встроенный D3D11 HBAO+ Ambient Occlusion (0 = выкл [по умолчанию], 1 = средний, 2 = высокий как NVIDIA AO)\r\n"
 			"AmbientOcclusion=%u\r\n"
@@ -325,7 +332,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Язык интерфейса: 0 = Русский (по умолчанию), 1 = English, 2 = 中文\r\n"
 			"Language=%u\r\n"
 			"English=%u\r\n"
-			"ConfigVersion=24\r\n",
+			"ConfigVersion=25\r\n",
 			g_cfg.enabled ? 1u : 0u,
 			g_cfg.allowTearing ? 1u : 0u,
 			g_cfg.asyncPresent ? 1u : 0u,
@@ -340,6 +347,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.hiZCulling ? 1u : 0u,
 			g_cfg.mergeDraws ? 1u : 0u,
 			g_cfg.mergeDrawsUp ? 1u : 0u,
+			g_cfg.mergeDrawsStrip ? 1u : 0u,
 			g_cfg.ambientOcclusion,
 			g_cfg.shaderFog ? 1u : 0u,
 			g_cfg.decoupledTick ? 1u : 0u,
@@ -486,6 +494,7 @@ void LoadConfig()
 	g_cfg.hiZCulling        = getBool("HiZCulling", 1);
 	g_cfg.mergeDraws        = getBool("MergeDraws", 1);
 	g_cfg.mergeDrawsUp      = getBool("MergeDrawsUP", 1);
+	g_cfg.mergeDrawsStrip   = getBool("MergeDrawsStrip", 0);
 	g_cfg.ambientOcclusion  = static_cast<uint32_t>(GetPrivateProfileIntA("ModernCore", "AmbientOcclusion", 0, g_iniPath));
 	if (g_cfg.ambientOcclusion > 2u) g_cfg.ambientOcclusion = 2u;
 	g_cfg.shaderFog         = getBool("ShaderFog", 1);
@@ -606,6 +615,10 @@ void LoadConfig()
 	}
 	if (cfgVer < 24u) {
 		// Write the MergeDrawsUP knob (immediate-mode merging) into existing INIs.
+		migrated = true;
+	}
+	if (cfgVer < 25u) {
+		// Write the MergeDrawsStrip knob (opt-in strip stitching) into existing INIs.
 		migrated = true;
 	}
 
