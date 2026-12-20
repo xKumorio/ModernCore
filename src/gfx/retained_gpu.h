@@ -869,10 +869,13 @@ private:
 	uint32_t      m_cullSubmitted   = 0;
 	uint32_t      m_cullFrameCnt    = 0;
 	bool          m_cullPending     = false;
+	uint32_t      m_cullMapFails    = 0;     // consecutive DO_NOT_WAIT readback failures
+	bool          m_cullParkLogged  = false;
 	float         m_hiZCullEmaPct   = 50.0f;
 	uint32_t      m_hiZCullSamples  = 0u, m_hiZSkipRem = 0u, m_hiZLastProbeDr = 0u;
 	bool          m_hiZProbePending = false;
 	bool          ShouldRunTwoPhaseHiZ(uint32_t drawCount, bool &inOutSnapNow);
+	void          NoteHiZCullMapFailure();
 	struct PendingPackJob { uint32_t count, mergedBase, drawBase; };
 	std::vector<GpuDrawItem>               m_drawCpu;
 	std::vector<SbIndirectArgs>            m_sbInitCpu;

@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "retained_gpu.h"
 #include "../core/debug_session.h"
+#include "../core/log.h"
 #include "../core/telemetry.h"
+#include "cull_stat_retry.h"
 
 #include <algorithm>
 #include <math.h>
@@ -314,13 +316,33 @@ void RetainedGpuRenderer::PollCpuHiZ()
 	}
 }
 
+void RetainedGpuRenderer::NoteHiZCullMapFailure()
+{
+	// PollHiZCullStats() runs only when the HUD/menu is open and never blocks, so a readback that
+	// keeps answering WAS_STILL_DRAWING would pin m_cullPending forever: snapNow requires
+	// !m_cullPending, so the occlusion EMA (m_hiZCullEmaPct) and the skip/probe counters used by
+	// ShouldRunTwoPhaseHiZ() would stop updating and two-phase Hi-Z would stay off in dense scenes.
+	if (!ShouldParkCullStats(++m_cullMapFails)) return;
+	m_cullMapFails  = 0u;
+	m_cullPending   = false;
+	m_cullGroups[0] = m_cullGroups[1] = 0u;
+	m_cullSubmitted = 0u;
+	if (!m_cullParkLogged) {
+		m_cullParkLogged = true;
+		LogInfo("HiZ: cull stats readback never completed, dropping the snapshot and continuing");
+	}
+}
+
 void RetainedGpuRenderer::PollHiZCullStats()
 {
 	if (!m_cullPending || !m_cullStage[0] || !m_cullStage[1] || m_cullSubmitted == 0)
 		return;
 	D3D11_MAPPED_SUBRESOURCE mr0{}, mr1{};
-	if (m_ctx->Map(m_cullStage[0], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mr0) != S_OK)
+	if (m_ctx->Map(m_cullStage[0], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mr0) != S_OK) {
+		NoteHiZCullMapFailure();
 		return;
+	}
+	m_cullMapFails = 0;
 	uint32_t drawn = 0;
 	uint32_t occluded = 0;
 	uint32_t inFrustum = 0;
@@ -331,8 +353,10 @@ void RetainedGpuRenderer::PollHiZCullStats()
 		drawn += inFrustum;
 		m_ctx->Unmap(m_cullStage[0], 0);
 		if (m_cullGroups[1] > 0) {
-			if (m_ctx->Map(m_cullStage[1], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mr1) != S_OK)
+			if (m_ctx->Map(m_cullStage[1], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mr1) != S_OK) {
+				NoteHiZCullMapFailure();
 				return;
+			}
 			const auto *counts = static_cast<const uint32_t *>(mr1.pData);
 			drawn += counts[0];
 			occluded = counts[3];
@@ -344,8 +368,10 @@ void RetainedGpuRenderer::PollHiZCullStats()
 		m_ctx->Unmap(m_cullStage[0], 0);
 
 		if (m_cullGroups[1] > 0) {
-			if (m_ctx->Map(m_cullStage[1], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mr1) != S_OK)
+			if (m_ctx->Map(m_cullStage[1], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mr1) != S_OK) {
+				NoteHiZCullMapFailure();
 				return;
+			}
 			const auto *a1 = static_cast<const IndirectArgs *>(mr1.pData);
 			for (uint32_t i = 0; i < m_cullGroups[1]; ++i) drawn += a1[i].instanceCount;
 			m_ctx->Unmap(m_cullStage[1], 0);
