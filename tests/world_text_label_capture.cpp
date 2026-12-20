@@ -82,10 +82,10 @@ bool CheckOptionalHooks(mc::gfx::WorldTextDevice &dev)
 		hkTagBegin(nullptr, nullptr);
 		hkHealthBarDraw(nullptr, nullptr, pos, 73.0f, 15.0f, 5.0f);
 		if (nativeTagBegins != unsigned(!g_hasNameTags) || g_inTagPass != g_hasNameTags ||
-		    nativeHealthDraws != unsigned(!g_hasHealthBars) || g_hpCount != unsigned(g_hasHealthBars) ||
-		    (g_hpCount && g_hpStaged[0].health != 73.0f)) {
+		    nativeHealthDraws != unsigned(!g_hasHealthBars) || g_hpStage.count != unsigned(g_hasHealthBars) ||
+		    (g_hpStage.count && g_hpStaged[0].health != 73.0f)) {
 			std::printf("World text hooks mask=%u native begin=%u native HP=%u staged HP=%u\n",
-			            mask, nativeTagBegins, nativeHealthDraws, g_hpCount);
+			            mask, nativeTagBegins, nativeHealthDraws, g_hpStage.count);
 			ok = false;
 		}
 	}
