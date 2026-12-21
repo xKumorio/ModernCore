@@ -14,6 +14,8 @@ enum class D3D9IgnoredCall : uint8_t {
 	kSetSoftwareVertexProcessing = 1u,
 	kSetClipPlane                = 2u,
 	kSetPaletteEntries           = 3u,
+	kGetPaletteEntries           = 4u,
+	kSetNPatchMode               = 5u,
 };
 
 inline const char *D3D9IgnoredCallNote(D3D9IgnoredCall call)
@@ -28,6 +30,10 @@ inline const char *D3D9IgnoredCallNote(D3D9IgnoredCall call)
 		return "SetClipPlane() is ignored - user clip planes are not applied";
 	case D3D9IgnoredCall::kSetPaletteEntries:
 		return "SetPaletteEntries() is ignored - palette entries are not applied to paletted textures";
+	case D3D9IgnoredCall::kGetPaletteEntries:
+		return "GetPaletteEntries() is ignored - the bridge stores no palette, so every entry reads back as zero";
+	case D3D9IgnoredCall::kSetNPatchMode:
+		return "SetNPatchMode() is ignored - the bridge draws no N-patches";
 	}
 	return "unknown ignored D3D9 call";
 }

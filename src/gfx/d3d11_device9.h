@@ -11,12 +11,14 @@
 #include "map_texture_reserve.h"
 #include "recent_buffer_uploads.h"
 #include "reset_dispatch.h"
+#include "stub_out_params.h"
 #include "world2d_reproj.h"
 
 #include <atomic>
 #include <d3d9.h>
 #include <d3d11.h>
 #include <stdint.h>
+#include <string.h>
 #include <unordered_map>
 #include <vector>
 
@@ -108,19 +110,32 @@ public:
 	HRESULT STDMETHODCALLTYPE GetLight(DWORD idx, D3DLIGHT9 *light) override;
 	HRESULT STDMETHODCALLTYPE LightEnable(DWORD idx, BOOL enable) override;
 	HRESULT STDMETHODCALLTYPE GetLightEnable(DWORD idx, BOOL *enable) override;
-	HRESULT STDMETHODCALLTYPE SetClipPlane(DWORD, CONST float *) override
+	HRESULT STDMETHODCALLTYPE SetClipPlane(DWORD index, CONST float *) override
 	{
+		if (index >= kClipPlanes) return D3DERR_INVALIDCALL; // six is the D3D9 maximum, not a hint
 		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetClipPlane);
 		return D3D_OK;
 	}
-	HRESULT STDMETHODCALLTYPE GetClipPlane(DWORD, float *p) override { if (p) memset(p, 0, 16); return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE GetClipPlane(DWORD index, float *p) override
+	{
+		if (!p || index >= kClipPlanes) return D3DERR_INVALIDCALL;
+		memset(p, 0, 16);
+		return D3D_OK;
+	}
 	HRESULT STDMETHODCALLTYPE SetRenderState(D3DRENDERSTATETYPE state, DWORD val) override;
 	HRESULT STDMETHODCALLTYPE GetRenderState(D3DRENDERSTATETYPE state, DWORD *val) override;
 	HRESULT STDMETHODCALLTYPE CreateStateBlock(D3DSTATEBLOCKTYPE type, IDirect3DStateBlock9 **pp) override;
 	HRESULT STDMETHODCALLTYPE BeginStateBlock() override;
 	HRESULT STDMETHODCALLTYPE EndStateBlock(IDirect3DStateBlock9 **pp) override;
 	HRESULT STDMETHODCALLTYPE SetClipStatus(CONST D3DCLIPSTATUS9 *) override { return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE GetClipStatus(D3DCLIPSTATUS9 *) override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE GetClipStatus(D3DCLIPSTATUS9 *status) override
+	{
+		// Always succeeds, so the caller's struct has to be defined: zeroes mean "nothing clipped",
+		// which is what the bridge does - not garbage that changes run to run.
+		if (!status) return D3DERR_INVALIDCALL;
+		memset(status, 0, sizeof(*status));
+		return D3D_OK;
+	}
 	HRESULT STDMETHODCALLTYPE GetTexture(DWORD stage, IDirect3DBaseTexture9 **pp) override;
 	HRESULT STDMETHODCALLTYPE SetTexture(DWORD stage, IDirect3DBaseTexture9 *tex) override;
 	HRESULT STDMETHODCALLTYPE GetTextureStageState(DWORD stage, D3DTEXTURESTAGESTATETYPE type, DWORD *val) override;
@@ -133,7 +148,13 @@ public:
 		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetPaletteEntries);
 		return D3D_OK;
 	}
-	HRESULT STDMETHODCALLTYPE GetPaletteEntries(UINT, PALETTEENTRY *) override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE GetPaletteEntries(UINT, PALETTEENTRY *entries) override
+	{
+		if (!entries) return D3DERR_INVALIDCALL;
+		memset(entries, 0, kPaletteEntries * sizeof(PALETTEENTRY));
+		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kGetPaletteEntries);
+		return D3D_OK;
+	}
 	HRESULT STDMETHODCALLTYPE SetCurrentTexturePalette(UINT) override { return D3D_OK; }
 	HRESULT STDMETHODCALLTYPE GetCurrentTexturePalette(UINT *n) override { if (n) *n = 0; return D3D_OK; }
 	HRESULT STDMETHODCALLTYPE SetScissorRect(CONST RECT *rc) override;
@@ -144,7 +165,11 @@ public:
 		return D3D_OK;
 	}
 	BOOL    STDMETHODCALLTYPE GetSoftwareVertexProcessing() override { return FALSE; }
-	HRESULT STDMETHODCALLTYPE SetNPatchMode(float) override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE SetNPatchMode(float segments) override
+	{
+		if (segments > 0.0f) D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetNPatchMode);
+		return D3D_OK;
+	}
 	float   STDMETHODCALLTYPE GetNPatchMode() override { return 0.0f; }
 	HRESULT STDMETHODCALLTYPE DrawPrimitive(D3DPRIMITIVETYPE pt, UINT startV, UINT primCnt) override;
 	HRESULT STDMETHODCALLTYPE DrawIndexedPrimitive(D3DPRIMITIVETYPE pt, INT baseV, UINT minV, UINT numV, UINT startI, UINT primCnt) override;
@@ -166,7 +191,12 @@ public:
 	HRESULT STDMETHODCALLTYPE SetVertexShaderConstantF(UINT startReg, CONST float *data, UINT vec4Cnt) override;
 	HRESULT STDMETHODCALLTYPE GetVertexShaderConstantF(UINT startReg, float *data, UINT vec4Cnt) override;
 	HRESULT STDMETHODCALLTYPE SetVertexShaderConstantI(UINT, CONST int *, UINT) override { return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE GetVertexShaderConstantI(UINT, int *, UINT) override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE GetVertexShaderConstantI(UINT, int *data, UINT count) override
+	{
+		if (!data) return D3DERR_INVALIDCALL;
+		memset(data, 0, ShaderConstantBytes(count, kMaxVertexShaderConst));
+		return D3D_OK;
+	}
 	HRESULT STDMETHODCALLTYPE SetVertexShaderConstantB(UINT start, CONST BOOL *data, UINT count) override;
 	HRESULT STDMETHODCALLTYPE GetVertexShaderConstantB(UINT start, BOOL *data, UINT count) override;
 	HRESULT STDMETHODCALLTYPE SetStreamSource(UINT stream, IDirect3DVertexBuffer9 *vb, UINT off, UINT stride) override;
@@ -181,7 +211,12 @@ public:
 	HRESULT STDMETHODCALLTYPE SetPixelShaderConstantF(UINT startReg, CONST float *data, UINT vec4Cnt) override;
 	HRESULT STDMETHODCALLTYPE GetPixelShaderConstantF(UINT startReg, float *data, UINT vec4Cnt) override;
 	HRESULT STDMETHODCALLTYPE SetPixelShaderConstantI(UINT, CONST int *, UINT) override { return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE GetPixelShaderConstantI(UINT, int *, UINT) override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE GetPixelShaderConstantI(UINT, int *data, UINT count) override
+	{
+		if (!data) return D3DERR_INVALIDCALL;
+		memset(data, 0, ShaderConstantBytes(count, kMaxPixelShaderConst));
+		return D3D_OK;
+	}
 	HRESULT STDMETHODCALLTYPE SetPixelShaderConstantB(UINT start, CONST BOOL *data, UINT count) override;
 	HRESULT STDMETHODCALLTYPE GetPixelShaderConstantB(UINT start, BOOL *data, UINT count) override;
 	HRESULT STDMETHODCALLTYPE DrawRectPatch(UINT, CONST float *, CONST D3DRECTPATCH_INFO *) override { return D3D_OK; }

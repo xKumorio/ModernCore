@@ -43,6 +43,7 @@ int main()
 	const D3D9IgnoredCall all[] = {
 		D3D9IgnoredCall::kProcessVertices, D3D9IgnoredCall::kSetSoftwareVertexProcessing,
 		D3D9IgnoredCall::kSetClipPlane, D3D9IgnoredCall::kSetPaletteEntries,
+		D3D9IgnoredCall::kGetPaletteEntries, D3D9IgnoredCall::kSetNPatchMode,
 	};
 
 	for (const D3D9IgnoredCall a : all) {
@@ -63,6 +64,8 @@ int main()
 		Check(!log.Claim(D3D9IgnoredCall::kSetClipPlane), "then stays quiet on its own");
 		Check(log.Claim(D3D9IgnoredCall::kSetPaletteEntries), "a third entry point reports");
 		Check(log.Claim(D3D9IgnoredCall::kSetSoftwareVertexProcessing), "a fourth entry point reports");
+		Check(log.Claim(D3D9IgnoredCall::kGetPaletteEntries), "a fifth entry point reports");
+		Check(log.Claim(D3D9IgnoredCall::kSetNPatchMode), "a sixth entry point reports");
 		for (const D3D9IgnoredCall a : all) {
 			Check(!log.Claim(a), "every entry point is claimed exactly once");
 		}
