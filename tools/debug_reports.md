@@ -47,3 +47,7 @@ The reader limits its output to known fields. Treat the original log and attachm
 ## First answer to a new report
 
 Every new bug report goes through `.github/workflows/triage.yml` before a human reads it. The workflow never guesses a cause. It checks the form for the project, a usable description, and either a report number or an attached `ModernCore.log`, labels the issue `needs-report` or `needs-info` when one of them is missing, names an open report with the same crash address, and posts the list once. The marker label `triage-asked` keeps later edits from repeating the comment. The rules are plain text and covered by `tools/test_triage_rules.py`; run `python3 tools/triage_issue.py --dry-run --body-file report.md --number 42` to see what it would say about one body.
+
+A pasted crash log gets its faulting address named from `src/core/gta_addrs.h`: `0x007580A0` reads as `kD3D9DefaultInstance + 0x7E0`, and a symbol ModernCore hooks is called out as such. `tools/crash_symbols.py` does the lookup and `tools/test_crash_symbols.py` covers the parsing, including the offset limit that keeps a distant name from being read as a match.
+
+`python3 tools/triage_sweep.py --out triage-report.md` reads every open report once and groups them: how many carry a report number or a log, which ones have no usable description, which share a fault address, and which symbols dominate the crash reports. It is read-only and meant for a single pass over the tracker rather than for the workflow.

@@ -22,7 +22,9 @@ jobs:
 
       # The rules decide what to write, so they run before anything touches the tracker.
       - name: Self-check the triage rules
-        run: python3 tools/test_triage_rules.py
+        run: |
+          python3 tools/test_crash_symbols.py
+          python3 tools/test_triage_rules.py
 
       - name: Label the report and answer it
         env:
