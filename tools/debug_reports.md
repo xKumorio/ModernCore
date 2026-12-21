@@ -43,3 +43,7 @@ Use `/mc debug rage` for a 20-second recording of individual events. A duration 
 * `cf_mode` records the last observed colour filter mode for the command sequence. −1 means no observation, 0 no active filter, 1 folded pass and 2 in-shader. Divide `cf_r`, `cf_g` and `cf_b` by 10,000. Skin counts cover capture and observed draw submission. They cannot prove that a particular model was visible on screen.
 
 The reader limits its output to known fields. Treat the original log and attachments as private when sharing results.
+
+## First answer to a new report
+
+Every new bug report goes through `.github/workflows/triage.yml` before a human reads it. The workflow never guesses a cause. It checks the form for the project, a usable description, and either a report number or an attached `ModernCore.log`, labels the issue `needs-report` or `needs-info` when one of them is missing, names an open report with the same crash address, and posts the list once. The marker label `triage-asked` keeps later edits from repeating the comment. The rules are plain text and covered by `tools/test_triage_rules.py`; run `python3 tools/triage_issue.py --dry-run --body-file report.md --number 42` to see what it would say about one body.

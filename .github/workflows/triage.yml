@@ -1,0 +1,30 @@
+# Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0
+name: Issue triage
+
+on:
+  issues:
+    types: [opened, edited]
+
+concurrency:
+  group: triage-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      # The rules decide what to write, so they run before anything touches the tracker.
+      - name: Self-check the triage rules
+        run: python3 tools/test_triage_rules.py
+
+      - name: Label the report and answer it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/triage_issue.py --apply
