@@ -1,0 +1,41 @@
+# Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0
+name: PR check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: pr-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      # The rules run from the base branch: a PR must not be able to edit its own gate.
+      - name: Checkout base
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+
+      - name: Self-check the rules
+        run: |
+          if [ ! -f tools/check_pr.py ]; then
+            echo "::notice::tools/check_pr.py ещё нет в базовой ветке, проверка включится после мержа"
+            exit 0
+          fi
+          python3 tools/test_check_pr.py
+
+      - name: Check the commits and the title
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ ! -f tools/check_pr.py ]; then
+            exit 0
+          fi
+          python3 tools/check_pr.py --pr ${{ github.event.pull_request.number }} --repo ${{ github.repository }}
