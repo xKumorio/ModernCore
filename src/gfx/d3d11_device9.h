@@ -53,7 +53,7 @@ public:
 
 	// IDirect3DDevice9
 	HRESULT STDMETHODCALLTYPE TestCooperativeLevel() override;
-	UINT    STDMETHODCALLTYPE GetAvailableTextureMem() override { return 1024u * 1024u * 1024u; }
+	UINT    STDMETHODCALLTYPE GetAvailableTextureMem() override;
 	HRESULT STDMETHODCALLTYPE EvictManagedResources() override { return D3D_OK; }
 	HRESULT STDMETHODCALLTYPE GetDirect3D(IDirect3D9 **pp) override;
 	HRESULT STDMETHODCALLTYPE GetDeviceCaps(D3DCAPS9 *pCaps) override;

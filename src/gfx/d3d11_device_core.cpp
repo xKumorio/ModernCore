@@ -5,6 +5,7 @@
 #include "swapchain_transition.h"
 #include "d3d11_state_block.h"
 #include "d3d9_bridge.h"
+#include "texture_mem_diag.h"
 #include "../core/amazing_camera_extent.h"
 #include "../core/config.h"
 #include "../core/debug_diag.h"
@@ -16,10 +17,49 @@
 #include "../sim/renderer_opt.h"
 
 #include <algorithm>
+#include <atomic>
 #include <math.h>
 #include <string.h>
 
 namespace mc::gfx {
+
+namespace {
+
+// Adapter numbers behind the fixed GetAvailableTextureMem answer. Budget and CurrentUsage need
+// IDXGIAdapter3 (Windows 10); on anything older only the adapter description is available.
+bool QueryTextureMemSample(ID3D11Device *dev, TextureMemSample &out)
+{
+	if (!dev)
+		return false;
+	IDXGIDevice *dxgiDev = nullptr;
+	if (FAILED(dev->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void **>(&dxgiDev))) || !dxgiDev)
+		return false;
+
+	bool any = false;
+	IDXGIAdapter *adp = nullptr;
+	if (SUCCEEDED(dxgiDev->GetAdapter(&adp)) && adp) {
+		DXGI_ADAPTER_DESC desc{};
+		if (SUCCEEDED(adp->GetDesc(&desc))) {
+			out.dedicatedMB = static_cast<uint64_t>(desc.DedicatedVideoMemory) >> 20;
+			any = true;
+		}
+		IDXGIAdapter3 *adp3 = nullptr;
+		if (SUCCEEDED(adp->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void **>(&adp3))) && adp3) {
+			DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+			if (SUCCEEDED(adp3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) {
+				out.budgetMB = static_cast<uint64_t>(info.Budget) >> 20;
+				out.usageMB  = static_cast<uint64_t>(info.CurrentUsage) >> 20;
+				any = true;
+			}
+			adp3->Release();
+		}
+		adp->Release();
+	}
+	dxgiDev->Release();
+	return any;
+}
+
+} // namespace
 
 ProxyD3D11Device9::ProxyD3D11Device9(IDirect3D9 *parentD3D, HWND hwnd, const D3DPRESENT_PARAMETERS &pp,
                                      UINT adapter, D3DDEVTYPE devType, DWORD behaviorFlags)
@@ -471,6 +511,29 @@ ULONG STDMETHODCALLTYPE ProxyD3D11Device9::Release()
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::TestCooperativeLevel()
 {
 	return m_presenter.IsDeviceRemoved() ? D3DERR_DEVICELOST : D3D_OK;
+}
+
+UINT STDMETHODCALLTYPE ProxyD3D11Device9::GetAvailableTextureMem()
+{
+	// The answer stays the fixed constant: a game that sizes its texture budget from a bigger number
+	// will allocate more than it can hold, and nobody has in-game data to prove otherwise yet. What
+	// the log adds is the distance between that constant and what DXGI actually reports, once.
+	static std::atomic<bool> reported{ false };
+	if (!reported.exchange(true, std::memory_order_acq_rel)) {
+		TextureMemSample sample{};
+		if (QueryTextureMemSample(m_presenter.Device(), sample)) {
+			LogInfo("D3D9 GetAvailableTextureMem: answered %u MB (fixed), DXGI budget %llu MB, in use %llu MB, "
+			        "dedicated %llu MB, candidate answer %u MB%s",
+			        kTextureMemAnswerMB, static_cast<unsigned long long>(sample.budgetMB),
+			        static_cast<unsigned long long>(sample.usageMB),
+			        static_cast<unsigned long long>(sample.dedicatedMB), CandidateTextureMemMB(sample),
+			        TextureMemAnswerIsMisleading(sample) ? " (the fixed answer is off by more than 2x)" : "");
+		} else {
+			LogInfo("D3D9 GetAvailableTextureMem: answered %u MB (fixed), DXGI had nothing to report",
+			        kTextureMemAnswerMB);
+		}
+	}
+	return static_cast<UINT>(kTextureMemAnswerMB) * 1024u * 1024u;
 }
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetDirect3D(IDirect3D9 **pp)
