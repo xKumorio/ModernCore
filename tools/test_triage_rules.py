@@ -40,6 +40,24 @@ class ParseTests(unittest.TestCase):
         attached = form(log="![log](https://github.com/user-attachments/assets/aaaa-1111)")
         self.assertTrue(has_log(parse_sections(attached)))
 
+    def test_github_file_attachment_is_a_log(self):
+        for link in (
+            "[ModernCore.log](https://github.com/user-attachments/files/36681303/ModernCore.log)",
+            "https://github.com/user-attachments/files/36681236/crashlog.log",
+        ):
+            with self.subTest(link=link):
+                sections = parse_sections(form(report="", log=link))
+                self.assertTrue(has_log(sections))
+
+    def test_github_file_attachment_must_be_a_file_url(self):
+        for link in (
+            "https://github.com/user-attachments/files/",
+            "https://github.com/user-attachments/files/not-a-number/log.txt",
+            "https://example.com/user-attachments/files/123/log.txt",
+        ):
+            with self.subTest(link=link):
+                self.assertFalse(has_log(parse_sections(form(log=link))))
+
     def test_crash_address(self):
         self.assertEqual(crash_address(CRASH_LOG), 0x007580A0)
         self.assertIsNone(crash_address("просто текст без формы, крашит иногда"))
@@ -72,6 +90,11 @@ class JudgeTests(unittest.TestCase):
     def test_attached_log_replaces_report_number(self):
         attached = form(report="", log="![x](https://github.com/user-attachments/assets/bbbb-2222)")
         self.assertNotIn("needs-report", judge(9, attached).labels)
+
+    def test_attached_github_file_does_not_request_a_report(self):
+        body = form(project="Amazing Online", report="", log=(
+            "[ModernCore.log](https://github.com/user-attachments/files/36681303/ModernCore.log)"))
+        self.assertNotIn("needs-report", judge(226, body).labels)
 
     def test_bad_summary_and_missing_project(self):
         self.assertIn("needs-info", judge(10, form(summary="ниче не работает")).labels)

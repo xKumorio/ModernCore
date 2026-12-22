@@ -19,7 +19,7 @@ HEADING = re.compile(r"^###\s+(?:\d+\.\s*)?(.+?)\s*$", re.MULTILINE)
 # "report #765", "report #224370", "репорт #765", bare "#765" in the report section.
 REPORT_NUMBER = re.compile(r"(?:report|репорт)\s*#?\s*(\d{1,8})|#\s*(\d{3,8})", re.IGNORECASE)
 CRASH_ADDRESS = re.compile(r"(?:Exception At Address|exception at address)\s*:?\s*0x([0-9A-Fa-f]{6,8})")
-ATTACHMENT = re.compile(r"https://github\.com/user-attachments/assets/[0-9a-f-]{8,}|!\[[^\]]*\]\(https?://[^)]+\)")
+ATTACHMENT = re.compile(r"https://github\.com/user-attachments/(?:assets/[0-9a-f-]{8,}|files/\d+/[^\s)\]>]+)|!\[[^\]]*\]\(https?://[^)]+\)")
 EMPTY_VALUES = {"", "_no response_", "-", "нет", "no", "не знаю", "нету"}
 
 MAX_SEEN_SECTION = 4000

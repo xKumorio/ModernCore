@@ -46,6 +46,15 @@ class BuildReportTests(unittest.TestCase):
         self.assertIn("#10", self.report)
         self.assertIn("Evolve RP", self.report)
 
+    def test_github_file_link_is_not_reported_as_missing(self):
+        issue = {"number": 226, "title": "crash", "body": form(
+            project="Amazing Online", report="", log=(
+                "[ModernCore.log](https://github.com/user-attachments/files/36681303/ModernCore.log)"))}
+        report, _ = build_report("xKumorio/ModernCore", [issue])
+        self.assertIn("Без репорта или лога: 0", report)
+        self.assertIn("С приложенным логом: 1", report)
+        self.assertNotIn("## Без номера репорта и без лога", report)
+
     def test_crash_addresses_are_grouped_by_symbol(self):
         self.assertIn("## Куда чаще всего падает", self.report)
         self.assertIn("`kD3D9DefaultInstance` — 2: #188, #193", self.report)
