@@ -454,16 +454,33 @@ bool PatchTrampoline(uintptr_t addr, size_t copyLen, const uint8_t *expect, void
 		return false;
 
 	// If another mod already placed a detour at addr (E9 rel32, EB F9 hotpatch, push+ret, or jmp [mem32]),
-	// chain cleanly onto its target so both mods coexist.
+	// chain cleanly onto its target so both mods coexist. Refused chaining must never fall through
+	// to the trampoline install below - that would overwrite the other module's detour bytes with
+	// our own trampoline and break its chain.
 	const uintptr_t hookAddr = reinterpret_cast<uintptr_t>(hook);
+	const auto verdictAt = [&](uintptr_t site, bool isHotpatch, uintptr_t oldTgt) {
+		return mc::VerdictForDetour(site, isHotpatch, oldTgt, hookAddr,
+			[](uintptr_t a) { return IsExecutableCodeAddr(a); });
+	};
+	const auto refuse = [&](const uintptr_t site, const uintptr_t oldTgt, const char *form) {
+		if (ClaimSiteNote(site)) {
+			char owner[160]{};
+			NameAddr(oldTgt, owner, sizeof(owner));
+			LogWarn("PatchTrampoline: 0x%08X %s detour not chainable (%s) - hook stays off",
+			        static_cast<unsigned>(site), form, oldTgt ? owner : "target is null");
+		}
+		return false;
+	};
+
 	if (target[0] == 0xE9) {
-		uint8_t cur5[5]{};
+		const uint8_t cur5[5]{};
 		memcpy(cur5, target, 5);
 		int32_t oldRel = 0;
 		memcpy(&oldRel, cur5 + 1, 4);
 		const uintptr_t oldTgt = addr + 5u + static_cast<uintptr_t>(static_cast<intptr_t>(oldRel));
-		if (oldTgt == hookAddr) return true;
-		if (mc::CanChainOntoInlineJump(addr, oldTgt, IsExecutableCodeAddr(oldTgt))) {
+		const auto v = verdictAt(addr, false, oldTgt);
+		if (v == mc::ChainVerdict::kIdempotent) return true;
+		if (v == mc::ChainVerdict::kChain) {
 			if (ClaimSiteNote(addr)) {
 				char owner[160]{};
 				NameAddr(oldTgt, owner, sizeof(owner));
@@ -480,22 +497,20 @@ bool PatchTrampoline(uintptr_t addr, size_t copyLen, const uint8_t *expect, void
 			}
 			return true;
 		}
-		if (ClaimSiteNote(addr)) {
-			char owner[160]{};
-			NameAddr(oldTgt, owner, sizeof(owner));
-			LogWarn("PatchTrampoline: 0x%08X starts with E9 but target %s is not executable - not chaining",
-			        static_cast<unsigned>(addr), owner);
-		}
-		return false;
+		return refuse(addr, oldTgt, "E9");
 	}
-	if (target[0] == 0xEB && target[1] == 0xF9 && IsReadableRange(target - 5, 5) && target[-5] == 0xE9) {
-		uint8_t cur5[5]{};
-		memcpy(cur5, target - 5, 5);
-		int32_t oldRel = 0;
-		memcpy(&oldRel, cur5 + 1, 4);
-		const uintptr_t oldTgt = addr + static_cast<uintptr_t>(static_cast<intptr_t>(oldRel));
-		if (oldTgt == hookAddr) return true;
-		if (IsExecutableCodeAddr(oldTgt)) {
+
+	if (target[0] == 0xEB && target[1] == 0xF9) {
+		uintptr_t oldTgt = 0;
+		const uint8_t *cur5 = target - 5;
+		if (IsReadableRange(target - 5, 5) && target[-5] == 0xE9) {
+			int32_t oldRel = 0;
+			memcpy(&oldRel, cur5 + 1, 4);
+			oldTgt = addr + static_cast<uintptr_t>(static_cast<intptr_t>(oldRel));
+		}
+		const auto v = verdictAt(addr, true, oldTgt);
+		if (v == mc::ChainVerdict::kIdempotent) return true;
+		if (v == mc::ChainVerdict::kChain) {
 			if (origTrampoline) *origTrampoline = reinterpret_cast<void *>(oldTgt);
 			uint8_t jmp[5] = { 0xE9 };
 			const int32_t rel = Rel32(addr - 5u, hookAddr);
@@ -506,14 +521,17 @@ bool PatchTrampoline(uintptr_t addr, size_t copyLen, const uint8_t *expect, void
 			}
 			return true;
 		}
+		return refuse(addr, oldTgt, "hotpatch");
 	}
+
 	if (copyLen >= 6 && target[0] == 0x68 && target[5] == 0xC3) {
-		uint8_t cur6[6]{};
+		const uint8_t cur6[6]{};
 		memcpy(cur6, target, 6);
 		uintptr_t oldTgt = 0;
 		memcpy(&oldTgt, cur6 + 1, 4);
-		if (oldTgt == hookAddr) return true;
-		if (IsExecutableCodeAddr(oldTgt)) {
+		const auto v = verdictAt(addr, false, oldTgt);
+		if (v == mc::ChainVerdict::kIdempotent) return true;
+		if (v == mc::ChainVerdict::kChain) {
 			if (origTrampoline) *origTrampoline = reinterpret_cast<void *>(oldTgt);
 			uint8_t jmp[6] = { 0xE9, 0, 0, 0, 0, 0x90 };
 			const int32_t rel = Rel32(addr, hookAddr);
@@ -524,27 +542,30 @@ bool PatchTrampoline(uintptr_t addr, size_t copyLen, const uint8_t *expect, void
 			}
 			return true;
 		}
+		return refuse(addr, oldTgt, "push+ret");
 	}
+
 	if (copyLen >= 6 && target[0] == 0xFF && target[1] == 0x25) {
-		uint8_t cur6[6]{};
+		const uint8_t cur6[6]{};
 		memcpy(cur6, target, 6);
 		uintptr_t slotAddr = 0, oldTgt = 0;
 		memcpy(&slotAddr, cur6 + 2, 4);
-		if (IsReadableRange(reinterpret_cast<const void *>(slotAddr), 4) &&
-		    SafeReadBytes(reinterpret_cast<const void *>(slotAddr), &oldTgt, 4)) {
-			if (oldTgt == hookAddr) return true;
-			if (IsExecutableCodeAddr(oldTgt)) {
-				if (origTrampoline) *origTrampoline = reinterpret_cast<void *>(oldTgt);
-				uint8_t jmp[6] = { 0xE9, 0, 0, 0, 0, 0x90 };
-				const int32_t rel = Rel32(addr, hookAddr);
-				memcpy(jmp + 1, &rel, 4);
-				if (!PatchBytes(addr, cur6, jmp, 6)) {
-					if (origTrampoline) *origTrampoline = nullptr;
-					return false;
-				}
-				return true;
+		const bool slotReadable = IsReadableRange(reinterpret_cast<const void *>(slotAddr), 4) &&
+			SafeReadBytes(reinterpret_cast<const void *>(slotAddr), &oldTgt, 4);
+		const auto v = slotReadable ? verdictAt(addr, false, oldTgt) : mc::ChainVerdict::kRefuse;
+		if (v == mc::ChainVerdict::kIdempotent) return true;
+		if (v == mc::ChainVerdict::kChain) {
+			if (origTrampoline) *origTrampoline = reinterpret_cast<void *>(oldTgt);
+			uint8_t jmp[6] = { 0xE9, 0, 0, 0, 0, 0x90 };
+			const int32_t rel = Rel32(addr, hookAddr);
+			memcpy(jmp + 1, &rel, 4);
+			if (!PatchBytes(addr, cur6, jmp, 6)) {
+				if (origTrampoline) *origTrampoline = nullptr;
+				return false;
 			}
+			return true;
 		}
+		return refuse(addr, oldTgt, "indirect jmp");
 	}
 
 	uint8_t curPrologue[16]{};
