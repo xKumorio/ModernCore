@@ -3,6 +3,7 @@
 #include "config.h"
 #include "gta_addrs.h"
 #include "log.h"
+#include "jump_chain.h"
 #include "site_chain_policy.h"
 #include "site_owner.h"
 
@@ -417,32 +418,13 @@ bool IsExecutableCodeAddr(uintptr_t addr)
 
 bool ValidateJumpChainExecutable(void *entry, uintptr_t *outBadAddr)
 {
-	uintptr_t cur = reinterpret_cast<uintptr_t>(entry);
-	for (int hop = 0; hop < 8 && cur; ++hop) {
-		if (!IsExecutableCodeAddr(cur) || !IsReadableRange(reinterpret_cast<const void *>(cur), 6)) {
-			if (outBadAddr) *outBadAddr = cur;
-			return false;
-		}
-		const auto *p = reinterpret_cast<const uint8_t *>(cur);
-		if (p[0] == 0xEB) {
-			cur = static_cast<uintptr_t>(static_cast<intptr_t>(cur + 2) + static_cast<int8_t>(p[1]));
-		} else if (p[0] == 0xE9) {
-			int32_t rel = 0; memcpy(&rel, p + 1, 4);
-			cur = static_cast<uintptr_t>(static_cast<intptr_t>(cur + 5) + rel);
-		} else if (p[0] == 0xFF && p[1] == 0x25) {
-			uintptr_t ptr = 0; memcpy(&ptr, p + 2, 4);
-			if (!IsReadableRange(reinterpret_cast<const void *>(ptr), 4)) {
-				if (outBadAddr) *outBadAddr = ptr;
-				return false;
-			}
-			memcpy(&cur, reinterpret_cast<const void *>(ptr), 4);
-		} else if (p[0] == 0x68 && p[5] == 0xC3) {
-			memcpy(&cur, p + 1, 4);
-		} else {
-			return true;
-		}
-	}
-	return true;
+	const auto r = mc::jump_chain::ValidateJumpChainExecutable(
+		reinterpret_cast<uintptr_t>(entry),
+		[](uintptr_t addr) { return IsExecutableCodeAddr(addr); },
+		[](uintptr_t addr, size_t n) { return IsReadableRange(reinterpret_cast<const void *>(addr), n); },
+		[](uintptr_t addr) { return reinterpret_cast<const uint8_t *>(addr)[0]; });
+	if (outBadAddr) *outBadAddr = r.badAddr;
+	return r.valid;
 }
 
 bool PatchTrampoline(uintptr_t addr, size_t copyLen, const uint8_t *expect, void *hook, void **origTrampoline)
