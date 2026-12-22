@@ -29,3 +29,19 @@ tools/visual_audit/*
 !tools/visual_audit/README.md
 !tools/visual_audit/visual_audit.py
 !tools/visual_audit/test_visual_audit.py
+
+# C++ port of the tools (kept in sync with the Python references)
+!tools/mc_common.h
+!tools/crash_symbols.h
+!tools/triage_rules.h
+!tools/triage_sweep.h
+!tools/triage_sweep.cpp
+!tools/update_readme.h
+!tools/update_readme.cpp
+!tools/inspect_report.h
+!tools/inspect_report.cpp
+!tools/test_crash_symbols.cpp
+!tools/test_triage_rules.cpp
+!tools/test_triage_sweep.cpp
+!tools/test_update_readme.cpp
+!tools/test_inspect_report.cpp
