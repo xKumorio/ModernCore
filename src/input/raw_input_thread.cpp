@@ -7,8 +7,6 @@
 #include "../core/patch.h"
 #include "../core/samp_detect.h"
 
-#include <intrin.h>
-
 namespace mc::input {
 
 namespace {
@@ -16,7 +14,21 @@ namespace {
 using GetRawInputDataFn = UINT(WINAPI *)(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pData,
                                          PUINT pcbSize, UINT cbSizeHeader);
 GetRawInputDataFn g_origGetRawInputData = nullptr;
-RawPacketReaders  g_packetReaders;
+
+// Messages belong to threads, so each thread that reads packets tracks its own and needs no lock.
+thread_local RawInputEvents t_events;
+thread_local HHOOK          t_messageHook = nullptr;
+thread_local bool           t_hookTried   = false;
+
+LRESULT CALLBACK OnMessageTaken(int code, WPARAM removal, LPARAM lParam)
+{
+	if (code == HC_ACTION) {
+		const auto *msg = reinterpret_cast<const MSG *>(lParam);
+		if (msg && msg->message == WM_INPUT)
+			t_events.OnMessage(reinterpret_cast<HRAWINPUT>(msg->lParam), removal == PM_REMOVE);
+	}
+	return CallNextHookEx(t_messageHook, code, removal, lParam);
+}
 
 UINT WINAPI hkGetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pData,
                               PUINT pcbSize, UINT cbSizeHeader)
@@ -27,7 +39,7 @@ UINT WINAPI hkGetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pData,
 	if (uiCommand == RID_INPUT && pData != nullptr && ret != static_cast<UINT>(-1) &&
 	    ret >= sizeof(RAWINPUTHEADER)) {
 		auto &inst = RawInputThread::Instance();
-		if (inst.IsRunning() && g_packetReaders.IsFirstRead(hRawInput, _ReturnAddress(), GetMessageTime(), *static_cast<const RAWINPUT *>(pData)))
+		if (inst.IsRunning() && ClaimRawInputEvent(hRawInput))
 			inst.ObserveRawInputPacket(static_cast<const RAWINPUT *>(pData));
 	}
 	return ret;
@@ -35,20 +47,34 @@ UINT WINAPI hkGetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pData,
 
 } // namespace
 
-bool RawPacketReaders::IsFirstRead(HRAWINPUT handle, const void *caller, LONG time, const RAWINPUT &ri)
+void RawInputEvents::OnMessage(HRAWINPUT handle, bool removed)
 {
-	if (ri.header.dwType != RIM_TYPEMOUSE) return false;
-	AcquireSRWLockExclusive(&m_lock);
-	const bool repeated = m_caller && caller != m_caller && handle == m_handle && time == m_time &&
-	                      memcmp(&m_mouse, &ri.data.mouse, sizeof(m_mouse)) == 0;
-	if (!repeated) {
-		m_handle = handle;
-		m_caller = caller;
-		m_time   = time;
-		m_mouse  = ri.data.mouse;
+	const bool sameEvent = m_peeked == handle; // Looked at with PM_NOREMOVE before.
+	m_peeked = removed ? nullptr : handle;
+	if (sameEvent) return;
+	for (HRAWINPUT h : m_unread)
+		if (h == handle) return;
+	m_unread[m_next] = handle;
+	m_next = (m_next + 1u) % kMax;
+}
+
+bool RawInputEvents::Claim(HRAWINPUT handle)
+{
+	if (!handle) return false;
+	for (HRAWINPUT &h : m_unread)
+		if (h == handle) { h = nullptr; return true; }
+	return false;
+}
+
+bool ClaimRawInputEvent(HRAWINPUT handle)
+{
+	if (!t_hookTried) {
+		t_hookTried   = true;
+		t_messageHook = SetWindowsHookExW(WH_GETMESSAGE, &OnMessageTaken, nullptr, GetCurrentThreadId());
+		if (!t_messageHook) LogWarn("RawInputThread: message hook failed (%lu), repeated packet reads are not filtered", GetLastError());
+		return true; // This message was taken before the hook existed.
 	}
-	ReleaseSRWLockExclusive(&m_lock);
-	return !repeated;
+	return !t_messageHook || t_events.Claim(handle);
 }
 
 RawInputThread &RawInputThread::Instance()
