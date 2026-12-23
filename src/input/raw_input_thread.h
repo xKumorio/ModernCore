@@ -7,22 +7,28 @@
 
 namespace mc::input {
 
-// WM_INPUT events taken from a queue and not read yet. Windows reuses handles and one packet can be read many times
+// Recent WM_INPUT events of one thread. Windows reuses handles and one packet can be read many times
 // (dinput8, mousefix.asi), so only the arrival of a message tells two events apart.
 class RawInputEvents {
 public:
 	void OnMessage(HRAWINPUT handle, bool removed);
-	bool Claim(HRAWINPUT handle); // True for the first read of an event.
+	bool Claim(HRAWINPUT handle); // False only for a repeated read of an event seen by OnMessage.
 
 private:
-	static constexpr uint32_t kMax = 8u;
-	HRAWINPUT m_unread[kMax]{};
+	struct Event {
+		HRAWINPUT handle;
+		bool      read;
+	};
+	static constexpr uint32_t kMax = 32u;
+	Event     m_events[kMax]{};
 	HRAWINPUT m_peeked = nullptr;
 	uint32_t  m_next   = 0u;
 };
 
 // [Thread that owns the message] Watches its queue from the first call on.
 bool ClaimRawInputEvent(HRAWINPUT handle);
+// Removes the message hooks of all threads and returns how many were still there.
+uint32_t ReleaseRawInputHooks();
 
 // Passive zero-conflict Raw Input observer on user32!GetRawInputData (1000-8000 Hz).
 // Leaves dinput8.dll / mousefix.asi / SA-MP cursor 100% untouched while feeding sub-tick deltas to Camera1000Hz.

@@ -7,6 +7,9 @@
 #include "../core/patch.h"
 #include "../core/samp_detect.h"
 
+#include <atomic>
+#include <utility>
+
 namespace mc::input {
 
 namespace {
@@ -17,8 +20,17 @@ GetRawInputDataFn g_origGetRawInputData = nullptr;
 
 // Messages belong to threads, so each thread that reads packets tracks its own and needs no lock.
 thread_local RawInputEvents t_events;
-thread_local HHOOK          t_messageHook = nullptr;
-thread_local bool           t_hookTried   = false;
+thread_local uint32_t       t_hookRun = 0u;
+
+// Hooks are listed so that Stop can remove those of every thread.
+struct ThreadHook {
+	DWORD thread = 0u;
+	HHOOK hook   = nullptr;
+};
+constexpr size_t      kMaxHooks = 16u;
+SRWLOCK               g_hookLock = SRWLOCK_INIT;
+ThreadHook            g_hooks[kMaxHooks];
+std::atomic<uint32_t> g_hookRun{ 1u }; // [Atomic: Stop->RawInput readers] Changes with every Stop.
 
 LRESULT CALLBACK OnMessageTaken(int code, WPARAM removal, LPARAM lParam)
 {
@@ -27,7 +39,35 @@ LRESULT CALLBACK OnMessageTaken(int code, WPARAM removal, LPARAM lParam)
 		if (msg && msg->message == WM_INPUT)
 			t_events.OnMessage(reinterpret_cast<HRAWINPUT>(msg->lParam), removal == PM_REMOVE);
 	}
-	return CallNextHookEx(t_messageHook, code, removal, lParam);
+	return CallNextHookEx(nullptr, code, removal, lParam);
+}
+
+bool ThreadEnded(DWORD id)
+{
+	const HANDLE thread = OpenThread(SYNCHRONIZE, FALSE, id);
+	if (!thread) return GetLastError() == ERROR_INVALID_PARAMETER;
+	const bool ended = WaitForSingleObject(thread, 0) == WAIT_OBJECT_0;
+	CloseHandle(thread);
+	return ended;
+}
+
+// Without a hook no packet is known, and every read of one counts as before.
+void HookThisThread(uint32_t run)
+{
+	const DWORD id = GetCurrentThreadId();
+	AcquireSRWLockExclusive(&g_hookLock);
+	if (g_hookRun.load(std::memory_order_relaxed) != run) { // Stop came first; the next read tries again.
+		ReleaseSRWLockExclusive(&g_hookLock);
+		return;
+	}
+	ThreadHook *slot = nullptr;
+	for (ThreadHook &h : g_hooks)
+		if (!h.hook || h.thread == id || ThreadEnded(h.thread)) { slot = &h; break; } // Windows drops the hook with its thread.
+	const HHOOK hook = slot ? SetWindowsHookExW(WH_GETMESSAGE, &OnMessageTaken, nullptr, id) : nullptr;
+	const DWORD error = hook ? 0u : GetLastError();
+	if (hook) *slot = { id, hook };
+	ReleaseSRWLockExclusive(&g_hookLock);
+	if (!hook) LogWarn("RawInputThread: message hook failed (%lu), repeated packet reads are not filtered", error);
 }
 
 UINT WINAPI hkGetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pData,
@@ -52,29 +92,41 @@ void RawInputEvents::OnMessage(HRAWINPUT handle, bool removed)
 	const bool sameEvent = m_peeked == handle; // Looked at with PM_NOREMOVE before.
 	m_peeked = removed ? nullptr : handle;
 	if (sameEvent) return;
-	for (HRAWINPUT h : m_unread)
-		if (h == handle) return;
-	m_unread[m_next] = handle;
+	for (Event &e : m_events)
+		if (e.handle == handle) { e.read = false; return; }
+	m_events[m_next] = { handle, false };
 	m_next = (m_next + 1u) % kMax;
 }
 
 bool RawInputEvents::Claim(HRAWINPUT handle)
 {
-	if (!handle) return false;
-	for (HRAWINPUT &h : m_unread)
-		if (h == handle) { h = nullptr; return true; }
-	return false;
+	for (Event &e : m_events)
+		if (e.handle == handle) return !std::exchange(e.read, true);
+	return true; // Pushed out of the list, or taken by another thread or before the hook. Dropping it would lose movement.
 }
 
 bool ClaimRawInputEvent(HRAWINPUT handle)
 {
-	if (!t_hookTried) {
-		t_hookTried   = true;
-		t_messageHook = SetWindowsHookExW(WH_GETMESSAGE, &OnMessageTaken, nullptr, GetCurrentThreadId());
-		if (!t_messageHook) LogWarn("RawInputThread: message hook failed (%lu), repeated packet reads are not filtered", GetLastError());
-		return true; // This message was taken before the hook existed.
+	const uint32_t run = g_hookRun.load(std::memory_order_acquire);
+	if (t_hookRun != run) {
+		t_hookRun = run;
+		t_events  = {};
+		HookThisThread(run);
 	}
-	return !t_messageHook || t_events.Claim(handle);
+	return t_events.Claim(handle);
+}
+
+uint32_t ReleaseRawInputHooks()
+{
+	uint32_t removed = 0u;
+	AcquireSRWLockExclusive(&g_hookLock);
+	g_hookRun.fetch_add(1u, std::memory_order_release);
+	for (ThreadHook &h : g_hooks) {
+		if (h.hook && UnhookWindowsHookEx(h.hook)) ++removed;
+		h = {};
+	}
+	ReleaseSRWLockExclusive(&g_hookLock);
+	return removed;
 }
 
 RawInputThread &RawInputThread::Instance()
@@ -110,6 +162,7 @@ bool RawInputThread::Start(HWND gameHwnd)
 void RawInputThread::Stop()
 {
 	m_running.store(false, std::memory_order_release);
+	ReleaseRawInputHooks();
 	ResetAbsoluteInput();
 }
 

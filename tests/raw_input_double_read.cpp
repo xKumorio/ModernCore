@@ -39,7 +39,7 @@ static bool Arrive(HRAWINPUT h, UINT flags = PM_REMOVE, bool post = true)
 static DWORD WINAPI OtherThread(void *result)
 {
 	const bool first = ClaimRawInputEvent(Handle(0x90));
-	*static_cast<bool *>(result) = first && !ClaimRawInputEvent(Handle(0x90));
+	*static_cast<bool *>(result) = first && ClaimRawInputEvent(Handle(0x90));
 	return 0;
 }
 
@@ -49,7 +49,7 @@ int main()
 	if (!g_wnd) return 2;
 	const HRAWINPUT a = Handle(0x10), b = Handle(0x20);
 	Check(ClaimRawInputEvent(a), "the packet that arrived before the hook counts");
-	Check(!ClaimRawInputEvent(a), "once");
+	Check(ClaimRawInputEvent(a), "and is never dropped, its message was not seen");
 	if (!Arrive(a)) return 3;
 	Check(ClaimRawInputEvent(a), "the first read counts");
 	Check(!ClaimRawInputEvent(a) && !ClaimRawInputEvent(a), "a repeat does not, whoever asks");
@@ -67,7 +67,30 @@ int main()
 	Check(!ClaimRawInputEvent(a), "taking that message later is not a new event");
 	bool separate = false;
 	if (HANDLE t = CreateThread(nullptr, 0, OtherThread, &separate, 0, nullptr)) { WaitForSingleObject(t, INFINITE); CloseHandle(t); }
-	Check(separate, "threads do not share events");
+	Check(separate, "a packet whose message another thread took is never dropped");
+
+	// Forty messages are taken before the first packet is read, more than the list holds.
+	bool arrived = true, all = true;
+	for (uintptr_t i = 0; i < 40; ++i) arrived &= Arrive(Handle(0x1000 + i * 16));
+	if (!arrived) return 10;
+	for (uintptr_t i = 0; i < 40; ++i) all &= ClaimRawInputEvent(Handle(0x1000 + i * 16));
+	Check(all, "a long queue loses no packet");
+	Check(!ClaimRawInputEvent(Handle(0x1000 + 39 * 16)), "and the latest one is still counted once");
+
+	// Stop runs on another thread than the one that owns the hook.
+	uint32_t removed = 0;
+	if (HANDLE t = CreateThread(nullptr, 0, [](void *p) -> DWORD { *static_cast<uint32_t *>(p) = mc::input::ReleaseRawInputHooks(); return 0; }, &removed, 0, nullptr)) {
+		WaitForSingleObject(t, INFINITE);
+		CloseHandle(t);
+	}
+	Check(removed == 1, "stopping removes the hook of the message thread");
+	Check(mc::input::ReleaseRawInputHooks() == 0, "and leaves none");
+	if (!Arrive(a)) return 11;
+	Check(ClaimRawInputEvent(a), "after a restart the first packet counts");
+	if (!Arrive(a)) return 12;
+	Check(ClaimRawInputEvent(a) && !ClaimRawInputEvent(a), "and repeats are filtered again");
+	mc::input::RawInputThread::Instance().Stop();
+	Check(mc::input::ReleaseRawInputHooks() == 0, "Stop removes the hooks itself");
 
 	LARGE_INTEGER t0{}, t1{}, freq{};
 	QueryPerformanceFrequency(&freq);
