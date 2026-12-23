@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #pragma once
 
+#include "raster_status.h"
 #include "../core/debug_cpu_profiler.h"
 #include "../core/debug_skin.h"
 #include "async_upload_queue.h"
@@ -689,12 +690,14 @@ private:
 	bool                      m_viewProjDirty = true;
 	bool                      m_worldCmdDirty = false;
 	uint8_t                   m_dynVbMask     = 0;
+	ScanlineReader            m_scanline;
 	D3DMATERIAL9              m_material{};
 	D3DLIGHT9                 m_lights[8]{};
 	bool                      m_lightEn[8]   = {};
 	uint32_t                  m_hwLightOwner[8] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
 	std::vector<D3DLIGHT9>    m_lightStore;
 	std::vector<uint8_t>      m_lightStoreEn;
+	std::vector<DWORD>        m_displacedLights; // Enabled, but without a hardware slot.
 	void ResetLightStore();
 	void SetLightImpl(DWORD idx, const D3DLIGHT9 &light);
 	bool GetLightImpl(DWORD idx, D3DLIGHT9 &out) const;
