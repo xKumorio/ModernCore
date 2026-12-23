@@ -211,6 +211,8 @@ D11Surface9::D11Surface9(ProxyD3D11Device9 *dev, IUnknown *ownerContainer, ID3D1
 	if (m_rtv) m_rtv->AddRef();
 	if (m_dsv) m_dsv->AddRef();
 	if (m_srv) m_srv->AddRef();
+	// The GPU holds decoded BGRA8 here, the original blocks cannot be read back.
+	m_keepCpuBuf = m_needsCpuConv && IsBlockCompressedD3D9Format(m_desc.Format);
 	if (m_dsv && m_srv && m_tex && m_dev)
 		m_roDsv = m_dev->CreateLevelDsv(m_tex, m_desc.Format, m_subresource, true);
 	if (!m_owner && !m_isMainBB && !m_isMainDS && !m_internalOwned && m_dev)
@@ -692,6 +694,12 @@ bool D11Surface9::TryTrimCpuBufIfTransient(bool forceDrop)
 HRESULT STDMETHODCALLTYPE D11Surface9::LockRect(D3DLOCKED_RECT *pLockedRect, CONST RECT *pRect, DWORD Flags)
 {
 	if (!pLockedRect) return D3DERR_INVALIDCALL;
+	// pBits must stay inside the buffer. Empty and oversized rects still pass: Windows XP took them and old mods rely on it.
+	if (pRect && (pRect->left < 0 || pRect->top < 0 || static_cast<uint32_t>(pRect->left) >= m_desc.Width ||
+	              static_cast<uint32_t>(pRect->top) >= m_desc.Height)) {
+		*pLockedRect = {};
+		return D3DERR_INVALIDCALL;
+	}
 	const bool isReadOnly         = (Flags & D3DLOCK_READONLY) != 0;
 	const bool isFullRect         = !pRect || (pRect->left == 0 && pRect->top == 0 &&
 	                                           static_cast<uint32_t>(pRect->right) == m_desc.Width &&
@@ -871,15 +879,63 @@ HRESULT STDMETHODCALLTYPE D11Surface9::UnlockRect()
 	return D3D_OK;
 }
 
+static bool IsGdiFormat(D3DFORMAT fmt)
+{
+	switch (fmt) {
+	case D3DFMT_A8R8G8B8: case D3DFMT_X8R8G8B8: case D3DFMT_X8B8G8R8: case D3DFMT_R8G8B8:
+	case D3DFMT_R5G6B5: case D3DFMT_X1R5G5B5: case D3DFMT_A1R5G5B5:
+		return true;
+	default:
+		return false;
+	}
+}
+
+HRESULT D11Surface9::ColorFillCpu(const RECT *rect, D3DCOLOR color)
+{
+	if (m_tex || m_desc.Pool != D3DPOOL_DEFAULT) return D3DERR_INVALIDCALL;
+	const D3DFORMAT fmt = m_desc.Format;
+	uint8_t pixel[4]{};
+	if (fmt == D3DFMT_X8B8G8R8 || fmt == D3DFMT_A8B8G8R8) {
+		const D3DCOLOR swapped = (color & 0xff00ff00u) | ((color >> 16u) & 0xffu) | ((color & 0xffu) << 16u);
+		memcpy(pixel, &swapped, sizeof(swapped));
+	} else if (IsGdiFormat(fmt) || fmt == D3DFMT_A4R4G4B4 || fmt == D3DFMT_X4R4G4B4) {
+		ConvertFromBgra8(fmt, reinterpret_cast<const uint8_t *>(&color), 4, pixel, 4, 1u, 1u);
+	} else {
+		return D3DERR_INVALIDCALL;
+	}
+	const LONG w = static_cast<LONG>(m_desc.Width), h = static_cast<LONG>(m_desc.Height);
+	const RECT r = rect ? RECT{ (std::max)(0L, rect->left), (std::max)(0L, rect->top),
+	                            (std::min)(w, rect->right), (std::min)(h, rect->bottom) }
+	                    : RECT{ 0, 0, w, h };
+	if (r.right <= r.left || r.bottom <= r.top) return D3D_OK;
+	D3DLOCKED_RECT lr{};
+	const HRESULT hr = LockRect(&lr, &r, 0);
+	if (FAILED(hr)) return hr;
+	const size_t bpp = GetFormatInfo(fmt, false).bytesPerPixel;
+	auto *first = static_cast<uint8_t *>(lr.pBits);
+	const auto width = static_cast<size_t>(r.right - r.left);
+	if (!first || bpp == 0u || bpp > sizeof(pixel) || lr.Pitch <= 0 || width > static_cast<size_t>(lr.Pitch) / bpp) {
+		UnlockRect();
+		return D3DERR_INVALIDCALL;
+	}
+	const size_t rowBytes = width * bpp;
+	for (size_t x = 0; x < rowBytes; x += bpp) memcpy(first + x, pixel, bpp);
+	for (LONG y = 1; y < r.bottom - r.top; ++y)
+		memcpy(first + static_cast<size_t>(y) * lr.Pitch, first, rowBytes);
+	return UnlockRect();
+}
+
 HRESULT STDMETHODCALLTYPE D11Surface9::GetDC(HDC *phdc)
 {
 	if (!phdc) return D3DERR_INVALIDCALL;
 	*phdc = nullptr;
 	if (FAILED(EnsureSurfaceDc(m_dc, m_dcBmp, m_dcBits, m_desc.Width, m_desc.Height))) return E_FAIL;
 	// Preserve existing surface pixels into the GDI DIB before returning HDC.
-	if ((m_gpuWritten || m_uploadedOnce) && m_dev && m_tex) {
-		if (HasInflightUploads()) m_dev->DrainStaticTexUploads();
-		if ((m_gpuWritten || m_cpuBuf.empty()) && !m_dev->ReadbackSurfaceToCpu(this, "GetDC"))
+	const bool plain = !m_tex && IsGdiFormat(m_desc.Format);
+	if (plain && !EnsureCpuBuf(true)) return E_OUTOFMEMORY;
+	if (plain || ((m_gpuWritten || m_uploadedOnce) && m_dev && m_tex)) {
+		if (!plain && HasInflightUploads()) m_dev->DrainStaticTexUploads();
+		if (!plain && (m_gpuWritten || m_cpuBuf.empty()) && !m_dev->ReadbackSurfaceToCpu(this, "GetDC"))
 			return E_FAIL;
 		if (!m_cpuBuf.empty()) {
 			if (IsXrgbFormat(m_desc.Format)) {
@@ -888,7 +944,7 @@ HRESULT STDMETHODCALLTYPE D11Surface9::GetDC(HDC *phdc)
 				for (uint32_t y = 0; y < m_desc.Height; ++y)
 					TransferXrgbGdiRow(dst + y * dstPitch, m_cpuBuf.data() + y * static_cast<size_t>(m_cpuPitch),
 					                   m_desc.Width, m_desc.Format == D3DFMT_X8B8G8R8);
-			} else if (m_needsCpuConv) {
+			} else if (m_needsCpuConv || plain) {
 				ConvertToBgra8(m_desc.Format, m_cpuBuf.data(), m_cpuPitch,
 				               static_cast<uint8_t *>(m_dcBits), static_cast<int>(m_desc.Width * 4u),
 				               m_desc.Width, m_desc.Height);
@@ -906,7 +962,24 @@ HRESULT STDMETHODCALLTYPE D11Surface9::GetDC(HDC *phdc)
 
 HRESULT STDMETHODCALLTYPE D11Surface9::ReleaseDC(HDC hdc)
 {
-	if (!hdc || hdc != m_dc || !m_dcBits || !m_dev || !m_tex)
+	if (!hdc || hdc != m_dc || !m_dcBits)
+		return D3D_OK;
+	if (!m_tex && IsGdiFormat(m_desc.Format)) {
+		if (!EnsureCpuBuf(true) || !m_cpuBuf.ensureWritable(true)) return E_OUTOFMEMORY;
+		GdiFlush();
+		const auto *src = static_cast<const uint8_t *>(m_dcBits);
+		const uint32_t srcPitch = m_desc.Width * 4u;
+		if (IsXrgbFormat(m_desc.Format)) {
+			for (uint32_t y = 0; y < m_desc.Height; ++y)
+				TransferXrgbGdiRow(m_cpuBuf.data() + static_cast<size_t>(y) * m_cpuPitch, src + static_cast<size_t>(y) * srcPitch,
+				                   m_desc.Width, m_desc.Format == D3DFMT_X8B8G8R8);
+		} else {
+			ConvertFromBgra8(m_desc.Format, src, static_cast<int>(srcPitch), m_cpuBuf.data(), m_cpuPitch, m_desc.Width, m_desc.Height);
+		}
+		m_keepCpuBuf = true; // This is the only copy of the pixels.
+		return D3D_OK;
+	}
+	if (!m_dev || !m_tex)
 		return D3D_OK;
 	// Win32 GDI clears the alpha byte of 32bpp DIBs to 0; force opaque alpha for X*/opaque formats.
 	const bool forceOpaque = (m_desc.Format == D3DFMT_R5G6B5   || m_desc.Format == D3DFMT_X1R5G5B5 ||
@@ -1094,6 +1167,22 @@ HRESULT STDMETHODCALLTYPE D11Texture9::UnlockRect(UINT Level)
 	return m_surfs[Level]->UnlockRect();
 }
 
+static void RestoreFromCpu(ID3D11DeviceContext *ctx, ID3D11Texture2D *tex, UINT sub, D11Surface9 &s,
+                           const FormatInfo &fi, std::vector<uint8_t> &convTmp)
+{
+	if (s.CpuBuf().empty()) return;
+	const uint8_t *src = s.CpuBuf().data();
+	UINT pitch = static_cast<UINT>(s.CpuPitch());
+	if (!fi.isBlockCompressed && s.NeedsCpuConv()) {
+		const UINT w = s.Desc().Width, h = s.Desc().Height;
+		convTmp.resize(static_cast<size_t>(w) * h * 4u);
+		ConvertToBgra8(s.Desc().Format, src, s.CpuPitch(), convTmp.data(), static_cast<int>(w * 4u), w, h);
+		src = convTmp.data();
+		pitch = w * 4u;
+	}
+	ctx->UpdateSubresource(tex, sub, nullptr, src, pitch, 0u);
+}
+
 bool D11Texture9::RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ctx)
 {
 	if (m_srvMip0) m_wantSrvMip0 = true;
@@ -1139,20 +1228,8 @@ bool D11Texture9::RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ct
 	}
 	if (ctx) {
 		std::vector<uint8_t> convTmp;
-		for (UINT lvl = 0; lvl < m_surfs.size(); ++lvl) {
-			D11Surface9 *s = m_surfs[lvl];
-			if (!s || s->CpuBuf().empty()) continue;
-			const UINT lw = s->Desc().Width, lh = s->Desc().Height;
-			if (fi.isBlockCompressed) {
-				ctx->UpdateSubresource(newTex, lvl, nullptr, s->CpuBuf().data(), static_cast<UINT>(s->CpuPitch()), 0u);
-			} else if (s->NeedsCpuConv()) {
-				convTmp.resize(static_cast<size_t>(lw) * lh * 4u);
-				ConvertToBgra8(m_fmt, s->CpuBuf().data(), s->CpuPitch(), convTmp.data(), static_cast<int>(lw * 4u), lw, lh);
-				ctx->UpdateSubresource(newTex, lvl, nullptr, convTmp.data(), lw * 4u, 0u);
-			} else {
-				ctx->UpdateSubresource(newTex, lvl, nullptr, s->CpuBuf().data(), static_cast<UINT>(s->CpuPitch()), 0u);
-			}
-		}
+		for (UINT lvl = 0; lvl < m_surfs.size(); ++lvl)
+			if (m_surfs[lvl]) RestoreFromCpu(ctx, newTex, lvl, *m_surfs[lvl], fi, convTmp);
 		if (m_canGenMips && td.MipLevels > 1u && newSrv && !m_surfs.empty() && m_surfs[0] && !m_surfs[0]->CpuBuf().empty())
 			ctx->GenerateMips(newSrv);
 	}
@@ -1245,7 +1322,7 @@ ULONG STDMETHODCALLTYPE D11CubeTexture9::Release()
 	return r;
 }
 
-bool D11CubeTexture9::RebuildForNewDevice(ID3D11Device *dev)
+bool D11CubeTexture9::RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ctx)
 {
 	for (D11Surface9 *s : m_surfs)
 		if (s) s->ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);
@@ -1271,6 +1348,18 @@ bool D11CubeTexture9::RebuildForNewDevice(ID3D11Device *dev)
 	ID3D11ShaderResourceView *newSrv = nullptr;
 	if (FAILED(dev->CreateShaderResourceView(newTex, &sd, &newSrv)) || !newSrv) {
 		newTex->Release(); return false;
+	}
+	if (ctx) {
+		std::vector<uint8_t> convTmp;
+		bool restoredBaseLevel = false;
+		for (UINT i = 0; i < m_surfs.size(); ++i) {
+			auto *surface = m_surfs[i];
+			if (!surface || surface->CpuBuf().empty()) continue;
+			RestoreFromCpu(ctx, newTex, i, *surface, fi, convTmp);
+			restoredBaseLevel |= i % td.MipLevels == 0u;
+		}
+		if (m_autoGenMips && td.MipLevels > 1u && restoredBaseLevel)
+			ctx->GenerateMips(newSrv);
 	}
 	for (UINT i = 0; i < m_surfs.size(); ++i) {
 		D11Surface9 *s = m_surfs[i];
@@ -1307,25 +1396,23 @@ HRESULT STDMETHODCALLTYPE D11CubeTexture9::GetLevelDesc(UINT Level, D3DSURFACE_D
 
 HRESULT STDMETHODCALLTYPE D11CubeTexture9::GetCubeMapSurface(D3DCUBEMAP_FACES Face, UINT Level, IDirect3DSurface9 **pp)
 {
-	const UINT idx = static_cast<UINT>(Face) * m_levels + Level;
-	if (idx >= m_surfs.size() || !pp) return D3DERR_INVALIDCALL;
-	*pp = m_surfs[idx];
-	m_surfs[idx]->AddRef();
+	D11Surface9 *s = pp ? AccessibleSurface(Face, Level) : nullptr;
+	if (!s) return D3DERR_INVALIDCALL;
+	*pp = s;
+	s->AddRef();
 	return D3D_OK;
 }
 
 HRESULT STDMETHODCALLTYPE D11CubeTexture9::LockRect(D3DCUBEMAP_FACES Face, UINT Level, D3DLOCKED_RECT *pLockedRect, CONST RECT *pRect, DWORD Flags)
 {
-	const UINT idx = static_cast<UINT>(Face) * m_levels + Level;
-	if (idx >= m_surfs.size()) return D3DERR_INVALIDCALL;
-	return m_surfs[idx]->LockRect(pLockedRect, pRect, Flags);
+	D11Surface9 *s = AccessibleSurface(Face, Level);
+	return s ? s->LockRect(pLockedRect, pRect, Flags) : D3DERR_INVALIDCALL;
 }
 
 HRESULT STDMETHODCALLTYPE D11CubeTexture9::UnlockRect(D3DCUBEMAP_FACES Face, UINT Level)
 {
-	const UINT idx = static_cast<UINT>(Face) * m_levels + Level;
-	if (idx >= m_surfs.size()) return D3DERR_INVALIDCALL;
-	return m_surfs[idx]->UnlockRect();
+	D11Surface9 *s = AccessibleSurface(Face, Level);
+	return s ? s->UnlockRect() : D3DERR_INVALIDCALL;
 }
 
 } // namespace mc::gfx

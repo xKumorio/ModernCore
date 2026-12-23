@@ -211,6 +211,21 @@ int TestResetInternalMatchingClientRect()
 			        static_cast<unsigned>(hr2), chain.resizes, chain.lastW, chain.lastH);
 			++fails;
 		}
+		// No device can create a back buffer this wide, so Reset fails while the GPU stays healthy. The game must be told to retry.
+		D3DPRESENT_PARAMETERS bad = pp;
+		bad.BackBufferWidth = 1u << 30;
+		const HRESULT before = proxy->TestCooperativeLevel();
+		const HRESULT hrBad = proxy->ResetInternal(&bad);
+		const HRESULT failed = proxy->TestCooperativeLevel();
+		const HRESULT hrRetry = proxy->ResetInternal(&pp);
+		const HRESULT after = proxy->TestCooperativeLevel();
+		if (before != D3D_OK || hrBad != D3DERR_DEVICELOST || pres.IsDeviceRemoved() ||
+		    failed != D3DERR_DEVICENOTRESET || hrRetry != D3D_OK || after != D3D_OK) {
+			fprintf(stderr, "[FAIL] Cooperative level around a failed Reset: before=0x%08X reset=0x%08X failed=0x%08X retry=0x%08X after=0x%08X\n",
+			        static_cast<unsigned>(before), static_cast<unsigned>(hrBad), static_cast<unsigned>(failed),
+			        static_cast<unsigned>(hrRetry), static_cast<unsigned>(after));
+			++fails;
+		}
 	}
 	DetachStubSwapChain(PresTag{}, pres);
 	proxy->Release();

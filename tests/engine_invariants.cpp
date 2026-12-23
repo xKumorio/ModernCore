@@ -64,6 +64,16 @@ void TestConfigDefaultsAndPacing()
 	Check(def.simHz == 100u, "Default simHz must be 100");
 	Check(def.pedTickHz == 100u, "Default pedTickHz must be 100");
 
+	// Camera hooks are needed by either feature.
+	for (const bool interp : { false, true }) {
+		for (const bool raw : { false, true }) {
+			mc::Config cfg{};
+			cfg.cameraInterp = interp;
+			cfg.rawInput1000Hz = raw;
+			Check(mc::WantsCameraHooks(cfg) == (interp || raw), "Camera hooks: interp=%d raw=%d", interp, raw);
+		}
+	}
+
 	// ComputeSimPacing exhaustive matrix
 	uint32_t eff = 0, stride = 0;
 	mc::ComputeSimPacing(100u, 0u, eff, stride);

@@ -324,6 +324,8 @@ public:
 	HRESULT STDMETHODCALLTYPE UnlockRect() override;
 	HRESULT STDMETHODCALLTYPE GetDC(HDC *phdc) override;
 	HRESULT STDMETHODCALLTYPE ReleaseDC(HDC hdc) override;
+	// Offscreen-plain surfaces have no GPU texture, their pixels live in m_cpuBuf only.
+	HRESULT ColorFillCpu(const RECT *rect, D3DCOLOR color);
 
 	void UpdateMainTargets(ID3D11Texture2D *tex, ID3D11RenderTargetView *rtv,
 	                       ID3D11DepthStencilView *dsv, ID3D11ShaderResourceView *srv,
@@ -639,6 +641,8 @@ public:
 	ID3D11Texture2D          *D3DTex() const { return m_tex; }
 	ID3D11ShaderResourceView *Srv() const { return m_srv; }
 	D11Surface9              *Surface(UINT face, UINT level) const { const UINT idx = face * m_levels + level; return (face < 6u && idx < m_surfs.size()) ? m_surfs[idx] : nullptr; }
+	// Unchecked, a level past the end lands on the next face.
+	D11Surface9              *AccessibleSurface(D3DCUBEMAP_FACES face, UINT level) const { return level < m_levels ? Surface(static_cast<UINT>(face), level) : nullptr; }
 	UINT                      Edge() const { return m_edge; }
 	UINT                      Levels() const { return m_levels; }
 	D3DFORMAT                 Format() const { return m_fmt; }
@@ -653,7 +657,7 @@ public:
 		m_tex = newTex; m_srv = newSrv;
 	}
 	uint64_t                  UniqueId() const { return m_uniqueId; }
-	bool                      RebuildForNewDevice(ID3D11Device *dev);
+	bool                      RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ctx);
 	uint32_t m_lastRetainFrame = 0;
 
 private:

@@ -533,6 +533,7 @@ void ApplySettingToggle(int32_t row, bool persistNow)
 		break;
 	case SettingId::CameraInterp:
 		g_cfg.cameraInterp = !g_cfg.cameraInterp;
+		KeepSessionSetting(&Config::cameraInterp);
 		LogInfo("OverlayMenu: CameraInterp=%d", g_cfg.cameraInterp ? 1 : 0);
 		break;
 	case SettingId::ExclusiveFullscreen:

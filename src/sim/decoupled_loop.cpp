@@ -118,13 +118,17 @@ void UnlockSampSleepLimiters(void *sampMod)
 {
 	if (g_sampSleepUnlocked || !sampMod)
 		return;
-	g_sampSleepUnlocked = true;
 	// Never patch azmp.dll .text on Amazing Online (anti-cheat integrity checks, #213).
-	if (SentinelEnv().hasAmazing)
+	if (SentinelEnv().hasAmazing) {
+		g_sampSleepUnlocked = true;
 		return;
+	}
 	int hits[5] = {};
 	UnlockSampSleepLimitersSeh(sampMod, hits);
 	const int total = hits[0] + hits[1] + hits[2] + hits[3] + hits[4];
+	// The code may still be packed at the first try. Give up later: each scan reads the whole module.
+	static uint32_t s_tries = 0u;
+	g_sampSleepUnlocked = total > 0 || ++s_tries >= 8u;
 	if (total > 0) {
 		LogInfo("SampFpsUnlock: unlocked samp.dll Sleep limiters (fl10=%d fl21=%d flCust=%d flHelp=%d wld1=%d)",
 		        hits[0], hits[1], hits[2], hits[3], hits[4]);

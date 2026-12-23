@@ -162,7 +162,8 @@ struct GpuBoundNoReplayState {
 		if (hudActive || gpuBoundActive) return true;
 		if (effCfgSimHz > 0u && lastGpuMs >= (1000.0f / static_cast<float>(effCfgSimHz)) * 0.78f)
 			return true;
-		return ((++hiddenCounter & (hiddenCounter < 256u ? 7u : 31u)) == 0u);
+		++hiddenCounter;
+		return (hiddenCounter & (hiddenCounter < 256u ? 7u : 31u)) == 0u;
 	}
 };
 

@@ -100,6 +100,23 @@ int main()
 	ui::hkCmdMc("lang");
 	LoadConfig();
 	Check(!g_cfg.exclusiveFullscreen && !g_cfg.cameraInterp && g_cfg.language == 2, "toggle and invalid suffix");
+	// Every command must work with a trailing space, not only the numeric ones.
+	if (!LoadRates("HudEnabled=1\r\nAmbientOcclusion=0\r\nLanguage=0\r\nFontAtlas=1\r\n")) return 2;
+	ui::hkCmdMc("hud ");
+	Check(!g_cfg.hudEnabled, "hud with a trailing space");
+	ui::hkCmdMc("ao high \t");
+	Check(g_cfg.ambientOcclusion == 2u, "ao with a trailing space");
+	ui::hkCmdMc("lang en ");
+	Check(g_cfg.language == 1u, "lang with a trailing space");
+	const bool atlas = g_cfg.fontAtlas;
+	ui::hkCmdMc("ab font ");
+	Check(g_cfg.fontAtlas != atlas, "ab with a trailing space");
+	ui::hkCmdMc("reset ");
+	Check(g_cfg.hudEnabled, "reset with a trailing space");
+	ui::hkCmdMc("hud x");
+	ui::hkCmdMc("  ");
+	ui::hkCmdMc(nullptr);
+	Check(g_cfg.hudEnabled, "unknown or empty command changed the HUD");
 	printf("settings_rates failures=%d\n", failures);
 	return failures != 0;
 }

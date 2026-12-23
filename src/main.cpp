@@ -420,7 +420,7 @@ void OnMainDeviceReady(mc::gfx::ProxyD3D11Device9 *dev)
 		mc::input::RawInputThread::Instance().SetGameHwnd(dev->GameHwnd());
 		if (mc::g_cfg.rawInput1000Hz)
 			mc::input::RawInputThread::Instance().Start(dev->GameHwnd());
-		if (mc::g_cfg.cameraInterp || mc::g_cfg.rawInput1000Hz)
+		if (mc::WantsCameraHooks(mc::g_cfg))
 			mc::input::Camera1000Hz::Instance().Install();
 		auto &loop = mc::sim::DecoupledLoop::Instance();
 		if (loop.IsActive() || loop.Install())

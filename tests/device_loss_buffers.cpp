@@ -30,6 +30,7 @@
 #include <cstring>
 #include <vector>
 
+#include "gfx/d3d11_device9.h"
 #include "gfx/d3d11_resources.h"
 
 namespace {
@@ -60,6 +61,67 @@ bool ReadbackGpuBuffer(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Buffer
 	std::memcpy(dst, map.pData, bytes);
 	ctx->Unmap(stg.Get(), 0u);
 	return true;
+}
+
+template<auto member> struct CmdAccess {
+	friend void Bind(mc::gfx::ProxyD3D11Device9 &dev, mc::gfx::FrameCmdBuffer *cmd) { dev.*member = cmd; }
+};
+void Bind(mc::gfx::ProxyD3D11Device9 &, mc::gfx::FrameCmdBuffer *);
+template struct CmdAccess<&mc::gfx::ProxyD3D11Device9::m_curCmd>;
+
+template<class T>
+void CheckUploadedBuffer(ID3D11Device *gpu, ID3D11DeviceContext *ctx, T *buf, const char *what)
+{
+	const uint32_t bytes = buf->Desc().Size;
+	std::vector<uint8_t> want(bytes), got(bytes);
+	for (uint32_t i = 0u; i < bytes; ++i) want[i] = static_cast<uint8_t>(i * 29u + 3u);
+	void *p = nullptr;
+	Check(SUCCEEDED(buf->Lock(0u, 0u, &p, 0u)) && p, what);
+	if (!p) return;
+	std::memcpy(p, want.data(), bytes);
+	Check(SUCCEEDED(buf->Unlock()), what);
+	// A second pass proves that the first recovery did not use up the only copy.
+	for (int pass = 0; pass < 2; ++pass) {
+		std::memset(got.data(), 0, got.size());
+		Check(buf->RebuildForNewDevice(gpu) && buf->Buf() &&
+		      ReadbackGpuBuffer(gpu, ctx, buf->Buf(), got.data(), bytes) && got == want, what);
+	}
+	p = nullptr;
+	Check(SUCCEEDED(buf->Lock(0u, 0u, &p, D3DLOCK_READONLY)) && p && !std::memcmp(p, want.data(), bytes), what);
+	if (p) buf->Unlock();
+}
+
+// Buffers uploaded before the loss park their CPU copy in RecentBufferUploads.
+void TestUploadedBeforeLoss(ID3D11Device *gpu, ID3D11DeviceContext *ctx)
+{
+	using namespace mc::gfx;
+	constexpr UINT kBytes = 131088u;
+	auto *dev = new ProxyD3D11Device9(nullptr, nullptr, {}, 0, D3DDEVTYPE_HAL, 0);
+	auto *cmd = new FrameCmdBuffer;
+	cmd->Reset(1);
+	Bind(*dev, cmd);
+	D3D11_BUFFER_DESC bd{};
+	bd.ByteWidth = kBytes;
+	bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+	ID3D11Buffer *old = nullptr;
+	Check(SUCCEEDED(gpu->CreateBuffer(&bd, nullptr, &old)), "VB on the old device");
+	auto *vb = new D11VertexBuffer9(dev, old, kBytes, D3DUSAGE_WRITEONLY, 0u, D3DPOOL_MANAGED);
+	if (old) old->Release();
+	CheckUploadedBuffer(gpu, ctx, vb, "VB uploaded before the loss keeps its vertices");
+
+	bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+	old = nullptr;
+	Check(SUCCEEDED(gpu->CreateBuffer(&bd, nullptr, &old)), "IB on the old device");
+	auto *ib = new D11IndexBuffer9(dev, old, kBytes, D3DUSAGE_WRITEONLY, D3DFMT_INDEX16, D3DPOOL_MANAGED);
+	if (old) old->Release();
+	CheckUploadedBuffer(gpu, ctx, ib, "IB uploaded before the loss keeps its indices");
+
+	cmd->ReleaseRetained();
+	Bind(*dev, nullptr);
+	delete cmd;
+	vb->Release();
+	ib->Release();
+	dev->Release();
 }
 
 } // namespace
@@ -110,6 +172,8 @@ int main()
 	}
 	Check(ibMatch, "Rebuilt large IB matches indices written while device was lost");
 	ib->Release();
+
+	TestUploadedBeforeLoss(dev.Get(), ctx.Get());
 
 	if (g_fails != 0) {
 		std::fprintf(stderr, "device_loss_buffers: %d FAILED\n", g_fails);

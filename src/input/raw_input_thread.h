@@ -32,6 +32,7 @@ public:
 	void Stop();
 	void SetGameHwnd(HWND gameHwnd) { m_gameHwnd.store(gameHwnd, std::memory_order_release); }
 	void SetD3DCursorChecker(CursorVisFn fn) { m_d3dCursorFn.store(fn, std::memory_order_release); }
+	void ResetAbsoluteInput() { m_absValid.store(false, std::memory_order_relaxed); }
 
 	// [SimThread] Drains 1-tick button latches for CPad::UpdateMouse.
 	void     DrainSimMouse(int32_t &dx, int32_t &dy, uint32_t &latchedButtons);
@@ -76,6 +77,12 @@ private:
 	int64_t               m_qpcFreq       = 0;
 	int64_t               m_pktQpc        = 0;
 	int64_t               m_pktPeriodQpc  = 0;
+	// [RawInput callers] The lock protects the origin and device together.
+	SRWLOCK m_absLock = SRWLOCK_INIT;
+	HANDLE m_absDevice = nullptr;
+	POINT m_absOrigin{}, m_absSize{};
+	bool m_absVirtualDesktop = false;
+	std::atomic<bool> m_absValid{ false }; // [Atomic: RawInput/window focus->RawInput]
 	int32_t               m_lastDx        = 0;
 	int32_t               m_lastDy        = 0;
 	// [InputThread -> SimThread] Only the writer owns Writing, only the consumer owns Ready.

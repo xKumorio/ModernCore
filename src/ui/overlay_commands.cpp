@@ -69,8 +69,16 @@ void __cdecl hkCmdMc(const char *arg)
 	if (arg) {
 		while (*arg == ' ' || *arg == '\t') ++arg;
 	}
-	LogInfo("SampCmd: /%s '%s'", g_cfg.chatCommandName, arg ? arg : "");
-	if (!arg || arg[0] == '\0' || _stricmp(arg, "help") == 0) {
+	// The commands below compare whole words, so a trailing space must not make them unknown.
+	char trimmed[256]{};
+	size_t len = arg ? strlen(arg) : 0u;
+	if (len < sizeof(trimmed)) {
+		while (len > 0u && (arg[len - 1u] == ' ' || arg[len - 1u] == '\t')) --len;
+		if (len > 0u) memcpy(trimmed, arg, len);
+		arg = trimmed;
+	}
+	LogInfo("SampCmd: /%s '%s'", g_cfg.chatCommandName, arg);
+	if (arg[0] == '\0' || _stricmp(arg, "help") == 0) {
 		SendMcCommandList();
 		return;
 	}
@@ -129,6 +137,7 @@ void __cdecl hkCmdMc(const char *arg)
 			SendMcChatInfo("-> ModernCore /mc cam [0|1]");
 			return;
 		}
+		KeepSessionSetting(&Config::cameraInterp);
 		SaveConfig();
 		char msg[180]{};
 		_snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}0ms Camera + Sub-Tick Motion: {A8FFB0}%s {CCCCCC}(/mc cam)", g_cfg.cameraInterp ? "ON" : "OFF");
@@ -234,26 +243,26 @@ void __cdecl hkCmdMc(const char *arg)
 		while (*sub == ' ' || *sub == '\t') ++sub;
 		char msg[160]{};
 		if (_stricmp(sub, "font") == 0) {
-			g_cfg.fontAtlas = !g_cfg.fontAtlas;
+			SetForSession(&Config::fontAtlas, !g_cfg.fontAtlas);
 			_snprintf_s(msg, sizeof(msg), _TRUNCATE, "-> MC A/B fontAtlas = %s (live)", g_cfg.fontAtlas ? "ON" : "OFF");
 		} else if (_stricmp(sub, "replay") == 0) {
-			g_cfg.decoupledTick = !g_cfg.decoupledTick;
+			SetForSession(&Config::decoupledTick, !g_cfg.decoupledTick);
 			_snprintf_s(msg, sizeof(msg), _TRUNCATE, "-> MC A/B decoupledReplay = %s (live)", g_cfg.decoupledTick ? "ON" : "OFF");
 		} else if (_stricmp(sub, "cam") == 0) {
-			g_cfg.cameraInterp = !g_cfg.cameraInterp;
+			SetForSession(&Config::cameraInterp, !g_cfg.cameraInterp);
 			_snprintf_s(msg, sizeof(msg), _TRUNCATE, "-> MC A/B cameraInterp = %s (live)", g_cfg.cameraInterp ? "ON" : "OFF");
 		} else if (_stricmp(sub, "ret") == 0) {
 			const bool next = !(g_cfg.retainedStatic || g_cfg.retainedDynamic || g_cfg.retainedIm3D);
-			g_cfg.retainedStatic = g_cfg.retainedDynamic = g_cfg.retainedIm3D = next;
+			for (auto field : { &Config::retainedStatic, &Config::retainedDynamic, &Config::retainedIm3D }) SetForSession(field, next);
 			_snprintf_s(msg, sizeof(msg), _TRUNCATE, "-> MC A/B retained(Static/Dyn/Im3D) = %s (live)", next ? "ON" : "OFF");
 		} else if (_stricmp(sub, "hiz") == 0) {
-			g_cfg.hiZCulling = !g_cfg.hiZCulling;
+			SetForSession(&Config::hiZCulling, !g_cfg.hiZCulling);
 			_snprintf_s(msg, sizeof(msg), _TRUNCATE, "-> MC A/B hiZCulling = %s (live)", g_cfg.hiZCulling ? "ON" : "OFF");
 		} else if (_stricmp(sub, "mip") == 0) {
 			g_cfg.worldMips = !g_cfg.worldMips;
 			_snprintf_s(msg, sizeof(msg), _TRUNCATE, "-> MC A/B worldMips = %s (live)", g_cfg.worldMips ? "ON" : "OFF");
 		} else if (_stricmp(sub, "wt") == 0) {
-			g_cfg.worldTextGpu = !g_cfg.worldTextGpu;
+			SetForSession(&Config::worldTextGpu, !g_cfg.worldTextGpu);
 			_snprintf_s(msg, sizeof(msg), _TRUNCATE, "-> MC A/B worldTextGpu = %s (live)", g_cfg.worldTextGpu ? "ON" : "OFF");
 		} else {
 			_snprintf_s(msg, sizeof(msg), _TRUNCATE,

@@ -680,6 +680,8 @@ ID3D11InputLayout *D3D11Executor::GetInputLayout(const D3DVERTEXELEMENT9 *elems,
 	D3D11_INPUT_ELEMENT_DESC descs[32]{};
 	UINT count = 0;
 	for (int i = 0; i < 24 && elems[i].Stream != 0xFF; ++i) {
+		// The fixed-function shaders take TEXCOORD7 from slot 5 (below), and a layout cannot declare it twice.
+		if (!customInputs && elems[i].Usage == D3DDECLUSAGE_TEXCOORD && elems[i].UsageIndex == 7u) continue;
 		auto &de = descs[count++];
 		de.SemanticName         = MapDeclSemantic(elems[i].Usage);
 		de.SemanticIndex        = elems[i].UsageIndex;
@@ -785,7 +787,7 @@ void D3D11Executor::BuildFvfElements(DWORD fvf, D3DVERTEXELEMENT9 out[16], uint3
 		outAttrMask |= (1u << 2);
 	}
 	const DWORD texCnt = (fvf & D3DFVF_TEXCOUNT_MASK) >> D3DFVF_TEXCOUNT_SHIFT;
-	for (DWORD t = 0; t < texCnt && t < 4u; ++t) {
+	for (DWORD t = 0; t < texCnt && t < 8u; ++t) {
 		const DWORD szCode = (fvf >> (16u + t * 2u)) & 3u;
 		BYTE declT = D3DDECLTYPE_FLOAT2;
 		WORD bytes = 8;
@@ -794,7 +796,7 @@ void D3D11Executor::BuildFvfElements(DWORD fvf, D3DVERTEXELEMENT9 out[16], uint3
 		else if (szCode == 2u) { declT = D3DDECLTYPE_FLOAT4; bytes = 16; }
 		out[n++] = { 0, off, declT, 0, D3DDECLUSAGE_TEXCOORD, static_cast<BYTE>(t) };
 		off += bytes;
-		outAttrMask |= (1u << (3u + t));
+		if (t < 4u) outAttrMask |= (1u << (3u + t));
 	}
 	out[n] = D3DDECL_END();
 }

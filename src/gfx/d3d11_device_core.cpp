@@ -506,7 +506,9 @@ ULONG STDMETHODCALLTYPE ProxyD3D11Device9::Release()
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::TestCooperativeLevel()
 {
-	return m_presenter.EvaluateCooperativeLevel();
+	const HRESULT hr = m_presenter.EvaluateCooperativeLevel();
+	// The game calls Reset again only when told to, even if the GPU itself is fine.
+	return (hr == D3D_OK && m_resetFailed.load(std::memory_order_relaxed)) ? D3DERR_DEVICENOTRESET : hr;
 }
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetDirect3D(IDirect3D9 **pp)
@@ -635,7 +637,10 @@ HRESULT ProxyD3D11Device9::ResetInternal(D3DPRESENT_PARAMETERS *pPP)
 		return D3DERR_DEVICELOST;
 	}
 	if (m_retainedResetFn) m_retainedResetFn();
-	return m_resetDispatch.RunLocked(m_apiLock.enabled ? &m_apiLock.cs : nullptr, [&] { return ResetLocked(pPP); });
+	m_resetFailed.store(true, std::memory_order_relaxed); // Stays set if ResetLocked faults.
+	const HRESULT hr = m_resetDispatch.RunLocked(m_apiLock.enabled ? &m_apiLock.cs : nullptr, [&] { return ResetLocked(pPP); });
+	m_resetFailed.store(FAILED(hr), std::memory_order_relaxed);
+	return hr;
 }
 
 void ProxyD3D11Device9::ReleaseLiveGpuResourcesForDeviceLoss()
@@ -671,7 +676,7 @@ void ProxyD3D11Device9::ReleaseLiveGpuResourcesForDeviceLoss()
 
 	for (auto *s : shadowSurfs) if (s) s->ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);
 	for (auto *t : texs)        if (t) t->RebuildForNewDevice(nullptr, nullptr);
-	for (auto *c : cubes)       if (c) c->RebuildForNewDevice(nullptr);
+	for (auto *c : cubes)       if (c) c->RebuildForNewDevice(nullptr, nullptr);
 	for (auto *b : vbs)         if (b) b->RebuildForNewDevice(nullptr);
 	for (auto *b : ibs)         if (b) b->RebuildForNewDevice(nullptr);
 	for (auto *s : vss)         if (s) s->RebuildForNewDevice(nullptr);
@@ -728,22 +733,26 @@ void ProxyD3D11Device9::RebuildLiveResourcesAfterDeviceLoss()
 	// Execute ID3D11DeviceContext texture uploads/GenerateMips on RenderThread to avoid cross-thread context race.
 	struct TexRebuildCtx {
 		std::vector<D11Texture9 *> *texs;
+		std::vector<D11CubeTexture9 *> *cubes;
 		uint32_t ok;
-	} texCtx{ &texs, 0u };
-	if (!texs.empty()) {
+	} texCtx{ &texs, &cubes, 0u };
+	if (!texs.empty() || !cubes.empty()) {
 		if (m_presenter.CanSubmitSync()) {
 			m_presenter.RunSyncOnRenderThread([](void *u, ID3D11Device *rdev, ID3D11DeviceContext *rctx) {
 				auto *tc = static_cast<TexRebuildCtx *>(u);
 				for (auto *t : *tc->texs)
 					if (t && t->RebuildForNewDevice(rdev, rctx)) ++tc->ok;
+				for (auto *c : *tc->cubes)
+					if (c && c->RebuildForNewDevice(rdev, rctx)) ++tc->ok;
 			}, &texCtx, /*preserveReplay=*/false);
 		} else {
 			for (auto *t : texs)
 				if (t && t->RebuildForNewDevice(dev, nullptr)) ++texCtx.ok;
+			for (auto *c : cubes)
+				if (c && c->RebuildForNewDevice(dev, nullptr)) ++texCtx.ok;
 		}
 	}
 	okTex += texCtx.ok;
-	for (auto *c : cubes) if (c && c->RebuildForNewDevice(dev)) ++okTex;
 	LogInfo("DeviceLossRecovery: rebuilt live resources (tex=%u/%zu buf=%u/%zu shd=%u/%zu shadowCleared=%zu)",
 	        okTex, texs.size() + cubes.size(), okBuf, vbs.size() + ibs.size(), okShd, vss.size() + pss.size(), shadowSurfs.size());
 
@@ -1210,6 +1219,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::StretchRect(IDirect3DSurface9 *src,
                                                          IDirect3DSurface9 *dst, CONST RECT *dstR,
                                                          D3DTEXTUREFILTERTYPE filter)
 {
+	if (auto *plain = static_cast<D11Surface9 *>(src); plain && dst && !plain->D3DTex())
+		return StretchPlainSurface(plain, srcR, static_cast<D11Surface9 *>(dst), dstR, filter);
 	FlushRetainedIfPending(); FlushRwDirtyStatesIfPending();
 	if (!DrainAsyncUploads()) return D3DERR_OUTOFVIDEOMEMORY;
 	ApiLockGuard lock(&m_apiLock);
@@ -1267,6 +1278,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::StretchRect(IDirect3DSurface9 *src,
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::ColorFill(IDirect3DSurface9 *surf, CONST RECT *rc, D3DCOLOR col)
 {
+	if (auto *plain = static_cast<D11Surface9 *>(surf); plain && !plain->D3DTex()) return plain->ColorFillCpu(rc, col);
 	FlushRetainedIfPending(); FlushRwDirtyStatesIfPending();
 	ApiLockGuard lock(&m_apiLock);
 	auto *s = static_cast<D11Surface9 *>(surf);

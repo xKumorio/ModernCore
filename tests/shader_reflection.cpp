@@ -486,6 +486,34 @@ void TestShaderCacheRestart(ID3D11Device *dev, const std::vector<DWORD> &bc)
 	DeleteFileA(cache.c_str());
 	DeleteFileA(legacy.c_str());
 	restart();
+	// A damaged record must be compiled once and replaced, not compiled again on every start.
+	for (const bool alphaVariant : { false, true }) {
+		const char *variant = alphaVariant ? "alpha-test" : "base";
+		load();
+		const CachedShaderBlob &good = g_shCache.at(HashBytecode(bc.data(), bc.size()));
+		const std::vector<uint8_t> blob = alphaVariant ? good.dxbcAlphaTest : good.dxbc;
+		std::stringstream content;
+		content << std::ifstream(cache, std::ios::binary).rdbuf();
+		std::string bytes = content.str();
+		const size_t pos = bytes.find(std::string(blob.begin(), blob.end()));
+		Check(!blob.empty() && pos != std::string::npos, "Find the %s shader in the cache file", variant);
+		if (blob.empty() || pos == std::string::npos) break;
+		bytes[pos + blob.size() / 2u] ^= 0x5A;
+		{
+			std::ofstream damaged(cache, std::ios::binary | std::ios::trunc);
+			damaged.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+			Check(damaged.good(), "Damage the %s shader", variant);
+		}
+		restart();
+		const uint32_t beforeRepair = mc::g_compiles.load();
+		load();
+		Check(mc::g_compiles == beforeRepair + 2u, "Damaged %s shader was not compiled again", variant);
+		restart();
+		load();
+		Check(mc::g_compiles == beforeRepair + 2u, "Damaged %s shader was never replaced on disk", variant);
+		DeleteFileA(cache.c_str());
+		restart();
+	}
 	const uint32_t beforePrewarm = mc::g_compiles.load();
 	TestEmbeddedShaderModule(std::string(root) + "\\client-a.asi", bc, MAKEINTRESOURCEA(10));
 	const uint32_t afterPrewarm = mc::g_compiles.load();

@@ -437,8 +437,22 @@ static void TestSimAndReplayLeadAlignment()
 	}
 }
 
+// Without the HUD the GPU timer is read every 8th frame at first and every 32nd frame later.
+static void TestHiddenTimerSampling()
+{
+	uint32_t counter = 0;
+	for (uint32_t frame = 1; frame <= 512u; ++frame) {
+		const bool expected = frame % (frame < 256u ? 8u : 32u) == 0u;
+		if (GpuBoundNoReplayState::ShouldSampleSimGpuTimer(false, false, 1.0f, 100u, counter) != expected) {
+			Check(false, "hidden HUD timer cadence");
+			return;
+		}
+	}
+}
+
 int main()
 {
+	TestHiddenTimerSampling();
 	TestPresentWork();
 	TestPresentSchedule();
 	TestGpuBoundEntry();

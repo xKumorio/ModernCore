@@ -54,6 +54,7 @@ bool D11VertexBuffer9::RebuildForNewDevice(ID3D11Device *dev)
 	bd.CPUAccessFlags = IsDynamic() ? D3D11_CPU_ACCESS_WRITE : 0u;
 	D3D11_SUBRESOURCE_DATA init{};
 	std::vector<uint8_t> initBuf;
+	const bool parked = m_dev && m_dev->m_recentUploads.Take(m_uploadTicket, &m_cpuBuf);
 	if (m_cpuBuf.size() >= m_desc.Size) {
 		initBuf = m_cpuBuf;
 		if (initBuf.size() < bd.ByteWidth) initBuf.resize(bd.ByteWidth, 0u);
@@ -63,6 +64,10 @@ bool D11VertexBuffer9::RebuildForNewDevice(ID3D11Device *dev)
 	if (FAILED(dev->CreateBuffer(&bd, init.pSysMem ? &init : nullptr, &newBuf)) || !newBuf) return false;
 	m_buf = newBuf;
 	if (!IsDynamic() && init.pSysMem) m_everUploaded = true;
+	if (parked) {
+		m_uploadTicket = m_dev->m_recentUploads.Store(m_cpuBuf);
+		if (!m_uploadTicket) std::vector<uint8_t>().swap(m_cpuBuf);
+	}
 	m_cpuDirty = !m_cpuBuf.empty() && IsDynamic();
 	return true;
 }
@@ -98,21 +103,13 @@ HRESULT STDMETHODCALLTYPE D11VertexBuffer9::GetDevice(IDirect3DDevice9 **pp)
 	return D3D_OK;
 }
 
-HRESULT ProxyD3D11Device9::TakeStaticUpload(uint64_t &ticket, std::vector<uint8_t> *out)
-{
-	// A worker's write must enter the command stream before a later partial edit.
-	if (__readfsdword(0x24u) == m_simThreadId && !DrainAsyncUploads()) return E_OUTOFMEMORY;
-	return m_recentUploads.Take(ticket, out) ? S_OK : S_FALSE;
-}
-
 HRESULT ProxyD3D11Device9::RestoreStaticBuffer(uint64_t &ticket, bool preserve, ID3D11Buffer *buf, UINT size,
                                                 const uint64_t *frame, std::vector<uint8_t> &data, ReadbackKind kind)
 {
-	if (ticket) {
-		const HRESULT hr = TakeStaticUpload(ticket, preserve ? &data : nullptr);
-		if (hr != S_FALSE) return hr;
-	}
-	if (!preserve || ReadbackBufferToCpu(buf, size, frame, data, kind)) return S_OK;
+	if (m_recentUploads.Take(ticket, preserve ? &data : nullptr) || !preserve) return S_OK;
+	// The GPU copy is stale until every queued write has been recorded.
+	if (__readfsdword(0x24u) == m_simThreadId && !DrainAsyncUploads()) return E_OUTOFMEMORY;
+	if (ReadbackBufferToCpu(buf, size, frame, data, kind)) return S_OK;
 	// A failed readback leaves a resized vector. A subsequent lock must retry the transfer.
 	std::vector<uint8_t>().swap(data);
 	return E_FAIL;
@@ -130,12 +127,7 @@ HRESULT STDMETHODCALLTYPE D11VertexBuffer9::Lock(UINT Offset, UINT SizeToLock, v
 		// An adjacent lock may extend into a previous, evicted mesh on the same page.
 		const bool adjacent = !overlaps && !(Flags & D3DLOCK_READONLY) && (Offset == m_shadowHi || end == m_shadowLo);
 		const bool reuse = !(Flags & D3DLOCK_DISCARD) && (covered || adjacent);
-		const HRESULT hr = m_dev->TakeStaticUpload(m_uploadTicket, reuse ? &m_cpuBuf : nullptr);
-		if (FAILED(hr)) {
-			*ppbData = nullptr;
-			return hr;
-		}
-		if (reuse && hr == S_OK) {
+		if (m_dev->m_recentUploads.Take(m_uploadTicket, reuse ? &m_cpuBuf : nullptr) && reuse) {
 			if (Offset < m_shadowLo) m_shadowLo = Offset;
 			if (end > m_shadowHi) m_shadowHi = end;
 		}
@@ -219,7 +211,10 @@ HRESULT STDMETHODCALLTYPE D11VertexBuffer9::Unlock()
 			}
 		}
 	} else {
-		m_dev->RecordUploadBuffer(this, m_buf, lOff, m_cpuBuf.data() + lOff, lSz, false, false);
+		if (!m_dev->RecordUploadBuffer(this, m_buf, lOff, m_cpuBuf.data() + lOff, lSz)) {
+			if (!m_keepCpuShadow) std::vector<uint8_t>().swap(m_cpuBuf);
+			return E_OUTOFMEMORY;
+		}
 		m_everUploaded = true;
 		if (lOff < m_writtenLo) m_writtenLo = lOff;
 		if (lOff + lSz > m_writtenHi) m_writtenHi = lOff + lSz;
@@ -466,7 +461,10 @@ HRESULT STDMETHODCALLTYPE D11IndexBuffer9::Unlock()
 			}
 		}
 	} else {
-		m_dev->RecordUploadBuffer(this, m_buf, lOff, m_cpuBuf.data() + lOff, lSz, false, false);
+		if (!m_dev->RecordUploadBuffer(this, m_buf, lOff, m_cpuBuf.data() + lOff, lSz)) {
+			if (!m_keepCpuShadow && m_desc.Size > 128u * 1024u) std::vector<uint8_t>().swap(m_cpuBuf);
+			return E_OUTOFMEMORY;
+		}
 		m_everUploaded = true;
 		if (lOff < m_writtenLo) m_writtenLo = lOff;
 		if (lOff + lSz > m_writtenHi) m_writtenHi = lOff + lSz;
@@ -592,6 +590,7 @@ bool D11IndexBuffer9::RebuildForNewDevice(ID3D11Device *dev)
 	bd.CPUAccessFlags = IsDynamic() ? D3D11_CPU_ACCESS_WRITE : 0u;
 	D3D11_SUBRESOURCE_DATA init{};
 	std::vector<uint8_t> initBuf;
+	const bool parked = m_dev && m_dev->m_recentUploads.Take(m_uploadTicket, &m_cpuBuf);
 	if (m_cpuBuf.size() >= m_desc.Size) {
 		initBuf = m_cpuBuf;
 		if (initBuf.size() < bd.ByteWidth) initBuf.resize(bd.ByteWidth, 0u);
@@ -603,6 +602,10 @@ bool D11IndexBuffer9::RebuildForNewDevice(ID3D11Device *dev)
 	m_buf = newBuf;
 	m_gpuStart = m_gpuEnd = 0u;
 	if (!IsDynamic() && init.pSysMem) m_everUploaded = true;
+	if (parked) {
+		m_uploadTicket = m_dev->m_recentUploads.Store(m_cpuBuf);
+		if (!m_uploadTicket) std::vector<uint8_t>().swap(m_cpuBuf);
+	}
 	m_cpuDirty = !m_cpuBuf.empty() && IsDynamic();
 	return true;
 }

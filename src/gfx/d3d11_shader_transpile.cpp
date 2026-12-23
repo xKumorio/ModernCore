@@ -112,15 +112,21 @@ private:
 	bool m_acquired = false;
 };
 
-bool CreateTranspiledShader(ID3D11Device *dev, TranspiledShader &out)
+bool CreateTranspiledShader(ID3D11Device *dev, TranspiledShader &out, bool fromCache = false)
 {
 	if (!dev) return true;
 	if (!out.isPixelShader)
 		return SUCCEEDED(dev->CreateVertexShader(out.dxbc.data(), out.dxbc.size(), nullptr, &out.vs));
-	const HRESULT hr = dev->CreatePixelShader(out.dxbc.data(), out.dxbc.size(), nullptr, &out.ps);
-	if (SUCCEEDED(hr) && !out.dxbcAlphaTest.empty())
-		dev->CreatePixelShader(out.dxbcAlphaTest.data(), out.dxbcAlphaTest.size(), nullptr, &out.psAlphaTest);
-	return SUCCEEDED(hr);
+	if (FAILED(dev->CreatePixelShader(out.dxbc.data(), out.dxbc.size(), nullptr, &out.ps))) return false;
+	if (!out.dxbcAlphaTest.empty()) {
+		const HRESULT alpha = dev->CreatePixelShader(out.dxbcAlphaTest.data(), out.dxbcAlphaTest.size(), nullptr, &out.psAlphaTest);
+		// A damaged cached variant needs recompilation. Device loss and OOM say nothing about its bytecode.
+		if (fromCache && alpha == E_INVALIDARG) {
+			if (out.ps) { out.ps->Release(); out.ps = nullptr; }
+			return false;
+		}
+	}
+	return true;
 }
 
 bool TrimShaderCache(HANDLE file, size_t validBytes)
@@ -287,9 +293,16 @@ void StoreShaderCache(const TranspiledShader &ts)
 	const size_t recordBytes = sizeof(h) + inlineBytes + inputBytes + ts.dxbc.size() + ts.dxbcAlphaTest.size();
 	wchar_t diskPath[MAX_PATH]{};
 	AcquireSRWLockExclusive(&g_shCacheLock);
-	if (g_shCache.find(ts.hash) != g_shCache.end()) {
-		ReleaseSRWLockExclusive(&g_shCacheLock);
-		return;
+	if (const auto it = g_shCache.find(ts.hash); it != g_shCache.end()) {
+		const CachedShaderBlob &old = it->second;
+		if (old.hdr.isPs == h.isPs && old.dxbc == ts.dxbc && old.dxbcAlphaTest == ts.dxbcAlphaTest) {
+			ReleaseSRWLockExclusive(&g_shCacheLock);
+			return;
+		}
+		// The cached copy was damaged. The loader keeps the last record of a hash, so appending repairs the file.
+		g_shCacheRamBytes -= sizeof(old.hdr) + old.inlineConsts.size() * sizeof(D3D9InlineConst) +
+		                     old.vsInputs.size() * sizeof(D3D9VsInputDecl) + old.dxbc.size() + old.dxbcAlphaTest.size();
+		g_shCache.erase(it);
 	}
 	if (g_shCacheRamBytes + recordBytes <= kMaxShaderCacheBytes) {
 		CachedShaderBlob b{};
@@ -535,6 +548,8 @@ uint64_t HashBytecode(const DWORD *p, size_t n)
 	// Only legacy pixel shaders emit the fog epilogue.
 	if (n != 0u && (p[0] >> 16) == 0xffffu && ((p[0] >> 8) & 0xffu) < 3u)
 		h = (h ^ 0x464F4702ull) * 1099511628211ull;
+	// Cached ps_1_x translations ignored the result scale and lost the instruction after phase.
+	if (n != 0u && (p[0] >> 8) == 0xffff01u) h = (h ^ 0x50533101ull) * 1099511628211ull;
 	return h;
 }
 
@@ -578,14 +593,14 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 	out = {};
 	DebugShaderTimer request{dev ? StartDebugTimer() : 0, hash};
 	const bool cacheHit = TryLookupShaderCache(hash, isPs, out);
-	if (cacheHit && CreateTranspiledShader(dev, out)) {
+	if (cacheHit && CreateTranspiledShader(dev, out, true)) {
 		request.kind = TickActivity::ShaderHit;
 		return true;
 	}
 	ShaderCompileClaim claim(hash, dev != nullptr);
 	if (!claim.Acquired()) return false;
 	// A renderer request may have arrived while startup prewarm was producing this entry.
-	if (!cacheHit && TryLookupShaderCache(hash, isPs, out) && CreateTranspiledShader(dev, out)) return true;
+	if (!cacheHit && TryLookupShaderCache(hash, isPs, out) && CreateTranspiledShader(dev, out, true)) return true;
 
 	out = {};
 	out.isPixelShader = isPs;
@@ -640,7 +655,7 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 		uint32_t nParam = (out.majorVer >= 2) ? ((tok >> 24) & 0xFu) : 0u;
 		if (out.majorVer < 2) {
 			switch (op) {
-			case D3DSIO_NOP: case D3DSIO_ELSE: case D3DSIO_ENDIF: case D3DSIO_ENDREP: case D3DSIO_BREAK:
+			case D3DSIO_NOP: case D3DSIO_PHASE: case D3DSIO_ELSE: case D3DSIO_ENDIF: case D3DSIO_ENDREP: case D3DSIO_BREAK:
 				nParam = 0; break;
 			case D3DSIO_TEXKILL: case D3DSIO_REP: case D3DSIO_IF:
 				nParam = 1; break;
@@ -997,6 +1012,13 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 		    op == D3DSIO_POW || op == D3DSIO_DP2ADD) {
 			if (mc > 1)
 				expr = "(" + expr + ").xxxx" + wm;
+		}
+		// ps_1_x result scale (_x2, _x4, _x8, _d2, _d4, _d8) is a signed power of two applied before _sat.
+		if (isPs && out.majorVer < 2u) {
+			static constexpr const char *kScale[16] = { nullptr, "2.0f", "4.0f", "8.0f", nullptr, nullptr, nullptr, nullptr,
+			                                            nullptr, nullptr, nullptr, nullptr, nullptr, "0.125f", "0.25f", "0.5f" };
+			if (const char *scale = kScale[(dstTok & D3DSP_DSTSHIFT_MASK) >> D3DSP_DSTSHIFT_SHIFT])
+				expr = "((" + expr + ") * " + scale + ")";
 		}
 		if (sat)
 			expr = "saturate(" + expr + ")";

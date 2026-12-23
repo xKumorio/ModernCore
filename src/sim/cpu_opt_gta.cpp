@@ -781,6 +781,7 @@ VehSetEnvMapCoeffFn g_origVehSetEnvMapCoeff = nullptr;
 bool                g_vehEnvCacheInstalled  = false;
 
 struct VehEnvSlot {
+	const void *model    = nullptr;
 	const void *clump    = nullptr;
 	const void *atomHead = nullptr;
 	int32_t     coeffInt = -0x7FFFFFFF;
@@ -796,12 +797,14 @@ void __fastcall HkVehSetEnvMapCoeff(void *self, void *, float coeff)
 	if (!clump)
 		return;
 	const int32_t coeffInt = static_cast<int32_t>(floorf(coeff * 1000.0f));
-	const void *atomHead = *reinterpret_cast<const void *const *>(reinterpret_cast<const uint8_t *>(clump) + 0x14u);
+	// RpClump::atomicList.next. Freed clumps are reused, so the clump address alone does not identify a model.
+	const void *atomHead = *reinterpret_cast<const void *const *>(reinterpret_cast<const uint8_t *>(clump) + 0x08u);
 	uint32_t h = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(clump) >> 4u);
 	h ^= h >> 16u; h *= 0x85EBCA6Bu; h ^= h >> 13u;
 	VehEnvSlot &slot = g_vehEnvCache[h & (kVehEnvSlots - 1u)];
-	if (slot.clump == clump && slot.atomHead == atomHead && slot.coeffInt == coeffInt)
+	if (slot.model == self && slot.clump == clump && slot.atomHead == atomHead && slot.coeffInt == coeffInt)
 		return;
+	slot.model    = self;
 	slot.clump    = clump;
 	slot.atomHead = atomHead;
 	slot.coeffInt = coeffInt;

@@ -67,6 +67,10 @@ const wchar_t *PrevLogPathW();
 void LoadConfig();
 void SaveConfig();
 void ResetConfigDefaults();
+// Changes a setting until restart. Saving other settings keeps its old value in the INI.
+void SetForSession(bool Config::*field, bool value);
+// The user has chosen the current value explicitly, so save it as usual.
+void KeepSessionSetting(bool Config::*field);
 bool ParseRate(const char *text, unsigned long minimum, unsigned long maximum, unsigned long &out);
 uint32_t GetMaxFps();
 void SetMaxFps(uint32_t fps, bool persistToIni);
@@ -85,6 +89,12 @@ inline bool IsSubTickInterpActive()
 		return false;
 	const uint32_t cap = GetMaxFps();
 	return (cap == 0u || cap > g_cfg.simHz);
+}
+
+// Camera hooks serve both features, so turning raw input off must not drop them for camera interpolation.
+inline bool WantsCameraHooks(const Config &cfg)
+{
+	return cfg.cameraInterp || cfg.rawInput1000Hz;
 }
 
 // Resolves Sim-to-Render pacing:

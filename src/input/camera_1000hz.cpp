@@ -273,7 +273,7 @@ bool Camera1000Hz::Install()
 		m_cacheGen.fetch_add(1u, std::memory_order_release);
 		return false;
 	}
-	if (!g_cfg.rawInput1000Hz || !IsGta10US() ||
+	if (!WantsCameraHooks(g_cfg) || !IsGta10US() ||
 	    SentinelLevel() < DegradeLevel::kL4UniversalUltra) {
 		return false;
 	}

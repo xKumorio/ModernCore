@@ -31,6 +31,30 @@ wchar_t g_logPathW[MAX_PATH]   = {};
 wchar_t g_prevLogPathW[MAX_PATH] = {};
 std::atomic<uint32_t> g_maxFpsAtomic{ 0u };
 
+// [SimThread] Settings switched by /mc ab. The INI keeps the value from before the comparison.
+struct SessionSetting {
+	bool Config::*field;
+	bool saved, current;
+};
+SessionSetting g_sessionSettings[8]{};
+uint32_t g_sessionSettingCount = 0;
+
+Config PersistentConfig()
+{
+	Config cfg = g_cfg;
+	for (uint32_t i = 0; i < g_sessionSettingCount;) {
+		const SessionSetting s = g_sessionSettings[i];
+		if (g_cfg.*s.field == s.current) {
+			cfg.*s.field = s.saved;
+			++i;
+		} else {
+			// The user has changed it from the menu or with another command since then.
+			g_sessionSettings[i] = g_sessionSettings[--g_sessionSettingCount];
+		}
+	}
+	return cfg;
+}
+
 uint32_t DetectDefaultSimHz()
 {
 	// Fixed 100 Hz simulation default (ideal GTA:SA physics & +C) paired with True-3D GPU Reprojection.
@@ -39,25 +63,17 @@ uint32_t DetectDefaultSimHz()
 
 void WriteIniUtf8(bool onlyIfMissing)
 {
-	const bool useW = (g_iniPathW[0] != L'\0');
-	if (!useW && g_iniPath[0] == '\0')
+	wchar_t path[MAX_PATH]{};
+	if (g_iniPathW[0] != L'\0')
+		wcscpy_s(path, g_iniPathW);
+	else if (g_iniPath[0] == '\0' || !MultiByteToWideChar(CP_ACP, 0, g_iniPath, -1, path, MAX_PATH))
 		return;
-	if (onlyIfMissing) {
-		const DWORD attr = useW ? GetFileAttributesW(g_iniPathW) : GetFileAttributesA(g_iniPath);
-		if (attr != INVALID_FILE_ATTRIBUTES)
-			return;
-	}
-	HANDLE hf = useW
-		? CreateFileW(g_iniPathW, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-		              onlyIfMissing ? CREATE_NEW : CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr)
-		: CreateFileA(g_iniPath, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-		              onlyIfMissing ? CREATE_NEW : CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-	if (hf == INVALID_HANDLE_VALUE)
+	if (onlyIfMissing && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES)
 		return;
 
-	static const uint8_t kUtf8Bom[3] = { 0xEF, 0xBB, 0xBF };
 	char buf[8192]{};
 	int n = 0;
+	const Config ini = PersistentConfig();
 	if (g_cfg.language != 0u) {
 		n = _snprintf_s(
 			buf, sizeof(buf), _TRUNCATE,
@@ -175,18 +191,18 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.asyncPresent ? 1u : 0u,
 			g_cfg.borderless ? 1u : 0u,
 			g_cfg.exclusiveFullscreen ? 1u : 0u,
-			g_cfg.fontAtlas ? 1u : 0u,
+			ini.fontAtlas ? 1u : 0u,
 			g_cfg.d3dxGpuCopy ? 1u : 0u,
-			g_cfg.retainedStatic ? 1u : 0u,
-			g_cfg.retainedDynamic ? 1u : 0u,
-			g_cfg.retainedIm3D ? 1u : 0u,
-			g_cfg.hiZCulling ? 1u : 0u,
+			ini.retainedStatic ? 1u : 0u,
+			ini.retainedDynamic ? 1u : 0u,
+			ini.retainedIm3D ? 1u : 0u,
+			ini.hiZCulling ? 1u : 0u,
 			g_cfg.ambientOcclusion,
 			g_cfg.shaderFog ? 1u : 0u,
-			g_cfg.decoupledTick ? 1u : 0u,
+			ini.decoupledTick ? 1u : 0u,
 			g_cfg.rawInput1000Hz ? 1u : 0u,
-			g_cfg.cameraInterp ? 1u : 0u,
-			g_cfg.worldTextGpu ? 1u : 0u,
+			ini.cameraInterp ? 1u : 0u,
+			ini.worldTextGpu ? 1u : 0u,
 			g_cfg.refPoolFix ? 1u : 0u,
 			g_cfg.staticShadowCache ? 1u : 0u,
 			g_cfg.occlusionOff ? 1u : 0u,
@@ -320,18 +336,18 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.asyncPresent ? 1u : 0u,
 			g_cfg.borderless ? 1u : 0u,
 			g_cfg.exclusiveFullscreen ? 1u : 0u,
-			g_cfg.fontAtlas ? 1u : 0u,
+			ini.fontAtlas ? 1u : 0u,
 			g_cfg.d3dxGpuCopy ? 1u : 0u,
-			g_cfg.retainedStatic ? 1u : 0u,
-			g_cfg.retainedDynamic ? 1u : 0u,
-			g_cfg.retainedIm3D ? 1u : 0u,
-			g_cfg.hiZCulling ? 1u : 0u,
+			ini.retainedStatic ? 1u : 0u,
+			ini.retainedDynamic ? 1u : 0u,
+			ini.retainedIm3D ? 1u : 0u,
+			ini.hiZCulling ? 1u : 0u,
 			g_cfg.ambientOcclusion,
 			g_cfg.shaderFog ? 1u : 0u,
-			g_cfg.decoupledTick ? 1u : 0u,
+			ini.decoupledTick ? 1u : 0u,
 			g_cfg.rawInput1000Hz ? 1u : 0u,
-			g_cfg.cameraInterp ? 1u : 0u,
-			g_cfg.worldTextGpu ? 1u : 0u,
+			ini.cameraInterp ? 1u : 0u,
+			ini.worldTextGpu ? 1u : 0u,
 			g_cfg.refPoolFix ? 1u : 0u,
 			g_cfg.staticShadowCache ? 1u : 0u,
 			g_cfg.occlusionOff ? 1u : 0u,
@@ -355,11 +371,25 @@ void WriteIniUtf8(bool onlyIfMissing)
 		if (extra > 0) n += extra;
 	}
 
-	DWORD written = 0;
-	WriteFile(hf, kUtf8Bom, sizeof(kUtf8Bom), &written, nullptr);
-	if (n > 0)
-		WriteFile(hf, buf, static_cast<DWORD>(n), &written, nullptr);
+	if (n <= 0)
+		return;
+
+	// Each writer owns its staging file so a failed replacement cannot touch the previous settings.
+	static std::atomic<uint32_t> s_saveId{0};
+	wchar_t tmp[MAX_PATH + 32]{};
+	_snwprintf_s(tmp, _countof(tmp), _TRUNCATE, L"%s.%08lX.%08X.tmp",
+	             path, GetCurrentProcessId(), s_saveId.fetch_add(1, std::memory_order_relaxed));
+	HANDLE hf = CreateFileW(tmp, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (hf == INVALID_HANDLE_VALUE)
+		return;
+	static const uint8_t kUtf8Bom[3] = { 0xEF, 0xBB, 0xBF };
+	const DWORD size = static_cast<DWORD>(n);
+	DWORD bom = 0, body = 0;
+	const bool written = WriteFile(hf, kUtf8Bom, sizeof(kUtf8Bom), &bom, nullptr) && bom == sizeof(kUtf8Bom) &&
+	                     WriteFile(hf, buf, size, &body, nullptr) && body == size;
 	CloseHandle(hf);
+	if (!written || !MoveFileExW(tmp, path, onlyIfMissing ? 0u : MOVEFILE_REPLACE_EXISTING))
+		DeleteFileW(tmp);
 }
 
 bool IniNeedsRewrite(bool wantEnglish)
@@ -483,8 +513,33 @@ bool ParseRate(const char *text, unsigned long minimum, unsigned long maximum, u
 	return true;
 }
 
+void SetForSession(bool Config::*field, bool value)
+{
+	uint32_t i = 0;
+	while (i < g_sessionSettingCount && g_sessionSettings[i].field != field) ++i;
+	if (i == _countof(g_sessionSettings)) return;
+	if (i == g_sessionSettingCount) {
+		g_sessionSettings[i] = { field, g_cfg.*field, value };
+		++g_sessionSettingCount;
+	} else if (g_cfg.*field != g_sessionSettings[i].current) {
+		g_sessionSettings[i].saved = g_cfg.*field;
+	}
+	g_sessionSettings[i].current = value;
+	g_cfg.*field = value;
+}
+
+void KeepSessionSetting(bool Config::*field)
+{
+	for (uint32_t i = 0; i < g_sessionSettingCount; ++i)
+		if (g_sessionSettings[i].field == field) {
+			g_sessionSettings[i] = g_sessionSettings[--g_sessionSettingCount];
+			return;
+		}
+}
+
 void LoadConfig()
 {
+	g_sessionSettingCount = 0;
 	const bool useW = (g_iniPathW[0] != L'\0');
 	auto readIniInt = [&](const wchar_t *kW, const char *kA, int def) -> int {
 		return useW
@@ -662,6 +717,7 @@ void SaveConfig()
 
 void ResetConfigDefaults()
 {
+	g_sessionSettingCount = 0;
 	Config defaults{};
 	defaults.simHz = DetectDefaultSimHz();
 	ApplyConfigDefaults(g_cfg, defaults);
@@ -669,9 +725,13 @@ void ResetConfigDefaults()
 	SaveConfig();
 }
 
-uint32_t ParseKeyNameToVk(const char *str)
+namespace {
+
+// Returns false for names that are not a key. vk == 0 means the key is explicitly disabled.
+bool LookupKeyName(const char *str, uint32_t &vk)
 {
-	if (!str) return VK_F12;
+	vk = VK_F12;
+	if (!str) return false;
 	while (*str == ' ' || *str == '\t') ++str;
 	char buf[32]{};
 	size_t len = 0;
@@ -680,14 +740,17 @@ uint32_t ParseKeyNameToVk(const char *str)
 		++len;
 	}
 	buf[len] = '\0';
-	if (len == 0) return VK_F12;
-	if (strcmp(buf, "NONE") == 0 || strcmp(buf, "OFF") == 0 || strcmp(buf, "0") == 0) return 0u;
+	if (len == 0) return false;
+	if (strcmp(buf, "NONE") == 0 || strcmp(buf, "OFF") == 0 || strcmp(buf, "0") == 0) { vk = 0u; return true; }
+	char *endp = nullptr;
 	if (buf[0] == 'F' && len >= 2 && isdigit(static_cast<unsigned char>(buf[1]))) {
-		const unsigned long n = strtoul(buf + 1, nullptr, 10);
-		if (n >= 1u && n <= 24u) return static_cast<uint32_t>(VK_F1 + (n - 1u));
+		const unsigned long n = strtoul(buf + 1, &endp, 10);
+		if (*endp == '\0' && n >= 1u && n <= 24u) { vk = static_cast<uint32_t>(VK_F1 + (n - 1u)); return true; }
 	}
-	if (len == 1 && ((buf[0] >= 'A' && buf[0] <= 'Z') || (buf[0] >= '0' && buf[0] <= '9')))
-		return static_cast<uint32_t>(static_cast<unsigned char>(buf[0]));
+	if (len == 1 && ((buf[0] >= 'A' && buf[0] <= 'Z') || (buf[0] >= '0' && buf[0] <= '9'))) {
+		vk = static_cast<uint32_t>(static_cast<unsigned char>(buf[0]));
+		return true;
+	}
 	static constexpr struct { const char *name; uint32_t vk; } kMap[] = {
 		{ "CTRL", VK_CONTROL }, { "CONTROL", VK_CONTROL },
 		{ "SHIFT", VK_SHIFT },
@@ -709,13 +772,21 @@ uint32_t ParseKeyNameToVk(const char *str)
 		{ "NUM-", VK_SUBTRACT }, { "NUM.", VK_DECIMAL }, { "NUM/", VK_DIVIDE },
 	};
 	for (const auto &e : kMap) {
-		if (strcmp(buf, e.name) == 0) return e.vk;
+		if (strcmp(buf, e.name) == 0) { vk = e.vk; return true; }
 	}
-	char *endp = nullptr;
 	const unsigned long v = strtoul(buf, &endp, 0);
-	if (endp && *endp == '\0' && v >= 1u && v <= 254u)
-		return static_cast<uint32_t>(v);
-	return VK_F12;
+	if (*endp != '\0' || v < 1u || v > 254u) return false;
+	vk = static_cast<uint32_t>(v);
+	return true;
+}
+
+} // namespace
+
+uint32_t ParseKeyNameToVk(const char *str)
+{
+	uint32_t vk = VK_F12;
+	LookupKeyName(str, vk);
+	return vk;
 }
 
 void FormatVkName(uint32_t vk, char *out, size_t cap)
@@ -854,8 +925,14 @@ uint8_t ParseKeyComboToVks(const char *str, uint32_t outVks[Config::kMaxHudToggl
 		while (len > 0u && (tok[len - 1u] == ' ' || tok[len - 1u] == '\t')) --len;
 		tok[len] = '\0';
 		if (len == 0u) continue;
-		const uint32_t vk = ParseKeyNameToVk(tok);
-		if (vk != 0u) raw[rawCount++] = vk;
+		// A bare "0" disables the menu only on its own. In a combination it is the top-row key.
+		uint32_t vk = '0';
+		if (strcmp(tok, "0") != 0 && (!LookupKeyName(tok, vk) || vk == 0u)) {
+			// Dropping the bad part would leave the menu on a lone CTRL or on another combination.
+			outVks[0] = VK_F12;
+			return 1u;
+		}
+		raw[rawCount++] = vk;
 	}
 	const uint8_t count = CanonicalizeComboVks(raw, rawCount, outVks);
 	if (count == 0u) {

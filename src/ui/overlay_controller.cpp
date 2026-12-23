@@ -12,6 +12,7 @@
 #include "../core/samp_detect.h"
 #include "../core/telemetry.h"
 #include "../input/camera_1000hz.h"
+#include "../input/raw_input_thread.h"
 
 #include <atomic>
 #include <math.h>
@@ -468,6 +469,17 @@ bool IsComboActiveNow(const uint32_t *vks, uint8_t count, uint32_t justPressedVk
 	return true;
 }
 
+// A binding like "M" or "SHIFT+M" is also a character, so while SA-MP input is open it belongs to the text.
+bool IsTypingToggleCombo(const uint32_t *vks, uint8_t count)
+{
+	if (count == 0u || UiIsMenuOpen()) return false;
+	for (uint8_t i = 0u; i < count; ++i) {
+		if (vks[i] == VK_SHIFT) continue;
+		if ((MapVirtualKeyW(vks[i], MAPVK_VK_TO_CHAR) & 0x7FFFu) < 0x20u) return false;
+	}
+	return SampIsUiActive();
+}
+
 void SetMenuOpen(bool open)
 {
 	const bool prev = UiIsMenuOpen();
@@ -748,11 +760,13 @@ bool HandleMenuKeyMsg(UINT msg, WPARAM wp, LPARAM lp)
 		const uint8_t comboCnt = ResolveActiveToggleCombo(comboVks);
 		const uint32_t normVk = NormalizeComboVk(static_cast<uint32_t>(wp));
 		if (!editingAnyField && comboCnt > 0u && ComboContainsVk(comboVks, comboCnt, normVk) &&
-		    IsComboActiveNow(comboVks, comboCnt, normVk, (lp & (1 << 29)) != 0, true)) {
+		    IsComboActiveNow(comboVks, comboCnt, normVk, (lp & (1 << 29)) != 0, true) &&
+		    !IsTypingToggleCombo(comboVks, comboCnt)) {
+			// The game gets the key-up only if it saw the key-down.
+			g_swallowComboUpVk = (comboCnt >= 2u && IsModifierVk(normVk)) ? 0u : normVk;
 			if (!(lp & (1 << 30)) && (now - g_lastToggleMs) >= 180u) {
 				SetMenuOpen(!open);
 				g_f12PollWasDown = true;
-				g_swallowComboUpVk = IsModifierVk(normVk) ? 0u : normVk;
 			}
 			return true;
 		}
@@ -841,12 +855,8 @@ bool HandleMenuKeyMsg(UINT msg, WPARAM wp, LPARAM lp)
 				CommitBindChord(now);
 			return true;
 		}
-		uint32_t comboVks[Config::kMaxHudToggleKeys]{};
-		const uint8_t comboCnt = ResolveActiveToggleCombo(comboVks);
 		const uint32_t normVk = NormalizeComboVk(static_cast<uint32_t>(wp));
-		if (comboCnt == 1u && normVk == comboVks[0] && (comboVks[0] == VK_MENU || !(lp & (1 << 29))))
-			return true;
-		if (comboCnt >= 2u && g_swallowComboUpVk != 0u && normVk == g_swallowComboUpVk) {
+		if (g_swallowComboUpVk != 0u && normVk == g_swallowComboUpVk) {
 			g_swallowComboUpVk = 0u;
 			return true;
 		}
@@ -973,7 +983,7 @@ void TickOverlayController()
 		const uint8_t comboCnt = ResolveActiveToggleCombo(comboVks);
 		const bool nowF12 = IsComboActiveNow(comboVks, comboCnt, 0u, false, false);
 
-		if (nowF12 && !g_f12PollWasDown && fgOk && !g_st.bindingKey && g_st.editRow < 0) {
+		if (nowF12 && !g_f12PollWasDown && fgOk && !IsTypingToggleCombo(comboVks, comboCnt) && !g_st.bindingKey && g_st.editRow < 0) {
 			const ULONGLONG now64 = GetTickCount64();
 			if ((now64 - g_lastToggleMs) >= 180u) {
 				SetMenuOpen(!UiIsMenuOpen());
@@ -1022,6 +1032,7 @@ void ShutdownOverlayController()
 bool HandleOverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
 	if (msg == WM_ACTIVATEAPP && wParam == FALSE) {
+		input::RawInputThread::Instance().ResetAbsoluteInput();
 		if (g_st.dragRow >= 0) {
 			g_st.dragRow = -1;
 			if (GetCapture() == hwnd) ReleaseCapture();

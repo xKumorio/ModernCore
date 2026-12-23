@@ -339,36 +339,45 @@ void JobSystem::ParallelFor(uint32_t count, uint32_t grain, RangeFn fn, void *ct
 	}
 
 	// Main thread helps drain chunks while workers run.
-	for (;;) {
-		const uint32_t start = static_cast<uint32_t>(InterlockedExchangeAdd(&slot.nextIdx, static_cast<LONG>(grain)));
-		if (start >= count)
-			break;
-		const uint32_t end = (std::min)(start + grain, count);
-		fn(start, end, ctx);
-		InterlockedDecrement(&slot.chunksLeft);
-	}
-
-	// Wait strictly for all chunks to complete (spin ~40 us before kernel WaitOnAddress to avoid 15ms wake stalls).
-	LONG rem = InterlockedCompareExchange(&slot.chunksLeft, 0, 0);
-	for (int spin = 0; rem > 0 && spin < 4096; ++spin) {
-		YieldProcessor();
-		rem = InterlockedCompareExchange(&slot.chunksLeft, 0, 0);
-	}
-	while (rem > 0) {
-		if (m_fnWait) {
-			reinterpret_cast<WaitOnAddressFn>(m_fnWait)(&slot.chunksLeft, &rem, sizeof(LONG), 10);
-		} else if (m_srwLock && m_cvDone) {
-			AcquireSRWLockExclusive(static_cast<PSRWLOCK>(m_srwLock));
-			if (InterlockedCompareExchange(&slot.chunksLeft, 0, 0) > 0)
-				SleepConditionVariableSRW(static_cast<PCONDITION_VARIABLE>(m_cvDone),
-				                          static_cast<PSRWLOCK>(m_srwLock), 10, 0);
-			ReleaseSRWLockExclusive(static_cast<PSRWLOCK>(m_srwLock));
-		} else {
-			YieldProcessor();
+	__try {
+		for (;;) {
+			const uint32_t start = static_cast<uint32_t>(InterlockedExchangeAdd(&slot.nextIdx, static_cast<LONG>(grain)));
+			if (start >= count)
+				break;
+			const uint32_t end = (std::min)(start + grain, count);
+			fn(start, end, ctx);
+			InterlockedDecrement(&slot.chunksLeft);
 		}
-		rem = InterlockedCompareExchange(&slot.chunksLeft, 0, 0);
+	} __finally {
+		// A fault caught further up must not leave the pool busy or let workers use the caller's dead stack.
+		if (AbnormalTermination()) {
+			InterlockedDecrement(&slot.chunksLeft);
+			while (static_cast<uint32_t>(InterlockedExchangeAdd(&slot.nextIdx, static_cast<LONG>(grain))) < count)
+				InterlockedDecrement(&slot.chunksLeft);
+		}
+
+		// Wait strictly for all chunks to complete (spin ~40 us before kernel WaitOnAddress to avoid 15ms wake stalls).
+		LONG rem = InterlockedCompareExchange(&slot.chunksLeft, 0, 0);
+		for (int spin = 0; rem > 0 && spin < 4096; ++spin) {
+			YieldProcessor();
+			rem = InterlockedCompareExchange(&slot.chunksLeft, 0, 0);
+		}
+		while (rem > 0) {
+			if (m_fnWait) {
+				reinterpret_cast<WaitOnAddressFn>(m_fnWait)(&slot.chunksLeft, &rem, sizeof(LONG), 10);
+			} else if (m_srwLock && m_cvDone) {
+				AcquireSRWLockExclusive(static_cast<PSRWLOCK>(m_srwLock));
+				if (InterlockedCompareExchange(&slot.chunksLeft, 0, 0) > 0)
+					SleepConditionVariableSRW(static_cast<PCONDITION_VARIABLE>(m_cvDone),
+					                          static_cast<PSRWLOCK>(m_srwLock), 10, 0);
+				ReleaseSRWLockExclusive(static_cast<PSRWLOCK>(m_srwLock));
+			} else {
+				YieldProcessor();
+			}
+			rem = InterlockedCompareExchange(&slot.chunksLeft, 0, 0);
+		}
+		InterlockedExchange(&m_busy, 0);
 	}
-	InterlockedExchange(&m_busy, 0);
 }
 
 } // namespace mc

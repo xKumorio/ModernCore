@@ -60,6 +60,12 @@ int main()
 		{ "CTRL+NUM+", 2u, { VK_CONTROL, VK_ADD, 0u }, "CTRL+NUM+" },
 		{ "CTRL+PLUS", 2u, { VK_CONTROL, VK_OEM_PLUS, 0u }, "CTRL+PLUS" },
 		{ "CTRL+CTRL+F10", 2u, { VK_CONTROL, VK_F10, 0u }, "CTRL+F10" },
+		{ "CTRL+0", 2u, { VK_CONTROL, '0', 0u }, "CTRL+0x30" },
+		// A typo must give the default key, never a different shortcut.
+		{ "F1O", 1u, { VK_F12, 0u, 0u }, "F12" },
+		{ "CTRL+F1O", 1u, { VK_F12, 0u, 0u }, "F12" },
+		{ "CTRL+HOEM", 1u, { VK_F12, 0u, 0u }, "F12" },
+		{ "CTRL+NONE", 1u, { VK_F12, 0u, 0u }, "F12" },
 	};
 	for (const auto &c : combos) {
 		uint32_t parsed[3]{};
