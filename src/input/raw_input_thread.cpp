@@ -7,6 +7,8 @@
 #include "../core/patch.h"
 #include "../core/samp_detect.h"
 
+#include <intrin.h>
+
 namespace mc::input {
 
 namespace {
@@ -14,6 +16,7 @@ namespace {
 using GetRawInputDataFn = UINT(WINAPI *)(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pData,
                                          PUINT pcbSize, UINT cbSizeHeader);
 GetRawInputDataFn g_origGetRawInputData = nullptr;
+RawPacketReaders  g_packetReaders;
 
 UINT WINAPI hkGetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pData,
                               PUINT pcbSize, UINT cbSizeHeader)
@@ -24,13 +27,29 @@ UINT WINAPI hkGetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pData,
 	if (uiCommand == RID_INPUT && pData != nullptr && ret != static_cast<UINT>(-1) &&
 	    ret >= sizeof(RAWINPUTHEADER)) {
 		auto &inst = RawInputThread::Instance();
-		if (inst.IsRunning())
+		if (inst.IsRunning() && g_packetReaders.IsFirstRead(hRawInput, _ReturnAddress(), GetMessageTime(), *static_cast<const RAWINPUT *>(pData)))
 			inst.ObserveRawInputPacket(static_cast<const RAWINPUT *>(pData));
 	}
 	return ret;
 }
 
 } // namespace
+
+bool RawPacketReaders::IsFirstRead(HRAWINPUT handle, const void *caller, LONG time, const RAWINPUT &ri)
+{
+	if (ri.header.dwType != RIM_TYPEMOUSE) return false;
+	AcquireSRWLockExclusive(&m_lock);
+	const bool repeated = m_caller && caller != m_caller && handle == m_handle && time == m_time &&
+	                      memcmp(&m_mouse, &ri.data.mouse, sizeof(m_mouse)) == 0;
+	if (!repeated) {
+		m_handle = handle;
+		m_caller = caller;
+		m_time   = time;
+		m_mouse  = ri.data.mouse;
+	}
+	ReleaseSRWLockExclusive(&m_lock);
+	return !repeated;
+}
 
 RawInputThread &RawInputThread::Instance()
 {

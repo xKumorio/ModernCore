@@ -7,6 +7,20 @@
 
 namespace mc::input {
 
+// Several modules may read one packet (dinput8, mousefix.asi). Only the first read moves the camera.
+// Windows reuses handles, so the same caller reading an equal packet means a new packet.
+class RawPacketReaders {
+public:
+	bool IsFirstRead(HRAWINPUT handle, const void *caller, LONG time, const RAWINPUT &ri);
+
+private:
+	SRWLOCK     m_lock   = SRWLOCK_INIT;
+	HRAWINPUT   m_handle = nullptr;
+	const void *m_caller = nullptr;
+	LONG        m_time   = 0;
+	RAWMOUSE    m_mouse{};
+};
+
 // Passive zero-conflict Raw Input observer on user32!GetRawInputData (1000-8000 Hz).
 // Leaves dinput8.dll / mousefix.asi / SA-MP cursor 100% untouched while feeding sub-tick deltas to Camera1000Hz.
 class RawInputThread {
