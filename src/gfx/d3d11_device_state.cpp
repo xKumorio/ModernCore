@@ -1043,6 +1043,29 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetStreamSource(UINT stream, IDirec
 	return D3D_OK;
 }
 
+HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetStreamSourceFreq(UINT stream, UINT divider)
+{
+	if (!IsValidStreamIndex(stream)) return D3DERR_INVALIDCALL;
+	if (!DecodeStreamFreq(divider).valid) return D3DERR_INVALIDCALL;
+	ApiLockGuard lock(&m_apiLock);
+	if (m_streamFreq[stream] == divider) return D3D_OK;
+	// Stored, reported back and forwarded to the executor; the dividers are not applied to draws yet
+	// (steps 2-3 of ModernCore_INSTANCING.md), so the "ignored" note stays.
+	m_streamFreq[stream] = divider;
+	if (divider != kStreamFreqDefault) D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetStreamSourceFreq);
+	Cmd().Emit(CmdOp::SetStreamFreq, CmdSetStreamFreq{ stream, divider });
+	return D3D_OK;
+}
+
+HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetStreamSourceFreq(UINT stream, UINT *s)
+{
+	if (!s) return D3DERR_INVALIDCALL;
+	if (!IsValidStreamIndex(stream)) return D3DERR_INVALIDCALL;
+	ApiLockGuard lock(&m_apiLock);
+	*s = StoredStreamFreqOrDefault(m_streamFreq[stream]);
+	return D3D_OK;
+}
+
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetIndices(IDirect3DIndexBuffer9 *ib)
 {
 	ApiLockGuard lock(&m_apiLock);

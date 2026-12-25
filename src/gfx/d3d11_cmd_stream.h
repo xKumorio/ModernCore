@@ -6,6 +6,7 @@
 #include "d3d11_resources.h"
 #include "d3d11_shaders.h"
 #include "hbao_pass.h"
+#include "stream_freq_map.h"
 #include "retained_gpu.h"
 #include "texture_device_loss.h"
 #include "world_text_gpu.h"
@@ -49,6 +50,7 @@ enum class CmdOp : uint8_t {
 	SetVSConstI,
 	SetPSConstI,
 	SetStream,
+	SetStreamFreq,
 	SetIndices,
 	SetVDecl,
 	SetFvf,
@@ -373,6 +375,11 @@ struct CmdSetStream {
 	ID3D11Buffer *buf;
 	uint32_t      offset;
 	uint32_t      stride;
+};
+
+struct CmdSetStreamFreq {
+	uint32_t stream;
+	uint32_t value; // raw D3DSTREAMSOURCE_* word, see stream_freq_map.h
 };
 
 struct CmdSetIndices {
@@ -868,6 +875,7 @@ private:
 	DWORD                     m_cachedIlFvf     = 0;
 	const void               *m_cachedIlVs      = nullptr;
 	ID3D11InputLayout        *m_cachedIl        = nullptr;
+	uint64_t                  m_cachedIlFreq    = 0; // stream dividers the cached layout was built for
 	ID3D11VertexShader       *m_boundVs         = nullptr;
 	ID3D11PixelShader        *m_boundPs         = nullptr;
 	D11PixelShader9          *m_boundCustomPsObj = nullptr;
@@ -981,6 +989,7 @@ private:
 	ID3D11Buffer             *m_streams[4]   = {};
 	UINT                      m_streamOff[4] = {};
 	UINT                      m_streamStr[4] = {};
+	uint32_t                  m_streamFreq[kStreamFreqStreams] = {}; // 0 = never set, i.e. divider 1
 	ID3D11Buffer             *m_ib           = nullptr;
 	DXGI_FORMAT               m_ibFmt        = DXGI_FORMAT_R16_UINT;
 	D11VertexDecl9           *m_vdecl        = nullptr;
