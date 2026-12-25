@@ -56,7 +56,8 @@ void TestBlocks(Device &dev, D3DFORMAT fmt, UINT w, UINT h, const char *name)
 		Check(false, "create", name);
 		return;
 	}
-	const size_t bytes = CalcMipSliceSize(fmt, w, h);
+	uint32_t bytes = 0;
+	Check(CalcMipSliceSize(fmt, w, h, bytes), "slice size fits", name);
 	D3DLOCKED_RECT lr{};
 	Check(SUCCEEDED(tex->LockRect(0, &lr, nullptr, 0)) && lr.pBits, "write lock", name);
 	if (lr.pBits)
