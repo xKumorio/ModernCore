@@ -198,7 +198,7 @@ If the game closes before you can run the command, set `StartupDiagnostics=1` an
 For hitches and other hard cases, turn on `/mc log`, reproduce the problem, turn it off with `/mc log 0`, and send `ModernCore.log`. It appends every tick, frame, resource and window event to `ModernCore.log`; chat and typed keys are left out. Turn it on only while hunting a bug.
 
 > [!TIP]
-> **A bug report answers more than it used to.** In nightly builds from 25.12.2026 the log carries the numbers that used to need a debugger: `SLOW_READBACK` lines end with `phasesUs=` (queue / exec / copy / map split, so an 18 ms readback shows whether it was waiting or copying), `SIM_GPU_IO` lines carry `burstTop=` / `burstKinds=` (whether a load-screen burst is 2041 copies of one texture or 2041 different ones), a refused hook ends with `- disabled: <feature>` (which ModernCore feature another plugin's hook took down), and `FRAME` lines carry `paceDepth=` / `gpuBound=`.
+> **A bug report answers more than it used to.** In nightly builds from 25.12.2026 the log carries the numbers that used to need a debugger: a refused hook ends with `- disabled: <feature>` (which ModernCore feature another plugin's hook took down); `SLOW_READBACK` lines end with `phasesUs=`, eight values in microseconds (enqueue / queue / pre-exec / exec / prepare / copy / map / finish), so an 18 ms readback shows whether it was waiting or copying. The split is measured only during `/mc debug rage`; otherwise it reads `phasesUs=n/a`. `SIM_GPU_IO` lines carry `burstTop=` / `burstKinds=` when a frame spike or long gap is logged (whether a load-screen burst is 2041 copies of one texture or 2041 different ones); `FRAME` lines carry `paceDepth=` / `gpuBound=` while full logging (`/mc log`) is on.
 
 ---
 
