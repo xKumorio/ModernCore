@@ -2,6 +2,8 @@
 #include "d3d11_cmd_stream.h"
 #include "il_cache_policy.h"
 #include "d3d11_gamma.h"
+#include "d3d9_quality.h"
+#include "../core/config.h"
 #include "fvf_blend.h"
 #include "../core/debug_diag.h"
 #include "../core/debug_session.h"
@@ -610,9 +612,16 @@ ID3D11SamplerState *D3D11Executor::GetSamplerState(uint32_t s)
 {
 	const uint32_t anisoCap = m_isVirtualGpu ? 2u : ((m_anisoTier >= 2u) ? 16u : ((m_anisoTier == 1u) ? 4u : 1u));
 	const uint32_t mipMode  = (s == 0u) ? m_mipSmpMode : 0u;
-	const uint32_t maxAniso = mipMode ? anisoCap : (std::min)(anisoCap, (std::max)(1u, static_cast<uint32_t>(m_smp[s][D3DSAMP_MAXANISOTROPY])));
+	// MinAnisotropy only raises what the game asked for and never past the tier cap, so a mod that wants
+	// crisp roads can get it without the bridge overriding a mod that deliberately asks for point filtering.
+	const uint32_t anisoFloor = g_cfg.minAnisotropy;
+	const bool     wantFloor  = anisoFloor > 1u;
+	uint32_t wanted = (std::max)(1u, static_cast<uint32_t>(m_smp[s][D3DSAMP_MAXANISOTROPY]));
+	if (wantFloor && wanted < anisoFloor) wanted = anisoFloor;
+	const uint32_t maxAniso = mipMode ? anisoCap : (std::min)(anisoCap, wanted);
 	float biasF = 0.0f;
 	memcpy(&biasF, &m_smp[s][D3DSAMP_MIPMAPLODBIAS], 4);
+	biasF += static_cast<float>(g_cfg.mipLodBiasQ4) * 0.25f;
 	if (biasF < -8.0f) biasF = -8.0f;
 	if (biasF >  8.0f) biasF =  8.0f;
 	const int32_t qBias = static_cast<int32_t>(biasF * 4.0f + (biasF >= 0.0f ? 0.5f : -0.5f));
@@ -647,7 +656,11 @@ ID3D11SamplerState *D3D11Executor::GetSamplerState(uint32_t s)
 	const uint32_t magF = m_smp[s][D3DSAMP_MAGFILTER];
 	const uint32_t minF = m_smp[s][D3DSAMP_MINFILTER];
 	const uint32_t mipF = mipMode ? static_cast<uint32_t>(D3DTEXF_LINEAR) : m_smp[s][D3DSAMP_MIPFILTER];
-	if ((minF == D3DTEXF_ANISOTROPIC || magF == D3DTEXF_ANISOTROPIC || mipMode) && maxAniso > 1u) {
+	// A floor of 4x/8x needs the anisotropic filter itself, but only over a linear base filter: forcing it on
+	// point-sampled UI sprites would blur them.
+	const bool anisoFilter = minF == D3DTEXF_ANISOTROPIC || magF == D3DTEXF_ANISOTROPIC || mipMode ||
+	                         (wantFloor && (minF >= D3DTEXF_LINEAR || magF >= D3DTEXF_LINEAR));
+	if (anisoFilter && maxAniso > 1u) {
 		d.Filter        = D3D11_FILTER_ANISOTROPIC;
 		d.MaxAnisotropy = maxAniso;
 	} else {

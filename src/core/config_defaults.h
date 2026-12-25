@@ -24,6 +24,8 @@ inline void ApplyConfigDefaults(Config &dst, const Config &def)
 	dst.retainedIm3D        = def.retainedIm3D;
 	dst.hiZCulling          = def.hiZCulling;
 	dst.ambientOcclusion    = def.ambientOcclusion;
+	dst.minAnisotropy       = def.minAnisotropy;
+	dst.mipLodBiasQ4        = def.mipLodBiasQ4;
 	dst.shaderFog           = def.shaderFog;
 	dst.decoupledTick       = def.decoupledTick;
 	dst.rawInput1000Hz      = def.rawInput1000Hz;
