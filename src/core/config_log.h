@@ -10,7 +10,8 @@ struct ConfigFlagName { const char *name; bool Config::*field; };
 struct ConfigRateName { const char *name; uint32_t Config::*field; };
 
 inline constexpr ConfigFlagName kLoggedFlags[] = {
-	{ "Tear", &Config::allowTearing }, { "Async", &Config::asyncPresent }, { "Bdl", &Config::borderless },
+	{ "Tear", &Config::allowTearing }, { "Async", &Config::asyncPresent }, { "GpuPace", &Config::gpuPace },
+	{ "Bdl", &Config::borderless },
 	{ "Fse", &Config::exclusiveFullscreen }, { "Font", &Config::fontAtlas }, { "D3dxCopy", &Config::d3dxGpuCopy },
 	{ "RetStatic", &Config::retainedStatic }, { "RetDynamic", &Config::retainedDynamic }, { "RetIm3D", &Config::retainedIm3D },
 	{ "HiZ", &Config::hiZCulling }, { "Fog", &Config::shaderFog }, { "Decoupled", &Config::decoupledTick },

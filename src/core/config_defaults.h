@@ -14,6 +14,7 @@ inline void ApplyConfigDefaults(Config &dst, const Config &def)
 	dst.enabled             = def.enabled;
 	dst.allowTearing        = def.allowTearing;
 	dst.asyncPresent        = def.asyncPresent;
+	dst.gpuPace             = def.gpuPace;
 	dst.borderless          = def.borderless;
 	dst.exclusiveFullscreen = def.exclusiveFullscreen;
 	dst.fontAtlas           = def.fontAtlas;

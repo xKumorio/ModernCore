@@ -23,10 +23,12 @@ namespace mc::gfx {
 bool D3D11Presenter::ShouldBypassGpuPaceQuery(uint32_t cap, float fps) const
 {
 	(void)cap; (void)fps;
-	// Never bypass GPU pacing on hardware GPUs: DXGI_PRESENT_DO_NOT_WAIT drops Presents AFTER the full
-	// Replay frame is submitted, flooding NVIDIA's driver queue with thousands of ghost WSD frames and
-	// stalling NEW_SIM for 13-19 ms (50 FPS 0.1% lows + camera jumps) on >=2000 FPS GPUs (#1487/#1520).
-	return IsVirtualGpu() && !IsAppleMetal();
+	// Never bypass GPU pacing on hardware GPUs unless the user asked for it: DXGI_PRESENT_DO_NOT_WAIT drops
+	// Presents AFTER the full Replay frame is submitted, flooding NVIDIA's driver queue with thousands of
+	// ghost WSD frames and stalling NEW_SIM for 13-19 ms (50 FPS 0.1% lows + camera jumps) on >=2000 FPS
+	// GPUs (#1487/#1520). GpuPace=0 is the deliberate opt-out for measuring that trade-off; the pacing wait
+	// alone costs 67% of a frame on a 2060 SUPER where the GPU is busy 0.81 ms of 2.58 ms.
+	return BypassGpuPaceQuery(g_cfg.gpuPace, IsVirtualGpu(), IsAppleMetal());
 }
 
 uint32_t D3D11Presenter::ComputeGpuPaceDepth(uint32_t cap, float fps) const
@@ -509,10 +511,11 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 			}
 		}
 		if (FullLogOn())
-			FullLog("FRAME id=%llu replay=%d dt=%.2f exec=%.2f pres=%.2f gpu=%.2f cmd=%uKB paceWait=%.2f focus=%d",
+			FullLog("FRAME id=%llu replay=%d dt=%.2f exec=%.2f pres=%.2f gpu=%.2f cmd=%uKB paceWait=%.2f focus=%d paceDepth=%u gpuBound=%d",
 			        static_cast<unsigned long long>(m_lastFrameId), fromReplay ? 1 : 0, dtMs, frameExecMs, presMs,
 			        fromReplay ? m_repGpuMs.load(std::memory_order_relaxed) : m_lastGpuMs, static_cast<unsigned>(m_lastCmdBytes / 1024u),
-			        static_cast<double>(m_framePaceWaitQpc) * m_qpcToMs, m_cachedFocused ? 1 : 0);
+			        static_cast<double>(m_framePaceWaitQpc) * m_qpcToMs, m_cachedFocused ? 1 : 0,
+			        static_cast<unsigned>(m_paceDepthState), m_gpuBoundState.active ? 1 : 0);
 		if (IsDebugSessionActive()) {
 			const float gMs = fromReplay ? m_repGpuMs.load(std::memory_order_relaxed) : m_lastGpuMs;
 			DebugSessionRecordRenderFrame(fromReplay, dtMs, frameExecMs, presMs, gMs, false, m_lastCmdBytes,
