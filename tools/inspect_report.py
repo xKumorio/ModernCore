@@ -463,6 +463,57 @@ def hooks_disabled(text):
             "without_feature": without_feature, "sites": sites}
 
 
+# SLOW_READBACK is printed from d3d11_device_res.cpp with the phases only while a RAGE REC capture is on; otherwise
+# the field reads "n/a". The eight values come in the order of ReadbackPhaseTicks::Part (readback_profile.h).
+# The caller= field is deliberately not parsed: it is a module address, and the summary prints no addresses.
+SLOW_READBACK = re.compile(r"SLOW_READBACK: (\d+(?:\.\d+)?)ms \[[^\]]*\] (\d{1,5})x(\d{1,5}) fmt=0x([0-9A-Fa-f]{1,8}) "
+                           r"pool=\d+ path=\d+ frame=(\d+) slow=(\d+) phasesUs=(n/a|\d+(?:/\d+){7})(?= |$)", re.M)
+PHASE_NAMES = ("enqueue", "queue", "pre_exec", "exec", "prepare", "copy", "map", "finish")
+
+
+def slow_readbacks(text):
+    """The slowest readback in the log, and how its time split when the RAGE REC capture measured the split."""
+    rows = []
+    for m in SLOW_READBACK.finditer(text or ""):
+        phases = None if m[7] == "n/a" else dict(zip(PHASE_NAMES, (int(v) for v in m[7].split("/"))))
+        rows.append({"ms": float(m[1]), "size": f"{m[2]}x{m[3]}", "format": "0x" + m[4].upper(),
+                     "frame": int(m[5]), "slow": int(m[6]), "phases_us": phases})
+    if not rows:
+        return {}
+    return {"count": len(rows), "measured": sum(1 for row in rows if row["phases_us"]),
+            "worst": max(rows, key=lambda row: row["ms"])}
+
+
+# SIM_GPU_IO is printed only on a frame spike or a long gap (main.cpp), and burstTop is "n/a" when no texture was
+# created in that tick. burstTop holds only size, format and mip count, never a name.
+SIM_GPU_IO = re.compile(r"SIM_GPU_IO: frame=(\d+) .*? creates=(\d+) .*? burstTop=(.+?) burstKinds=(\d+) "
+                        r"burstUntracked=(\d+)\s*$", re.M)
+
+
+def sim_gpu_io(text):
+    """The load-screen burst with the most distinct texture kinds: one texture copied 2041 times, or 2041 kinds."""
+    rows = [{"frame": int(m[1]), "creates": int(m[2]), "burst_top": m[3].strip(), "burst_kinds": int(m[4]),
+             "burst_untracked": int(m[5])} for m in SIM_GPU_IO.finditer(text or "")]
+    if not rows:
+        return {}
+    return {"count": len(rows), "worst": max(rows, key=lambda row: (row["burst_kinds"], row["creates"]))}
+
+
+# FRAME is printed only while full logging is on (/mc log). gpuBound=1 means the presenter was waiting on the GPU.
+FRAME_PACE = re.compile(r"FRAME id=\d+ replay=[01] .*? paceDepth=(\d+) gpuBound=([01])(?= |$)", re.M)
+
+
+def frame_pace(text):
+    depths = []
+    gpu_bound = 0
+    for m in FRAME_PACE.finditer(text or ""):
+        depths.append(int(m[1]))
+        gpu_bound += m[2] == "1"
+    if not depths:
+        return {}
+    return {"frames": len(depths), "pace_depth_max": max(depths), "gpu_bound_frames": gpu_bound}
+
+
 def summarize(text, archive=None, at=None):
     starts = list(re.finditer(r"^ModernCore [^\n]*Forensic Debug Session \(", text, re.M))
     report = text[starts[-1].start():] if starts else text
@@ -490,6 +541,11 @@ def summarize(text, archive=None, at=None):
     disabled = hooks_disabled(text)
     if disabled:
         result["hooks_disabled"] = disabled
+    # Whole text, not the last session: these lines are printed before the forensic marker, like the refusals.
+    for key, found in (("slow_readback", slow_readbacks(text)), ("sim_gpu_io", sim_gpu_io(text)),
+                       ("frame_pace", frame_pace(text))):
+        if found:
+            result[key] = found
     if samples:
         # The count is a snapshot, whereas SimHz covers the preceding interval.
         result["rigid_snapshots"] = {}

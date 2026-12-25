@@ -1,4 +1,5 @@
 # Copyright (c) 2026 Softik Inquisitor. SPDX-License-Identifier: CC-BY-NC-SA-4.0
+import re
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -219,6 +220,89 @@ class InspectTests(unittest.TestCase):
         note_h = (ROOT / "src" / "core" / "refusal_note.h").read_text(encoding="utf-8")
         self.assertIn('" - disabled: "', note_h,
                       "the - disabled: separator moved - HOOK_REFUSAL needs the same edit")
+
+class ReadbackBurstPaceTests(unittest.TestCase):
+    """Each format is checked against the source line that prints it, so a changed printf fails here, not in a report."""
+
+    def source(self, relative):
+        return (ROOT / relative).read_text(encoding="utf-8", errors="replace")
+
+    def test_source_prints_the_formats_the_parser_reads(self):
+        device = self.source("src/gfx/d3d11_device_res.cpp")
+        self.assertIn('"SLOW_READBACK: %.1fms [%s] %ux%u fmt=0x%X pool=%u path=%u frame=%llu slow=%u phasesUs=%s caller=%s"',
+                      device)
+        self.assertIn('phaseUs[0] ? phaseUs : "n/a"', device, "the n/a fallback moved - sim_gpu_io and slow_readback need it")
+        main = self.source("src/main.cpp")
+        self.assertIn('"SIM_GPU_IO: frame=%llu texCrMs=%.2f creates=%u', main)
+        self.assertIn('"burstTop=%s burstKinds=%u burstUntracked=%u"', main)
+        pace = self.source("src/gfx/d3d11_presenter_pace.cpp")
+        self.assertIn('"FRAME id=%llu replay=%d dt=%.2f exec=%.2f pres=%.2f gpu=%.2f cmd=%uKB paceWait=%.2f focus=%d '
+                      'paceDepth=%u gpuBound=%d"', pace)
+
+    def test_phase_names_match_the_source_enum(self):
+        profile = self.source("src/core/readback_profile.h")
+        members = [m.strip() for m in re.search(r"enum Part \{([^}]*)\}", profile)[1].split(",")]
+        self.assertEqual(members[-1], "Count")
+        self.assertEqual(len(members) - 1, len(report.PHASE_NAMES),
+                         "ReadbackPhaseTicks::Part gained or lost a phase - PHASE_NAMES must follow it")
+
+    def test_slow_readback_split_and_na(self):
+        measured = ("SLOW_READBACK: 18.5ms [wait] 512x512 fmt=0x15 pool=1 path=2 frame=900 slow=3 "
+                    "phasesUs=10/20/30/40/50/60/70/80 caller=gta_sa.exe+0x1D9900")
+        plain = ("SLOW_READBACK: 9.0ms [wait] 256x256 fmt=0x15 pool=1 path=2 frame=901 slow=4 "
+                 "phasesUs=n/a caller=gta_sa.exe+0x1")
+        found = report.slow_readbacks(measured + "\n" + plain)
+        self.assertEqual((found["count"], found["measured"]), (2, 1))
+        self.assertEqual(found["worst"]["ms"], 18.5)
+        self.assertEqual(found["worst"]["phases_us"]["map"], 70)
+        self.assertEqual(found["worst"]["phases_us"]["enqueue"], 10)
+        self.assertNotIn("caller", str(found))
+        self.assertNotIn("gta_sa", str(found))
+        only_plain = report.slow_readbacks(plain)
+        self.assertEqual((only_plain["measured"], only_plain["worst"]["phases_us"]), (0, None))
+
+    def test_slow_readback_rejects_a_truncated_split(self):
+        self.assertEqual(report.slow_readbacks("SLOW_READBACK: 18.5ms [wait] 512x512 fmt=0x15 pool=1 path=2 frame=9 "
+                                               "slow=3 phasesUs=10/20/30 caller=x"), {})
+
+    def test_sim_gpu_io_burst(self):
+        head = ("SIM_GPU_IO: frame=4411 texCrMs=2.10 creates=2041 peakCrMs=0.40 size=2048x2048 fmt=0x15 mips=1 "
+                "rbAll=0 rbSim=0 rbMs=0.00 beforeCopyMs=0.00 mapMs=0.00 worstMs=0.00 failed=0 untimedMap=0 front=0 "
+                "isolated=0 submit=0 direct=0 vb=0 ib=0 peakSurface=0x0 peakSurfaceMs=0.00 ")
+        one_texture = head + "burstTop=256x256 fmt=0x15 mips=1 x2041 burstKinds=1 burstUntracked=0"
+        many = head + "burstTop=512x512 fmt=0x15 mips=1 x3 burstKinds=900 burstUntracked=2"
+        found = report.sim_gpu_io(one_texture + "\n" + many)
+        self.assertEqual(found["count"], 2)
+        self.assertEqual(found["worst"]["burst_kinds"], 900)
+        self.assertEqual(found["worst"]["burst_top"], "512x512 fmt=0x15 mips=1 x3")
+        self.assertEqual(found["worst"]["burst_untracked"], 2)
+        self.assertEqual(found["worst"]["creates"], 2041)
+        self.assertEqual(report.sim_gpu_io(head + "burstTop=n/a burstKinds=0 burstUntracked=0")["worst"]["burst_top"], "n/a")
+
+    def test_frame_pace(self):
+        text = ("FRAME id=10 replay=0 dt=16.67 exec=1.00 pres=0.50 gpu=0.81 cmd=12KB paceWait=1.72 focus=1 "
+                "paceDepth=0 gpuBound=0\n"
+                "FRAME id=11 replay=1 dt=16.70 exec=1.10 pres=0.40 gpu=0.90 cmd=12KB paceWait=1.00 focus=1 "
+                "paceDepth=2 gpuBound=1\n"
+                "FRAME id=12 replay=0 dt=16.60 exec=1.00 pres=0.50 gpu=0.80 cmd=12KB paceWait=0.10 focus=1 "
+                "paceDepth=1 gpuBound=1\n")
+        self.assertEqual(report.frame_pace(text), {"frames": 3, "pace_depth_max": 2, "gpu_bound_frames": 2})
+        self.assertEqual(report.frame_pace("FRAME id=1 replay=0 dt=1 paceDepth=1 gpuBound=0x"), {})
+
+    def test_fields_before_the_forensic_marker_are_read(self):
+        before = ("[10:00:00.000] [T:1] SLOW_READBACK: 18.5ms [wait] 512x512 fmt=0x15 pool=1 path=2 frame=9 slow=3 "
+                  "phasesUs=10/20/30/40/50/60/70/80 caller=x\n")
+        text = before + "ModernCore x Forensic Debug Session (30s)\n[MC_BUILD commit=" + "a" * 40 + " state=clean channel=ci]\n"
+        with patch.object(report, "identity", return_value={}):
+            result = report.summarize(text)
+        self.assertEqual(result["slow_readback"]["count"], 1)
+
+    def test_absent_fields_add_no_keys(self):
+        with patch.object(report, "identity", return_value={}):
+            result = report.summarize("ModernCore x Forensic Debug Session (30s)\n")
+        for key in ("slow_readback", "sim_gpu_io", "frame_pace"):
+            self.assertNotIn(key, result)
+
 
 if __name__ == "__main__":
     unittest.main()
