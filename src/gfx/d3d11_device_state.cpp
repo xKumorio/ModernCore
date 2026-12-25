@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_device9.h"
 #include "d3d11_state_block.h"
+#include "d3d9_scissor_rect.h"
 #include "fvf_blend.h"
 #include "../core/patch.h"
 #include "../core/util_inline.h"
@@ -682,6 +683,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetSamplerState(DWORD stage, D3DSAM
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetScissorRect(CONST RECT *rc)
 {
 	if (!rc) return D3DERR_INVALIDCALL;
+	if (!IsValidScissorRect(rc->left, rc->top, rc->right, rc->bottom)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	if (m_recordingSb) {
 		m_recordingSb->Snap().scissor    = *rc;
