@@ -699,6 +699,11 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 			if (c.stream < 4u && (m_streams[c.stream] != c.buf || m_streamOff[c.stream] != c.offset || m_streamStr[c.stream] != c.stride)) { m_streams[c.stream] = c.buf; m_streamOff[c.stream] = c.offset; m_streamStr[c.stream] = c.stride; }
 			break;
 		}
+		case CmdOp::SetStreamFreq: {
+			const auto &c = *static_cast<const CmdSetStreamFreq *>(pay);
+			if (c.stream < kStreamFreqStreams) m_streamFreq[c.stream] = c.value;
+			break;
+		}
 		case CmdOp::SetIndices: { const auto &c = *static_cast<const CmdSetIndices *>(pay); m_ib = c.buf; m_ibFmt = c.fmt; break; }
 		case CmdOp::SetVDecl: { D11VertexDecl9 *nd = static_cast<const CmdSetVDecl *>(pay)->decl; if (m_vdecl != nd) { m_vdecl = nd; m_fvf = m_vdecl ? m_vdecl->Fvf() : 0u; m_dirtyFlags |= 0x042Au; } break; }
 		case CmdOp::SetFvf: { const DWORD nf = static_cast<const CmdSetU32 *>(pay)->value; if (m_fvf != nf || m_vdecl != nullptr) { m_fvf = nf; m_vdecl = nullptr; m_dirtyFlags |= 0x042Au; } break; }

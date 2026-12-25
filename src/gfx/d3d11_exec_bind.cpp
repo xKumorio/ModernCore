@@ -294,9 +294,11 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 	if (useCustomVs) {
 		const auto &c = m_vs->Compiled();
 		ID3D11InputLayout *il = m_cachedIl;
-		if (!il || m_cachedIlDecl != m_vdecl || m_cachedIlFvf != m_fvf || m_cachedIlVs != c.vs) {
-			m_cachedIlDecl = m_vdecl; m_cachedIlFvf = m_fvf; m_cachedIlVs = c.vs;
-			il = m_cachedIl = GetInputLayout(elems, declHash, c.dxbc, c.hash, &c.vsInputs);
+		const uint64_t freqHash = StreamFreqHash(m_streamFreq, kStreamFreqStreams);
+		if (!il || m_cachedIlDecl != m_vdecl || m_cachedIlFvf != m_fvf || m_cachedIlVs != c.vs ||
+		    m_cachedIlFreq != freqHash) {
+			m_cachedIlDecl = m_vdecl; m_cachedIlFvf = m_fvf; m_cachedIlVs = c.vs; m_cachedIlFreq = freqHash;
+			il = m_cachedIl = GetInputLayout(elems, declHash ^ freqHash, c.dxbc, c.hash, &c.vsInputs);
 			uint32_t m = 0u;
 			for (const auto &vi : c.vsInputs) {
 				for (int k = 0; k < 24 && elems[k].Stream != 0xFF; ++k) {
@@ -383,9 +385,11 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 	} else {
 		ID3D11VertexShader *targetVs = isRhw ? m_shaders.vsRhw : m_shaders.vs3d;
 		if (!prepSkip) {
-			if (!m_cachedIl || m_cachedIlDecl != m_vdecl || m_cachedIlFvf != m_fvf || m_cachedIlVs != targetVs) {
-				m_cachedIlDecl = m_vdecl; m_cachedIlFvf = m_fvf; m_cachedIlVs = targetVs;
-				m_cachedIl = GetInputLayout(elems, declHash, isRhw ? m_shaders.vsRhwDxbc : m_shaders.vs3dDxbc,
+			const uint64_t freqHash = StreamFreqHash(m_streamFreq, kStreamFreqStreams);
+			if (!m_cachedIl || m_cachedIlDecl != m_vdecl || m_cachedIlFvf != m_fvf || m_cachedIlVs != targetVs ||
+			    m_cachedIlFreq != freqHash) {
+				m_cachedIlDecl = m_vdecl; m_cachedIlFvf = m_fvf; m_cachedIlVs = targetVs; m_cachedIlFreq = freqHash;
+				m_cachedIl = GetInputLayout(elems, declHash ^ freqHash, isRhw ? m_shaders.vsRhwDxbc : m_shaders.vs3dDxbc,
 				                           isRhw ? 2ull : 1ull, nullptr);
 			}
 			ID3D11InputLayout *il = m_cachedIl;

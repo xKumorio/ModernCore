@@ -38,6 +38,19 @@ int main()
 	if (!IsValidStreamIndex(0u) || !IsValidStreamIndex(kStreamFreqStreams - 1u)) ok = false;
 	if (IsValidStreamIndex(kStreamFreqStreams)) ok = false;
 
+	// The divider set takes part in the layout cache key, so instanced and plain draws never share a layout.
+	uint32_t plainFreqs[kStreamFreqStreams]{};
+	uint32_t instFreqs[kStreamFreqStreams]{};
+	instFreqs[1] = kStreamFreqInstancedData | 4u;
+	if (StreamFreqHash(plainFreqs, kStreamFreqStreams) == StreamFreqHash(instFreqs, kStreamFreqStreams)) ok = false;
+	if (AnyStreamFreqNotDefault(plainFreqs, kStreamFreqStreams)) ok = false;
+	if (!AnyStreamFreqNotDefault(instFreqs, kStreamFreqStreams)) ok = false;
+	plainFreqs[3] = kStreamFreqDefault; // an explicit 1 is still the default
+	if (AnyStreamFreqNotDefault(plainFreqs, kStreamFreqStreams)) ok = false;
+	// Position in the array matters: the same divider on a different stream is a different state.
+	uint32_t movedFreqs[kStreamFreqStreams]{};
+	movedFreqs[2] = kStreamFreqInstancedData | 4u;
+	if (StreamFreqHash(instFreqs, kStreamFreqStreams) == StreamFreqHash(movedFreqs, kStreamFreqStreams)) ok = false;
 	if (!ok) { std::printf("stream_freq_map: FAIL\n"); return 1; }
 	std::printf("stream_freq_map: OK\n");
 	return 0;

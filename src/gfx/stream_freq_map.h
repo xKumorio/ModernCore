@@ -46,6 +46,25 @@ inline StreamFreqDecoded DecodeStreamFreq(uint32_t value) noexcept
 	return out;
 }
 
+// Fold of every stream divider. Two draws of the same declaration with different dividers must not share
+// an input layout: the slot classification and the step rate are baked into the layout.
+inline uint64_t StreamFreqHash(const uint32_t *freqs, uint32_t count) noexcept
+{
+	uint64_t h = 1469598103934665603ull;
+	for (uint32_t i = 0u; i < count; ++i) {
+		h ^= static_cast<uint64_t>(freqs[i]);
+		h *= 1099511628211ull;
+	}
+	return h;
+}
+
+// True when at least one stream asks for something other than the default per-vertex divider.
+inline bool AnyStreamFreqNotDefault(const uint32_t *freqs, uint32_t count) noexcept
+{
+	for (uint32_t i = 0u; i < count; ++i)
+		if (freqs[i] != 0u && freqs[i] != kStreamFreqDefault) return true;
+	return false;
+}
 // Value reported back by GetStreamSourceFreq: a stream nobody configured reads as 1, like a fresh D3D9 device.
 inline uint32_t StoredStreamFreqOrDefault(uint32_t stored) noexcept
 {
