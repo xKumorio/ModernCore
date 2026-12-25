@@ -25,6 +25,7 @@ tools/*
 !tools/test_inspect_report.py
 !tools/update_readme.py
 !tools/test_update_readme.py
+!tools/test_loc_budget.py
 !tools/mc_bench.cpp
 !tools/visual_audit/
 tools/visual_audit/*
