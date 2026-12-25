@@ -4,6 +4,7 @@
 #include "../core/amazing_camera_extent.h"
 #include "bringup_diag.h"
 #include "d3d11_device9.h"
+#include "d3d9_format_query.h"
 #include "d3d11_formats.h"
 #include "d3d11_shaders.h"
 #include "font_atlas.h"
@@ -739,12 +740,13 @@ public:
 	HRESULT STDMETHODCALLTYPE CheckDeviceType(UINT a, D3DDEVTYPE t, D3DFORMAT af, D3DFORMAT bf, BOOL w) override { return m_real->CheckDeviceType(a, t, af, bf, w); }
 	HRESULT STDMETHODCALLTYPE CheckDeviceFormat(UINT a, D3DDEVTYPE t, D3DFORMAT af, DWORD u, D3DRESOURCETYPE rt, D3DFORMAT cf) override
 	{
-		// The bridge answers for the formats it can actually map. This used to be a hand-kept switch,
-		// which drifts from GetFormatInfo() and hides why a plugin lost a feature behind one of eight
-		// unlabelled "rejected fmt=0x..." lines.
+		// Answers for the formats the bridge can map; the hand-kept switch this replaced drifted from
+		// GetFormatInfo() and hid why a plugin lost a feature behind unlabelled "rejected fmt=0x..." lines.
 		const FormatInfo fi = GetFormatInfo(cf, false);
 		if (fi.isKnown) {
 			if (!fi.isDepth && (u & D3DUSAGE_AUTOGENMIPMAP)) return D3DERR_NOTAVAILABLE;
+			// CreateTexture refuses to sample these (D3DERR_INVALIDCALL); "supported" here only failed later.
+			if (IsSampledTextureFormatQuery(u, static_cast<uint32_t>(rt)) && RequiresUnsupportedSampledTextureDecoding(cf)) return D3DERR_NOTAVAILABLE;
 			return m_capsCache.CheckDeviceFormat(a, t, af, u, rt, cf, [&](UINT ad, D3DDEVTYPE dt, D3DFORMAT afmt, DWORD us, D3DRESOURCETYPE rty, D3DFORMAT cfmt) {
 				return m_real->CheckDeviceFormat(ad, dt, afmt, us, rty, cfmt);
 			});
@@ -767,15 +769,15 @@ public:
 		if (!pPP || !ppDev) return D3DERR_INVALIDCALL;
 		HWND targetWnd = focusWnd ? focusWnd : pPP->hDeviceWindow;
 
-		// Pass hidden/background/tiny probe devices (SAMPFUNCS/MoonLoader/ModernFpsBoost/kiero) straight to native d3d9.dll.
-		// The slot exchange stays last, exactly as before: it is only taken when we really own the device.
+		// Probe devices (SAMPFUNCS/MoonLoader/ModernFpsBoost/kiero) go straight to native d3d9.dll; the slot
+		// exchange stays last: it is only taken when we really own the device.
 		const bool gameWindow  = IsGtaMainWindow(targetWnd, pPP);
 		const bool passiveSafe = (SentinelLevel() == DegradeLevel::kL1PassiveSafe);
 		const bool slotTaken   = (gameWindow && !passiveSafe) ? g_mainSlotBusy.exchange(true, std::memory_order_acq_rel) : false;
 		const CreateDevicePassthrough passthrough = ClassifyCreateDevicePassthrough(gameWindow, passiveSafe, slotTaken);
 		if (passthrough != CreateDevicePassthrough::kNone) {
-			// Name the reason once per process: a bare "native D3D9 fallback" cannot tell a probe window
-			// from a second device that would have fought us over Present.
+			// Name the reason once per process: "native D3D9 fallback" alone cannot tell a probe window from
+			// a second device that would have fought us over Present.
 			static CreateDevicePassthroughLog s_passthroughLog;
 			if (s_passthroughLog.ShouldLog(passthrough))
 				LogInfo("D3D9Bridge: CreateDevice handed to native d3d9.dll (%s)", CreateDevicePassthroughReason(passthrough));
@@ -831,8 +833,7 @@ IDirect3D9 *WINAPI hkDirect3DCreate9(UINT sdkVer)
 
 	IDirect3D9 *real = nullptr;
 	bool usedEx = false;
-	// Always prefer plain IDirect3D9 so passive/fallback CreateDevice never hands an IDirect3DDevice9Ex
-	// to RenderWare (D3D9Ex rejects D3DPOOL_MANAGED textures -> instant crash at 0x005DD97C).
+	// Plain IDirect3D9, never DeviceEx, for RenderWare: D3D9Ex rejects D3DPOOL_MANAGED textures (crash at 0x005DD97C).
 	if (g_origDirect3DCreate9)
 		real = g_origDirect3DCreate9(sdkVer);
 	if (!real && g_fnDirect3DCreate9Ex) {
