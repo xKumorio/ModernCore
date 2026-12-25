@@ -4,6 +4,7 @@
 #include "d3d9_scissor_rect.h"
 #include "d3d9_shader_const_range.h"
 #include "d3d9_state_slot.h"
+#include "d3d9_surface_usage.h"
 #include "fvf_blend.h"
 #include "../core/patch.h"
 #include "../core/util_inline.h"
@@ -346,6 +347,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetDepthStencilSurface(IDirect3DSur
 	FlushRetainedIfPending();
 	ApiLockGuard lock(&m_apiLock);
 	auto *s = static_cast<D11Surface9 *>(ds);
+	// A surface not created as depth-stencil carries no DSV, so binding it turned depth testing off
+	// while the caller believed a buffer was bound. D3D9 refuses it too.
+	if (s && !IsDepthStencilSurfaceUsage(s->Desc().Usage)) return D3DERR_INVALIDCALL;
 	if (s == m_curDS) return D3D_OK;
 	if (s) s->AddRefPrivate();
 	if (m_curDS) m_curDS->ReleasePrivate();
