@@ -64,7 +64,19 @@ static bool CheckNegativeRevisions()
 	for (uint32_t rev = 1; rev <= 16; ++rev)
 		ok &= !pool.ResolveOrUpload(rt, 7, rev).Valid() && pool.Epoch() == initial;
 	ok &= pool.ResolveOrUpload(plain, 7, 17).Valid() && pool.Epoch() == initial + 1;
+	// #349: Compact mode must enforce kMaxGrowsPerFrame=1 starting on frame 1 (post-boot / post-TDR recovery).
+	auto td2 = Make(64, 64, 1, DXGI_FORMAT_B8G8R8A8_UNORM);
+	ID3D11Texture2D *plain2 = nullptr;
+	ok &= SUCCEEDED(dev->CreateTexture2D(&td2, nullptr, &plain2));
+	ok &= !pool.ResolveOrUpload(plain2, 8, 1).Valid();
+	pool.BeginFrame();
+	ok &= pool.ResolveOrUpload(plain2, 8, 1).Valid();
+	// Aggressive critical-VA trim must reclaim non-empty buckets even when an empty bucket was also reclaimed.
+	pool.Evict(7);
+	pool.TrimUnused(/*aggressive=*/true);
+	ok &= pool.BucketCount() == 0u && pool.EstimatedBytes() == 0ull;
 	pool.Shutdown();
+	if (plain2) plain2->Release();
 	if (plain) plain->Release();
 	if (rt) rt->Release();
 	ctx->Release();

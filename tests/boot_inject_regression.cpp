@@ -630,9 +630,15 @@ void TestVaTelemetryPreservesTrim()
 	Check(mc::SentinelQueryFreeVaMB() == 300u && mc::SentinelTakeVaTrimRequest(freeVaMB),
 	      "VA telemetry cannot steal the next eligible trim");
 	g_testFreeVaMB = 250u;
-	g_testTickMs += 5000u;
+	g_testTickMs += 1u;
 	Check(mc::SentinelQueryFreeVaMB() == 250u && mc::SentinelTakeVaTrimRequest(freeVaMB),
-	      "critical pressure still allows an earlier trim");
+	      "dropping from soft to critical VA escalates immediately without soft cooldown");
+	g_testTickMs += 4999u;
+	Check(mc::SentinelQueryFreeVaMB() == 250u && !mc::SentinelTakeVaTrimRequest(freeVaMB),
+	      "repeated critical trims still honor critical cooldown");
+	++g_testTickMs;
+	Check(mc::SentinelQueryFreeVaMB() == 250u && mc::SentinelTakeVaTrimRequest(freeVaMB),
+	      "critical pressure allows the next trim after critical cooldown");
 	g_testFreeVaMB = 0u;
 	g_testTickMs = 0u;
 }

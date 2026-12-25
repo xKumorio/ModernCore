@@ -44,6 +44,7 @@ ProxyD3D11Device9::ProxyD3D11Device9(IDirect3D9 *parentD3D, HWND hwnd, const D3D
 	if (m_parentD3D) m_parentD3D->AddRef();
 	m_createParams = { adapter, devType, hwnd, behaviorFlags };
 	m_gamma        = MakeIdentityGammaRamp();
+	m_lastVaPollMs = GetTickCount64();
 	InitDefaultState(); RegisterFontAtlasCacheDevice(this);
 }
 
@@ -699,16 +700,40 @@ void ProxyD3D11Device9::RebuildLiveResourcesAfterDeviceLoss()
 		if (m_presenter.CanSubmitSync()) {
 			m_presenter.RunSyncOnRenderThread([](void *u, ID3D11Device *rdev, ID3D11DeviceContext *rctx) {
 				auto *tc = static_cast<TexRebuildCtx *>(u);
+				ID3D11Query *ev = nullptr;
+				D3D11_QUERY_DESC qd{ D3D11_QUERY_EVENT, 0u };
+				if (rdev && rctx) rdev->CreateQuery(&qd, &ev);
+				auto drainAndTrim = [&]() {
+					if (rctx) rctx->Flush();
+					if (ev && rctx && SUCCEEDED(rdev->GetDeviceRemovedReason())) {
+						rctx->End(ev);
+						const uint64_t t0 = GetTickCount64();
+						BOOL finished = FALSE;
+						while (rctx->GetData(ev, &finished, sizeof(finished), 0u) == S_FALSE &&
+						       (GetTickCount64() - t0) < 250ull) {
+							tc->presenter->TouchRenderHeartbeat();
+							Sleep(1u);
+						}
+					}
+					IDXGIDevice3 *d3 = nullptr;
+					if (rdev && SUCCEEDED(rdev->QueryInterface(IID_PPV_ARGS(&d3))) && d3) { d3->Trim(); d3->Release(); }
+					tc->presenter->TouchRenderHeartbeat();
+				};
 				uint32_t done = 0u, failStreak = 0u;
 				auto step = [&](bool ok, bool lost) -> bool {
 					if (ok) { ++tc->ok; tc->blank += lost ? 1u : 0u; failStreak = 0u; } else { ++failStreak; }
-					if ((++done % kTexRebuildFlushInterval) == 0u) { if (rctx) rctx->Flush(); tc->presenter->TouchRenderHeartbeat(); }
+					++done;
+					if ((done % (kTexRebuildFlushInterval * 4u)) == 0u) drainAndTrim();
+					else if ((done % kTexRebuildFlushInterval) == 0u) { if (rctx) rctx->Flush(); tc->presenter->TouchRenderHeartbeat(); }
 					if (!ok && ShouldAbortDeviceLossRebuild(rdev->GetDeviceRemovedReason(), failStreak)) { tc->aborted = true; return false; }
 					return true;
 				};
 				// Sequence RebuildForNewDevice before PixelsLost(): MSVC evaluates function arguments right-to-left.
-				for (auto *t : *tc->texs)  { const bool ok = t->RebuildForNewDevice(rdev, rctx); if (!step(ok, t->PixelsLost())) return; }
-				for (auto *c : *tc->cubes) { const bool ok = c->RebuildForNewDevice(rdev, rctx); if (!step(ok, c->PixelsLost())) return; }
+				for (auto *t : *tc->texs)  { const bool ok = t->RebuildForNewDevice(rdev, rctx); if (!step(ok, t->PixelsLost())) break; }
+				if (!tc->aborted)
+					for (auto *c : *tc->cubes) { const bool ok = c->RebuildForNewDevice(rdev, rctx); if (!step(ok, c->PixelsLost())) break; }
+				if (done > 0u) drainAndTrim();
+				if (ev) ev->Release();
 			}, &texCtx, /*preserveReplay=*/false);
 		} else {
 			uint32_t failStreak = 0u;
@@ -770,9 +795,12 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 		        [](void *u) { static_cast<ProxyD3D11Device9 *>(u)->ReleaseLiveGpuResourcesForDeviceLoss(); },
 		        this))
 			return D3DERR_DEVICELOST;
-		UpdateTex2DPoolBudget(0u);
 		m_deviceGen.fetch_add(1u, std::memory_order_acq_rel);
 		RebuildLiveResourcesAfterDeviceLoss();
+		const uint32_t recoverVa = SentinelQueryFreeVaMB();
+		UpdateRawPoolPressure(recoverVa);
+		UpdateTex2DPoolBudget(recoverVa);
+		if (recoverVa > 0u && recoverVa < kLowVaSoftThresholdMB) m_presenter.RequestDxgiTrim();
 		RecordLifecycle(LifecycleEvent::TdrRecovered, 1, 0);
 	} else {
 		DrainAsyncUploads(); FlushOffscreenCmdIfDirty(); m_mainColorCopied = false;
@@ -1003,7 +1031,9 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 
 	bool wantTrimPools = false;
 	uint32_t trimFreeVa = 0u;
-	if ((nextFrameId & 0x7Fu) == 0u) {
+	const uint64_t vaPollNowMs = GetTickCount64();
+	if ((nextFrameId & 0x7Fu) == 0u || (vaPollNowMs - m_lastVaPollMs) >= 500ull) {
+		m_lastVaPollMs = vaPollNowMs;
 		uint32_t freeVa = 0;
 		const bool trim = SentinelTakeVaTrimRequest(freeVa);
 		const size_t staging = UpdateRawPoolPressure(freeVa);

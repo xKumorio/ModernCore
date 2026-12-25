@@ -869,6 +869,7 @@ private:
 	uint64_t                    m_texPoolBytes = 0;
 	std::atomic<uint64_t>       m_texPoolBudgetBytes{ kTex2DPoolMaxBytes };
 	uint64_t                    m_trimTexThrough = 0; // [SimThread] Retirement cutoff at the last pressure signal.
+	uint64_t                    m_lastVaPollMs   = 0; // [SimThread] Wall-clock guard so low-SimHz bursts still poll VA every 500ms.
 	void                        UpdateTex2DPoolBudget(uint32_t freeVaMb);
 	void                        TrimRetiredTextures();
 	void                        ClearTex2DPool();

@@ -9,9 +9,12 @@ namespace mc::gfx {
 
 void TexArrayPool::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, bool compact)
 {
-	m_dev     = dev;
-	m_ctx     = ctx;
-	m_compact = compact;
+	m_dev      = dev;
+	m_ctx      = ctx;
+	m_compact  = compact;
+	// Keep the 1-grow/frame budget active from frame 1 on compact/iGPU adapters (including post-TDR recovery)
+	// so Frame 1 never triggers an uncapped multi-bucket Texture2DArray VA spike (#349).
+	m_frameNum = compact ? 5u : 0u;
 }
 
 void TexArrayPool::SetMipGenPipeline(ID3D11VertexShader *vs, ID3D11PixelShader *ps, ID3D11SamplerState *smp,
@@ -78,13 +81,14 @@ void TexArrayPool::TrimUnused(bool aggressive)
 			++freedEmpty;
 		}
 	}
-	if (!aggressive || freedEmpty > 0u) {
+	if (!aggressive) {
 		if (freedEmpty > 0u)
 			++m_epoch;
 		return;
 	}
 
-	// Critical VA (<256 MB) with zero empty buckets to reclaim: release all array buckets as last resort.
+	// Critical VA (<260 MB): release all array buckets so direct SRV fallback reclaims full Texture2DArray VA/VRAM
+	// even if a single small empty bucket was also freed above (#349).
 	m_entrySlots.clear();
 	m_entryUsed = m_entryTombs = 0;
 	m_lastKey = 0; m_lastHandle = {};

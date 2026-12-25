@@ -32,6 +32,7 @@ HANDLE                    g_stateDirMutex    = nullptr;
 DWORD                     g_lastTdrMs        = 0;
 uint32_t                  g_tdrCount         = 0;
 DWORD                     g_lastVaTrimMs     = 0;
+bool                      g_lastVaTrimCrit   = false;
 char                      g_phase[32]        = "BOOT";
 char                      g_buildStamp[32]   = {};
 char                      g_bootReason[160]  = {}; // [SimThread] immutable after DLL attach
@@ -394,11 +395,14 @@ bool SentinelTakeVaTrimRequest(uint32_t &outFreeVaMB)
 	outFreeVaMB = SentinelQueryFreeVaMB();
 	if (outFreeVaMB == 0u || outFreeVaMB >= kLowVaSoftThresholdMB)
 		return false;
-	const DWORD now = GetTickCount();
-	const DWORD cd  = (outFreeVaMB < kLowVaCritThresholdMB) ? kVaCritCooldownMs : kVaSoftCooldownMs;
-	if (g_lastVaTrimMs != 0u && (now - g_lastVaTrimMs) < cd)
+	const DWORD now    = GetTickCount();
+	const bool  isCrit = (outFreeVaMB < kLowVaCritThresholdMB);
+	const DWORD cd     = isCrit ? kVaCritCooldownMs : kVaSoftCooldownMs;
+	// Escalate immediately when VA drops from soft to critical so a recent soft trim cannot block ClearTex2DPool / aggressive TrimUnused (#349).
+	if (g_lastVaTrimMs != 0u && !(isCrit && !g_lastVaTrimCrit) && (now - g_lastVaTrimMs) < cd)
 		return false;
-	g_lastVaTrimMs = now;
+	g_lastVaTrimMs   = now;
+	g_lastVaTrimCrit = isCrit;
 	return true;
 }
 
