@@ -1,4 +1,5 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
+#include "d3d9_index_format.h"
 #include "d3d11_device9.h"
 #include "d3d_util.h"
 #include "../input/camera_1000hz.h"
@@ -206,6 +207,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawIndexedPrimitiveUP(D3DPRIMITIVE
 	if (stride == 0) return D3DERR_INVALIDCALL;
 	if (primCnt == 0 || numV == 0) return D3D_OK;
 	if (!iData || !vData) return D3DERR_INVALIDCALL;
+	// Same trap as CreateIndexBuffer: everything but INDEX32 was read as R16_UINT, so a caller that passed
+	// another format had 32-bit indices decoded as 16-bit pairs instead of learning the argument is wrong.
+	if (!IsD3D9IndexFormat(static_cast<uint32_t>(iFmt))) return D3DERR_INVALIDCALL;
 	FlushRetainedIfPending();
 	if (m_dirtyProxyDev) RestoreProxyTex0IfDirty();
 	ApiLockGuard lock(&m_apiLock);
