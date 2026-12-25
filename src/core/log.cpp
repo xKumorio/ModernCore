@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "log.h"
+#include "core/version.h"
 #include "config.h"
 #include "crash_record.h"
 #include "full_log.h"
@@ -314,7 +315,7 @@ void RecordUnhandledCrash(EXCEPTION_POINTERS *ep)
 		}
 
 		const int len = _snprintf_s(buffer.header, sizeof(buffer.header), _TRUNCATE,
-		                            "ModernCore 1.4 beta by Softik Inquisitor | tg: @softik_inquisitor - Crash Observer\r\n"
+		                            MC_VERSION_TITLE " by Softik Inquisitor | tg: @softik_inquisitor - Crash Observer\r\n"
 		                            "Build=%s %s\r\n"
 		                            "Code=0x%08X EIP=%s Addr=0x%08X TID=%lu Flags=0x%08X Params=%lu Access=%u\r\n",
 		                            __DATE__, __TIME__, static_cast<unsigned>(code), buffer.location, faultAddress,
@@ -472,7 +473,7 @@ DWORD WINAPI HangWatchdogProc(LPVOID param)
 			SetFilePointer(hf, 0, nullptr, FILE_END);
 			char hdr[768];
 			const int hl = _snprintf_s(hdr, sizeof(hdr), _TRUNCATE,
-			                           "ModernCore 1.4 beta by Softik Inquisitor | tg: @softik_inquisitor - Hang Watchdog\r\n"
+			                           MC_VERSION_TITLE " by Softik Inquisitor | tg: @softik_inquisitor - Hang Watchdog\r\n"
 			                           "Build=%s %s\r\n%s\r\n"
 			                           "Progress started=%d fg=%d rtAgeMs=%d returnAgeMs=%d acceptedAgeMs=%d frameLo31=%u replay=%d\r\n"
 			                           "\r\n=== SimThread (Main) ===\r\n",
@@ -552,7 +553,7 @@ void LogInit()
 	if (g_logFile != INVALID_HANDLE_VALUE) {
 		static const char kBanner[] =
 			"========================================================================\r\n"
-			"ModernCore 1.4 beta by Softik Inquisitor | tg: @softik_inquisitor (https://t.me/softik_inquisitor)\r\n"
+			MC_VERSION_TITLE " by Softik Inquisitor | tg: @softik_inquisitor (https://t.me/softik_inquisitor)\r\n"
 			"========================================================================\r\n";
 		DWORD wr = 0;
 		WriteFile(g_logFile, kBanner, static_cast<DWORD>(sizeof(kBanner) - 1u), &wr, nullptr);
