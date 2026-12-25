@@ -121,6 +121,20 @@ On supported clients, change `/mc` in the **Chat command** field next to the men
 | `/mc debug [sec] [note]` | Record debug telemetry and upload report |
 | `/mc reset` | Reset config to defaults |
 
+### GPU pacing (`GpuPace`)
+
+The render thread keeps only a few frames in flight by waiting on a GPU fence. That is what keeps a GPU-bound machine smooth — and on a fast GPU it can cost more than the frames it gates.
+
+| `ModernCore.ini` key | Values | Effect |
+| :--- | :---: | :--- |
+| `GpuPace` | `1` (default) / `0` | `1` = wait for the GPU fence: shallow queue, low input latency. `0` = never wait: uncapped FPS, roughly 1-2 frames more input latency. |
+
+> [!WARNING]
+> `GpuPace=0` is a measurement switch, not a free FPS button. On an RTX 2060 SUPER at 1080p the fence wait was **67% of every frame** (`paceWait` 1.72 ms of 2.58 ms) while the GPU itself was busy 0.81 ms, so disabling it tripled the frame rate — but on a GPU-bound card or a present-bound laptop it can bring back the 13-19 ms hitches the pacing exists to prevent. A/B it on your own machine with the FPS overlay and keep whichever feels smoother.
+
+> [!NOTE]
+> Nightly builds from 25.12.2026 log the pacing state on every full-log `FRAME` line, so a bug report shows which branch was taken instead of leaving it to guesswork: `paceDepth=2 gpuBound=0`.
+
 ---
 
 ## Building
@@ -168,6 +182,9 @@ No. No speedhack, no aimbot, no animation speedup. Character movement and physic
 Run `/mc debug 30` in-game and drop the report number or `ModernCore.log` in our [Discord server](https://discord.gg/a9tQ66UfpX).
 If the game closes before you can run the command, set `StartupDiagnostics=1` and `LogEnabled=1` under `[ModernCore]` in `ModernCore.ini`. Reproduce the problem and save `ModernCore.log` before restarting.
 For hitches and other hard cases, turn on `/mc log`, reproduce the problem, turn it off with `/mc log 0`, and send `ModernCore.log`. It appends every tick, frame, resource and window event to `ModernCore.log`; chat and typed keys are left out. Turn it on only while hunting a bug.
+
+> [!TIP]
+> **A bug report answers more than it used to.** In nightly builds from 25.12.2026 the log carries the numbers that used to need a debugger: `SLOW_READBACK` lines end with `phasesUs=` (queue / exec / copy / map split, so an 18 ms readback shows whether it was waiting or copying), `SIM_GPU_IO` lines carry `burstTop=` / `burstKinds=` (whether a load-screen burst is 2041 copies of one texture or 2041 different ones), a refused hook ends with `- disabled: <feature>` (which ModernCore feature another plugin's hook took down), and `FRAME` lines carry `paceDepth=` / `gpuBound=`.
 
 ---
 
