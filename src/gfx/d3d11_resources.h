@@ -63,6 +63,13 @@ public:
 		return m_blk;
 	}
 
+	void shareFrom(RawByteBuf &other) noexcept
+	{
+		auto *snapshot = other.retainShare();
+		clear();
+		m_blk = snapshot;
+	}
+
 	void swap(RawByteBuf &other) noexcept { std::swap(m_blk, other.m_blk); }
 
 	[[nodiscard]] bool ensureWritable(bool preserve = true)

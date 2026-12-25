@@ -819,8 +819,16 @@ bool ProxyD3D11Device9::RecordUploadTex2D(D11Surface9 *owner, ID3D11Texture2D *t
 		op.kind = AsyncUploadKind::Tex2D; op.owner = owner; op.tex = tex;
 		op.a = subres; op.b = x; op.c = y; op.d = (w & 0xFFFFu) | (h << 16u); op.e = rowPitch;
 		op.f0 = texFl;
-		if (!op.bytes.allocate(bytes, false)) { LogWarn("Async texture allocation failed (%u bytes)", bytes); return false; }
-		memcpy(op.bytes.data(), data, bytes);
+		// The next dynamic DISCARD can detach without preserving pixels. Other producers (including GDI)
+		// still need a private copy because the source may change immediately after the call.
+		auto &cpu = owner->CpuBuf();
+		if (bytes >= 65536u && (texFl & 2u) && (owner->Desc().Usage & D3DUSAGE_DYNAMIC) &&
+		    owner->WasLockedDiscard() && !owner->IsMainBackBuffer() && data == cpu.data() && bytes == cpu.size()) {
+			op.bytes.shareFrom(cpu);
+		} else {
+			if (!op.bytes.allocate(bytes, false)) { LogWarn("Async texture allocation failed (%u bytes)", bytes); return false; }
+			memcpy(op.bytes.data(), data, bytes);
+		}
 		return m_asyncUploads.PushRetainingOwner(std::move(op), *owner, bytes);
 	}
 	if (!DrainAsyncUploads()) return false;
@@ -859,7 +867,7 @@ bool ProxyD3D11Device9::SubmitTextureUpload(D11Surface9 *owner, ID3D11Texture2D 
 		}
 	};
 	const auto *srcU8 = static_cast<const uint8_t *>(data);
-	// Retain the queue's private copy until execution. Only consult mutable surface storage on direct uploads.
+	// Retain the queued snapshot until execution. Only consult surface storage on direct uploads.
 	RawByteBuf *backing = queued;
 	if (!backing && owner && bytes >= 65536u && !owner->IsMainBackBuffer() && !owner->IsGpuWritten() && !owner->HasInflightUploads()) {
 		auto &cpu = owner->CpuBuf();
