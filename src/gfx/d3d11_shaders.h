@@ -36,7 +36,8 @@ struct FfpShaders {
 	ID3D11PixelShader   *psBlit          = nullptr;
 	ID3D11PixelShader   *psBlitOpaque    = nullptr;
 	ID3D11PixelShader   *psBlitGamma     = nullptr;
-	ID3D11PixelShader   *psBlitSharpen[3] = {}; // low/medium/high, compiled only when FinalBlitSharpen is on
+	ID3D11PixelShader   *psBlitSharpen[3] = {};      // low/medium/high with the gamma LUT bound (t1/s1)
+	ID3D11PixelShader   *psBlitSharpenPlain[3] = {}; // same, for a device with no gamma ramp: no LUT sampled
 	ID3D11PixelShader   *psResolveMsaa   = nullptr;
 	ID3D11PixelShader   *psSolid         = nullptr;
 	ID3D11PixelShader   *psHudComp       = nullptr;

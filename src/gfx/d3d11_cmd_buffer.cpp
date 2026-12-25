@@ -3,6 +3,7 @@
 #include "il_cache_policy.h"
 #include "d3d11_gamma.h"
 #include "fvf_blend.h"
+#include "blit_sharpen_select.h"
 #include "../core/config.h"
 #include "../core/debug_diag.h"
 #include "../core/debug_session.h"
@@ -1145,15 +1146,20 @@ void D3D11Executor::BlitToBackbuffer(ID3D11RenderTargetView *dstRtv, UINT dstW, 
 	const bool useGamma = !resolveMsaa && applyGamma && m_shaders.psBlitGamma && m_gammaLutSrv;
 	if (useGamma && IsDebugSessionActive()) DebugSessionRecordBlitGamma();
 	// Optional sharpening rides on the same pass: same bindings, its own small shader, compiled on first use.
-	const uint32_t sharpen = g_cfg.sharpenBlit;
+	// Gamma and plain are separate shaders because only one of them has a ramp to sample (blit_sharpen_select.h).
 	ID3D11PixelShader *sharpenPs = nullptr;
-	if (useGamma && sharpen >= 1u && sharpen <= 3u) {
-		if (!m_shaders.psBlitSharpen[sharpen - 1u]) EnsureBlitSharpen(m_dev, m_shaders);
-		sharpenPs = m_shaders.psBlitSharpen[sharpen - 1u];
+	const BlitSharpenKind sharpenKind = ChooseBlitSharpen(resolveMsaa, applyGamma, m_gammaLutSrv != nullptr, g_cfg.sharpenBlit);
+	if (sharpenKind != BlitSharpenKind::None) {
+		const uint32_t li = g_cfg.sharpenBlit - 1u;
+		ID3D11PixelShader *const *sharpens = (sharpenKind == BlitSharpenKind::Gamma)
+			? m_shaders.psBlitSharpen : m_shaders.psBlitSharpenPlain;
+		if (!sharpens[li]) EnsureBlitSharpen(m_dev, m_shaders);
+		sharpenPs = sharpens[li];
 	}
 	ID3D11PixelShader *presentPs = nullptr;
 	if (resolveMsaa)      presentPs = m_shaders.psResolveMsaa;
-	else if (useGamma)    presentPs = sharpenPs ? sharpenPs : m_shaders.psBlitGamma;
+	else if (sharpenPs)   presentPs = sharpenPs;
+	else if (useGamma)    presentPs = m_shaders.psBlitGamma;
 	else                  presentPs = m_shaders.psBlitOpaque ? m_shaders.psBlitOpaque : m_shaders.psBlit;
 	m_ctx->PSSetShader(presentPs, nullptr, 0);
 	ID3D11ShaderResourceView *srvs[2] = { srcSrv, m_gammaLutSrv };
