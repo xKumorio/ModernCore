@@ -2,6 +2,8 @@
 // Internal implementation header included exclusively by src/gfx/font_atlas.cpp (after ID3DXFontRaw & GlyphInfo).
 #pragma once
 
+#include "glyph_scratch_size.h"
+
 // Shared per-(device, font-descriptor) glyph atlas core: lets transient ID3DXFont bursts
 // (e.g. Arizona SetObjectMaterialText creating/destroying 10-21 identical fonts per frame)
 // reuse rasterized glyphs & GPU atlas with zero GDI/LockRect churn.
@@ -101,7 +103,7 @@ public:
 		const int padY  = (std::max)(4,  m_lineHeight / 6);
 		const int needW = (std::max)(64, static_cast<int>(m_tm.tmMaxCharWidth) + padX * 2 + 8);
 		const int needH = (std::max)(64, static_cast<int>(m_tm.tmHeight) + padY * 2 + 8);
-		if (needW > 384 || needH > 256) return nullptr;
+		if (!mc::gfx::GlyphScratchFor(needW, needH).fits) return nullptr;
 		if (!g_sharedGlyphDib.LockAndEnsure(needW, needH)) {
 			Diag().fontGdiErr.fetch_add(1u, std::memory_order_relaxed);
 			return nullptr;

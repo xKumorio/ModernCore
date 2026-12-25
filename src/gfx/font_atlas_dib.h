@@ -6,6 +6,8 @@
 #include <string.h>
 #include <windows.h>
 
+#include "glyph_scratch_size.h"
+
 namespace mc::gfx {
 
 struct FontAtlasKey {
@@ -71,12 +73,15 @@ class SharedGlyphDib {
 public:
 	bool LockAndEnsure(int needW, int needH) noexcept
 	{
+		// Past the cap the glyph cache rejects the request; never rasterize into a smaller DIB than asked.
+		const GlyphScratchSize scratch = GlyphScratchFor(needW, needH);
+		if (!scratch.fits) return false;
 		AcquireSRWLockExclusive(&m_lock);
 		if (m_dc && m_dib && m_bits && m_w >= needW && m_h >= needH)
 			return true;
 		ReleaseLocked();
-		const int allocW = (std::min)(384, (std::max)(needW, 128));
-		const int allocH = (std::min)(256, (std::max)(needH, 128));
+		const int allocW = scratch.w;
+		const int allocH = scratch.h;
 		m_dc = CreateCompatibleDC(nullptr);
 		if (!m_dc) {
 			ReleaseSRWLockExclusive(&m_lock);
