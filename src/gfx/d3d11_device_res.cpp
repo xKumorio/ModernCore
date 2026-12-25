@@ -1483,9 +1483,11 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 			if (s_slowReads.Take(ms, GetTickCount())) {
 				char caller[256];
 				FormatExternalCaller(caller, sizeof(caller), _AddressOfReturnAddress());
-				LogInfo("SLOW_READBACK: %.1fms [%s] %ux%u fmt=0x%X pool=%u path=%u frame=%llu slow=%u caller=%s", ms, reason ? reason : "?", w, h,
+				char phaseUs[96];
+				FormatReadbackPhasesUs(phases, 1000000.0 / static_cast<double>(s_qpcFreq.QuadPart), phaseUs, sizeof(phaseUs));
+				LogInfo("SLOW_READBACK: %.1fms [%s] %ux%u fmt=0x%X pool=%u path=%u frame=%llu slow=%u phasesUs=%s caller=%s", ms, reason ? reason : "?", w, h,
 				        static_cast<unsigned>(surf->Desc().Format), static_cast<unsigned>(surf->Desc().Pool), static_cast<unsigned>(path),
-				        static_cast<unsigned long long>(frame), s_slowReads.Slow(), caller);
+				        static_cast<unsigned long long>(frame), s_slowReads.Slow(), phaseUs[0] ? phaseUs : "n/a", caller);
 			}
 		}
 	}

@@ -3,6 +3,7 @@
 
 #include <array>
 #include <stdint.h>
+#include <stdio.h>
 
 namespace mc {
 
@@ -17,6 +18,25 @@ struct ReadbackPhaseTicks {
 		return us >= UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(us);
 	}
 };
+
+// A slow readback is only actionable when the line telling us about it also says where the time went:
+// a 512x512 A8R8G8B8 readback moves 1 MB, so 18.5 ms means waiting for the queue, not copying. The
+// phases are already measured for every readback; this prints them into the bug-report line.
+// Order is queue submission / queue wait / pre-exec / exec / prepare / copy / map / finish, in microseconds.
+inline bool FormatReadbackPhasesUs(const ReadbackPhaseTicks &phases, double usPerTick, char *out, size_t cap)
+{
+	if (!out || cap == 0u) return false;
+	out[0] = '\0';
+	if (!phases.valid || !(usPerTick > 0.0)) return false;
+	size_t n = 0;
+	for (unsigned i = 0; i < ReadbackPhaseTicks::Count; ++i) {
+		const uint32_t us = ReadbackPhaseTicks::ToUs(phases.ticks[i], usPerTick);
+		const int w = snprintf(out + n, cap - n, i ? "/%u" : "%u", static_cast<unsigned>(us));
+		if (w <= 0 || static_cast<size_t>(w) >= cap - n) { out[0] = '\0'; return false; }
+		n += static_cast<size_t>(w);
+	}
+	return true;
+}
 
 struct ReadbackSubmitStamps {
 	int64_t queued = 0, renderStart = 0, execStart = 0, execEnd = 0, copyStart = 0;
