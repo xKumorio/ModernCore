@@ -28,6 +28,7 @@ tools/*
 !tools/test_version_label.py
 !tools/test_caps_limits.py
 !tools/test_loc_budget.py
+!tools/test_refusal_coverage.py
 !tools/mc_bench.cpp
 !tools/visual_audit/
 tools/visual_audit/*
