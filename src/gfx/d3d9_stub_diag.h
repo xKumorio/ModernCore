@@ -29,7 +29,8 @@ inline const char *D3D9IgnoredCallNote(D3D9IgnoredCall call)
 	case D3D9IgnoredCall::kSetSoftwareVertexProcessing:
 		return "SetSoftwareVertexProcessing(TRUE) is ignored - the bridge always runs hardware vertex processing";
 	case D3D9IgnoredCall::kSetClipPlane:
-		return "SetClipPlane() is ignored - user clip planes are not applied";
+		return "SetClipPlane() is stored and read back, but not applied - the D3D11 path has no user clip "
+		       "planes, so geometry is never clipped against it";
 	case D3D9IgnoredCall::kSetPaletteEntries:
 		return "SetPaletteEntries() is ignored - palette entries are not applied to paletted textures";
 	case D3D9IgnoredCall::kSetRenderTargetMrt:

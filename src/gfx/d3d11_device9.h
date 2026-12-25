@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #pragma once
 
+#include "d3d9_clip_plane.h"
 #include "raster_status.h"
 #include "../core/debug_cpu_profiler.h"
 #include "../core/debug_skin.h"
@@ -118,12 +119,8 @@ public:
 	HRESULT STDMETHODCALLTYPE GetLight(DWORD idx, D3DLIGHT9 *light) override;
 	HRESULT STDMETHODCALLTYPE LightEnable(DWORD idx, BOOL enable) override;
 	HRESULT STDMETHODCALLTYPE GetLightEnable(DWORD idx, BOOL *enable) override;
-	HRESULT STDMETHODCALLTYPE SetClipPlane(DWORD, CONST float *) override
-	{
-		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetClipPlane);
-		return D3D_OK;
-	}
-	HRESULT STDMETHODCALLTYPE GetClipPlane(DWORD, float *p) override { if (p) memset(p, 0, 16); return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE SetClipPlane(DWORD idx, CONST float *plane) override;
+	HRESULT STDMETHODCALLTYPE GetClipPlane(DWORD idx, float *plane) override;
 	HRESULT STDMETHODCALLTYPE SetRenderState(D3DRENDERSTATETYPE state, DWORD val) override;
 	HRESULT STDMETHODCALLTYPE GetRenderState(D3DRENDERSTATETYPE state, DWORD *val) override;
 	HRESULT STDMETHODCALLTYPE CreateStateBlock(D3DSTATEBLOCKTYPE type, IDirect3DStateBlock9 **pp) override;
@@ -711,6 +708,7 @@ private:
 	D3DMATRIX                 m_view{};
 	D3DMATRIX                 m_proj{};
 	D3DMATRIX                 m_texMat[4]{};
+	float                     m_clipPlanes[kD3D9MaxUserClipPlanes][4]{};
 	D3DMATRIX                 m_last3DView{};
 	D3DMATRIX                 m_last3DProj{};
 	bool                      m_hasLast3DView = false;
