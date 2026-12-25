@@ -2,7 +2,7 @@
 #include "d3d11_device9.h"
 #include "d3d11_state_block.h"
 #include "d3d9_clip_plane.h"
-#include "d3d9_scissor_rect.h"
+#include "d3d9_fvf.h"#include "d3d9_scissor_rect.h"
 #include "d3d9_shader_const_range.h"
 #include "d3d9_state_slot.h"
 #include "d3d9_transform_state.h"
@@ -791,6 +791,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetFVF(DWORD fvf)
 {
 	// Per D3D9 spec (relied upon by ID3DXSprite/SAMPFUNCS/ImGui), SetFVF(0) is a no-op.
 	if (fvf == 0) return D3D_OK;
+	// A non-zero FVF with no position bits has nothing to build a declaration from: BuildFvfDeclElements
+	// used to invent a POSITION float3 for it, so the first 12 bytes of every vertex became the position.
+	if (!IsValidFvf(fvf)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	D11VertexDecl9 *d = GetOrCreateFvfDecl(fvf);
 	if (m_recordingSb) {
