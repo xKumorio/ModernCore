@@ -12,6 +12,7 @@
 #include "d3d11_resources.h"
 #include "stream_freq_map.h"
 #include "d3d9_stub_diag.h"
+#include "d3d9_palette.h"
 #include "map_texture_reserve.h"
 #include "recent_buffer_uploads.h"
 #include "reset_dispatch.h"
@@ -143,8 +144,9 @@ public:
 	HRESULT STDMETHODCALLTYPE GetSamplerState(DWORD stage, D3DSAMPLERSTATETYPE type, DWORD *val) override;
 	HRESULT STDMETHODCALLTYPE SetSamplerState(DWORD stage, D3DSAMPLERSTATETYPE type, DWORD val) override;
 	HRESULT STDMETHODCALLTYPE ValidateDevice(DWORD *n) override { if (n) *n = 1; return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE SetPaletteEntries(UINT, CONST PALETTEENTRY *) override
+	HRESULT STDMETHODCALLTYPE SetPaletteEntries(UINT, CONST PALETTEENTRY *p) override
 	{
+		if (!p) return D3DERR_INVALIDCALL; // D3D9 refuses a null entry pointer; 256 entries are implied.
 		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetPaletteEntries);
 		return D3D_OK;
 	}
@@ -154,7 +156,10 @@ public:
 		memset(p, 0, 256u * sizeof(PALETTEENTRY));
 		return D3D_OK;
 	}
-	HRESULT STDMETHODCALLTYPE SetCurrentTexturePalette(UINT) override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE SetCurrentTexturePalette(UINT n) override
+	{
+		return IsValidTexturePaletteIndex(n) ? D3D_OK : D3DERR_INVALIDCALL; // index is a WORD in D3D9
+	}
 	HRESULT STDMETHODCALLTYPE GetCurrentTexturePalette(UINT *n) override { if (n) *n = 0; return D3D_OK; }
 	HRESULT STDMETHODCALLTYPE SetScissorRect(CONST RECT *rc) override;
 	HRESULT STDMETHODCALLTYPE GetScissorRect(RECT *rc) override;
