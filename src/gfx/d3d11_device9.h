@@ -10,6 +10,7 @@
 #include "d3d9_caps_cache.h"
 #include "gpu_memory.h"
 #include "d3d11_resources.h"
+#include "stream_freq_map.h"
 #include "d3d9_stub_diag.h"
 #include "map_texture_reserve.h"
 #include "recent_buffer_uploads.h"
@@ -205,12 +206,23 @@ public:
 	HRESULT STDMETHODCALLTYPE GetVertexShaderConstantB(UINT start, BOOL *data, UINT count) override;
 	HRESULT STDMETHODCALLTYPE SetStreamSource(UINT stream, IDirect3DVertexBuffer9 *vb, UINT off, UINT stride) override;
 	HRESULT STDMETHODCALLTYPE GetStreamSource(UINT stream, IDirect3DVertexBuffer9 **pp, UINT *off, UINT *stride) override;
-	HRESULT STDMETHODCALLTYPE SetStreamSourceFreq(UINT, UINT divider) override
+	void ResetStreamFreqs() noexcept { for (auto &f : m_streamFreq) f = 0u; }
+	HRESULT STDMETHODCALLTYPE SetStreamSourceFreq(UINT stream, UINT divider) override
 	{
-		if (divider != 1u) D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetStreamSourceFreq);
+		if (!IsValidStreamIndex(stream)) return D3DERR_INVALIDCALL;
+		if (!DecodeStreamFreq(divider).valid) return D3DERR_INVALIDCALL;
+		// Remembered and reported back, but the dividers are not applied to draws yet (ModernCore_INSTANCING.md).
+		m_streamFreq[stream] = divider;
+		if (divider != kStreamFreqDefault) D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetStreamSourceFreq);
 		return D3D_OK;
 	}
-	HRESULT STDMETHODCALLTYPE GetStreamSourceFreq(UINT, UINT *s) override { if (s) *s = 1; return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE GetStreamSourceFreq(UINT stream, UINT *s) override
+	{
+		if (!s) return D3DERR_INVALIDCALL;
+		if (!IsValidStreamIndex(stream)) return D3DERR_INVALIDCALL;
+		*s = StoredStreamFreqOrDefault(m_streamFreq[stream]);
+		return D3D_OK;
+	}
 	HRESULT STDMETHODCALLTYPE SetIndices(IDirect3DIndexBuffer9 *ib) override;
 	HRESULT STDMETHODCALLTYPE GetIndices(IDirect3DIndexBuffer9 **pp) override;
 	HRESULT STDMETHODCALLTYPE CreatePixelShader(CONST DWORD *func, IDirect3DPixelShader9 **pp) override;
@@ -726,6 +738,7 @@ private:
 	D11VertexBuffer9         *m_vb[4]        = {};
 	D11VertexBuffer9         *m_heldVb[4]    = {};
 	UINT                      m_vbOff[4]     = {};
+	UINT                      m_streamFreq[kStreamFreqStreams] = {}; // 0 = never set, reported as 1
 	UINT                      m_vbStride[4]  = {};
 	D11IndexBuffer9          *m_ib           = nullptr;
 	D11IndexBuffer9          *m_heldIb       = nullptr;
