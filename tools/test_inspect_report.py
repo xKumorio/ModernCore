@@ -1,8 +1,11 @@
 # Copyright (c) 2026 Softik Inquisitor. SPDX-License-Identifier: CC-BY-NC-SA-4.0
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import inspect_report as report
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class InspectTests(unittest.TestCase):
@@ -203,6 +206,14 @@ class InspectTests(unittest.TestCase):
 
     def test_a_note_about_patchtrampoline_is_not_a_refused_hook(self):
         self.assertNotIn("hooks_disabled", report.summarize("note: PatchTrampoline keeps failing here\n"))
+    def test_hook_refusal_pattern_follows_the_source(self):
+        """The parser is anchored to a log format that lives in another file; if that moves, this fails."""
+        patch_cpp = (ROOT / "src" / "core" / "patch.cpp").read_text(encoding="utf-8")
+        self.assertIn("PatchTrampoline: 0x%08X refused", patch_cpp,
+                      "the refusal line moved - HOOK_REFUSAL needs the same edit")
+        note_h = (ROOT / "src" / "core" / "refusal_note.h").read_text(encoding="utf-8")
+        self.assertIn('" - disabled: "', note_h,
+                      "the - disabled: separator moved - HOOK_REFUSAL needs the same edit")
 
 if __name__ == "__main__":
     unittest.main()
