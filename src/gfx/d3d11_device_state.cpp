@@ -5,8 +5,8 @@
 #include "d3d9_scissor_rect.h"
 #include "d3d9_shader_const_range.h"
 #include "d3d9_state_slot.h"
-#include "d3d9_transform_state.h"
-#include "fvf_blend.h"
+#include "d3d9_surface_usage.h"
+#include "d3d9_transform_state.h"#include "fvf_blend.h"
 #include "../core/patch.h"
 #include "../core/util_inline.h"
 
@@ -316,6 +316,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetRenderTarget(DWORD idx, IDirect3
 	FlushRetainedIfPending();
 	ApiLockGuard lock(&m_apiLock);
 	auto *s = static_cast<D11Surface9 *>(rt);
+	// A surface created without D3DUSAGE_RENDERTARGET has no RTV: binding it rendered into nothing and
+	// still returned D3D_OK. D3D9 refuses it, so a null pass-through stays allowed only for NULL.
+	if (s && !IsRenderTargetSurfaceUsage(s->Desc().Usage)) return D3DERR_INVALIDCALL;
 	const bool changed = (s != m_curRT);
 	if (changed) {
 		D11Surface9 *oldRt = m_curRT;
