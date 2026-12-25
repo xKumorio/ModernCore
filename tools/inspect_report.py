@@ -467,7 +467,7 @@ def hooks_disabled(text):
 # the field reads "n/a". The eight values come in the order of ReadbackPhaseTicks::Part (readback_profile.h).
 # The caller= field is deliberately not parsed: it is a module address, and the summary prints no addresses.
 SLOW_READBACK = re.compile(r"SLOW_READBACK: (\d+(?:\.\d+)?)ms \[[^\]]*\] (\d{1,5})x(\d{1,5}) fmt=0x([0-9A-Fa-f]{1,8}) "
-                           r"pool=\d+ path=\d+ frame=(\d+) slow=(\d+) phasesUs=(n/a|\d+(?:/\d+){7})(?= |$)", re.M)
+                           r"pool=\d+ path=\d+ frame=(\d+) slow=(\d+) phasesUs=(n/a|\d+(?:/\d+){7})(?=\s|$)", re.M)
 PHASE_NAMES = ("enqueue", "queue", "pre_exec", "exec", "prepare", "copy", "map", "finish")
 
 
@@ -500,7 +500,7 @@ def sim_gpu_io(text):
 
 
 # FRAME is printed only while full logging is on (/mc log). gpuBound=1 means the presenter was waiting on the GPU.
-FRAME_PACE = re.compile(r"FRAME id=\d+ replay=[01] .*? paceDepth=(\d+) gpuBound=([01])(?= |$)", re.M)
+FRAME_PACE = re.compile(r"FRAME id=\d+ replay=[01] .*? paceDepth=(\d+) gpuBound=([01])(?=\s|$)", re.M)
 
 
 def frame_pace(text):

@@ -287,6 +287,8 @@ class ReadbackBurstPaceTests(unittest.TestCase):
                 "FRAME id=12 replay=0 dt=16.60 exec=1.00 pres=0.50 gpu=0.80 cmd=12KB paceWait=0.10 focus=1 "
                 "paceDepth=1 gpuBound=1\n")
         self.assertEqual(report.frame_pace(text), {"frames": 3, "pace_depth_max": 2, "gpu_bound_frames": 2})
+        self.assertEqual(report.frame_pace(text.replace("\n", "\r\n")),
+                         {"frames": 3, "pace_depth_max": 2, "gpu_bound_frames": 2})
         self.assertEqual(report.frame_pace("FRAME id=1 replay=0 dt=1 paceDepth=1 gpuBound=0x"), {})
 
     def test_fields_before_the_forensic_marker_are_read(self):
