@@ -90,6 +90,10 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Dedicated D3D11 RenderThread so the game simulation thread never waits for the GPU\r\n"
 			"AsyncPresent=%u\r\n"
 			"\r\n"
+			"; GPU fence pacing: hold the RenderThread until the GPU has finished earlier frames\r\n"
+			"; 0 = never wait (uncapped FPS, 1-2 frames more input latency; try it when FPS is lower than an older build)\r\n"
+			"GpuPace=%u\r\n"
+			"\r\n"
 			"; Force borderless fullscreen window instead of exclusive fullscreen\r\n"
 			"Borderless=%u\r\n"
 			"\r\n"
@@ -195,6 +199,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.enabled ? 1u : 0u,
 			g_cfg.allowTearing ? 1u : 0u,
 			g_cfg.asyncPresent ? 1u : 0u,
+			g_cfg.gpuPace ? 1u : 0u,
 			g_cfg.borderless ? 1u : 0u,
 			g_cfg.exclusiveFullscreen ? 1u : 0u,
 			ini.fontAtlas ? 1u : 0u,
@@ -243,6 +248,9 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Отдельный поток рендера D3D11, чтобы главный поток игры не ждал видеокарту\r\n"
 			"AsyncPresent=%u\r\n"
 			"\r\n"
+			"; Пейсинг по GPU-забору: RenderThread ждёт, пока GPU дорисует предыдущие кадры\r\n"
+			"; 0 = не ждать вовсе (FPS без потолка, +1-2 кадра задержки ввода; попробуй, если FPS ниже, чем в старой сборке)\r\n"
+			"GpuPace=%u\r\n"
 			"; Принудительное окно без рамок вместо обычного полноэкранного режима\r\n"
 			"Borderless=%u\r\n"
 			"\r\n"
@@ -348,6 +356,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.enabled ? 1u : 0u,
 			g_cfg.allowTearing ? 1u : 0u,
 			g_cfg.asyncPresent ? 1u : 0u,
+			g_cfg.gpuPace ? 1u : 0u,
 			g_cfg.borderless ? 1u : 0u,
 			g_cfg.exclusiveFullscreen ? 1u : 0u,
 			ini.fontAtlas ? 1u : 0u,
@@ -591,6 +600,7 @@ void LoadConfig()
 	WriteIniUtf8(true);
 	g_cfg.allowTearing      = getBool(L"AllowTearing", "AllowTearing", 1);
 	g_cfg.asyncPresent      = getBool(L"AsyncPresent", "AsyncPresent", 1);
+	g_cfg.gpuPace           = getBool(L"GpuPace", "GpuPace", 1);
 	g_cfg.borderless        = getBool(L"Borderless", "Borderless", 0);
 	g_cfg.exclusiveFullscreen = getBool(L"ExclusiveFullscreen", "ExclusiveFullscreen", 0);
 	g_cfg.fontAtlas         = getBool(L"FontAtlas", "FontAtlas", 1);

@@ -10,6 +10,7 @@ struct Config {
 	bool     enabled              = true;
 	bool     allowTearing         = true;
 	bool     asyncPresent         = true;
+	bool     gpuPace              = true;  // Hold the RenderThread until the GPU finishes earlier frames (0 = never wait: uncapped FPS, ~1-2 frames more latency)
 	bool     borderless           = false;
 	bool     exclusiveFullscreen  = false; // True Exclusive Fullscreen (SetFullscreenState(TRUE); /mc fse)
 	bool     fontAtlas            = true;

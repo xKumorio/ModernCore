@@ -89,7 +89,19 @@ inline float ComputeSimLeadMs(float emaSimLeadMs, uint32_t capFps, bool paceWith
 inline int64_t ClampPresentLeadQpc(int64_t leadQpc, int64_t minPeriod) noexcept
 {
 	if (leadQpc <= 0 || minPeriod <= 0) return 0LL;
-	return (std::min)(leadQpc, (minPeriod * 85LL) / 100LL);
+	// int64_t is long on LP64 hosts and long long on MSVC, so the literal needs the same type:
+	// without the cast this header cannot be included from a host test at all.
+	return (std::min)(leadQpc, static_cast<int64_t>((minPeriod * 85LL) / 100LL));
+}
+
+// Whether WaitForGpuPaceSlot may block the RenderThread. The opt-out exists because the wait is not free:
+// a 1.4 log from an RTX 2060 SUPER shows paceWait at 67%% of every frame (1.72 of 2.58 ms) with the GPU
+// itself busy 0.81 ms, i.e. the wait costs more than the work it gates. Virtual GPUs already bypass it
+// (DXGI_PRESENT_DO_NOT_WAIT starves the driver queue on real hardware, so they are never bypassed there).
+inline bool BypassGpuPaceQuery(bool cfgGpuPace, bool virtualGpu, bool appleMetal) noexcept
+{
+	if (!cfgGpuPace) return true;
+	return virtualGpu && !appleMetal;
 }
 
 struct GpuBoundNoReplayState {
