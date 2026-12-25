@@ -1315,8 +1315,7 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 	auto *pixels = detach ? replacement.data() : out.CpuBuf().data();
 	const uint32_t w = surf->Desc().Width, h = surf->Desc().Height;
 	const bool convertReadback = NeedsReadbackConversion(surf->Desc().Format, surf->NeedsCpuConv());
-	std::vector<uint8_t> convTmp;
-	RawByteBuf convScratch; // nothrow fallback, same policy as RestoreFromCpu
+	RawByteBuf convScratch; // nothrow allocation, same policy as RestoreFromCpu
 	uint8_t *rbDst = pixels;
 	uint32_t rbPitch = static_cast<uint32_t>(out.CpuPitch());
 	if (convertReadback) {
@@ -1332,9 +1331,8 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 				        static_cast<unsigned long long>(need >> 20), static_cast<unsigned long long>(freeVaBytes >> 20));
 			return false;
 		}
-		if (need <= convTmp.capacity()) convTmp.resize(static_cast<size_t>(need));
-		else if (!convScratch.allocate(static_cast<size_t>(need), false)) return false;
-		rbDst = convTmp.empty() ? convScratch.data() : convTmp.data();
+		if (!convScratch.allocate(static_cast<size_t>(need), false)) return false;
+		rbDst = convScratch.data();
 		rbPitch = w * 4u;
 	}
 
