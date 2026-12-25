@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_device9.h"
 #include "d3d11_state_block.h"
+#include "d3d9_state_slot.h"
 #include "fvf_blend.h"
 #include "../core/patch.h"
 #include "../core/util_inline.h"
@@ -569,8 +570,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetRenderState(D3DRENDERSTATETYPE s
 {
 	if (!val) return D3DERR_INVALIDCALL;
 	const uint32_t s = static_cast<uint32_t>(state);
+	if (!IsValidRenderStateSlot(s)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
-	*val = (s < 256u) ? m_rs[s] : 0u;
+	*val = m_rs[s];
 	return D3D_OK;
 }
 
@@ -646,8 +648,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetTextureStageState(DWORD stage, D
 {
 	if (!val) return D3DERR_INVALIDCALL;
 	const uint32_t t = static_cast<uint32_t>(type);
+	if (!IsValidTextureStageStateSlot(stage, t, 4u)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
-	*val = (stage < 4u && t < 33u) ? m_tss[stage][t] : 0u;
+	*val = m_tss[stage][t];
 	return D3D_OK;
 }
 
@@ -674,8 +677,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetSamplerState(DWORD stage, D3DSAM
 	stage = SamplerSlot(stage);
 	if (!val) return D3DERR_INVALIDCALL;
 	const uint32_t t = static_cast<uint32_t>(type);
+	if (!IsValidSamplerStateSlot(stage, t, kSamplerCount)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
-	*val = (stage < kSamplerCount && t < 16u) ? m_smp[stage][t] : 0u;
+	*val = m_smp[stage][t];
 	return D3D_OK;
 }
 
