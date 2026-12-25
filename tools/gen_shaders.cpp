@@ -65,6 +65,7 @@ int main(int argc, char **argv)
 
 	const std::string ffpVs  = ExtractRaw(ffpFile,  "kFfpVsHlsl",          "HLSL");
 	const std::string ffpPs  = ExtractRaw(ffpFile,  "kFfpPsHlsl",          "HLSL");
+	const std::string blitSharpen = ExtractRaw(ffpFile, "kBlitSharpenHlsl", "HLSL");
 	const std::string ret1A  = ExtractRaw(retFile,  "kRetainedHlslPart1A", "HLSL");
 	const std::string ret1B  = ExtractRaw(retFile,  "kRetainedHlslPart1B", "HLSL");
 	const std::string ret2   = ExtractRaw(retFile,  "kRetainedHlslPart2",  "HLSL");
@@ -75,7 +76,7 @@ int main(int argc, char **argv)
 	const std::string wtSrc    = ExtractRaw(wtFile,   "kWorldTextShaderSrc", "");
 	const std::string ovSrc    = ExtractRaw(ovFile,   "kUiSdfShaderSrc",     "");
 
-	if (ffpVs.empty() || ffpPs.empty() || ret1A.empty() || ret1B.empty() || ret2.empty() ||
+	if (ffpVs.empty() || ffpPs.empty() || blitSharpen.empty() || ret1A.empty() || ret1B.empty() || ret2.empty() ||
 	    hbao.empty() || hbaoPost.empty() || hbaoMs.empty() || wtSrc.empty() || ovSrc.empty()) {
 		fprintf(stderr, "gen_shaders: failed to extract one or more HLSL blocks\n");
 		return 1;
@@ -103,6 +104,13 @@ int main(int argc, char **argv)
 		{ "PsBlit",                      "ps_5_0", &ffpPs },
 		{ "PsBlitOpaque",                "ps_5_0", &ffpPs },
 		{ "PsBlitGamma",                 "ps_5_0", &ffpPs },
+		// Optional final-blit sharpening (SharpenBlit): gamma-ramp and plain variants of one source.
+		{ "PsBlitSharpenLow",            "ps_5_0", &blitSharpen },
+		{ "PsBlitSharpenMed",            "ps_5_0", &blitSharpen },
+		{ "PsBlitSharpenHigh",           "ps_5_0", &blitSharpen },
+		{ "PsBlitSharpenPlainLow",       "ps_5_0", &blitSharpen },
+		{ "PsBlitSharpenPlainMed",       "ps_5_0", &blitSharpen },
+		{ "PsBlitSharpenPlainHigh",      "ps_5_0", &blitSharpen },
 		{ "PsSolid",                     "ps_5_0", &ffpPs },
 		{ "PsHudComp",                   "ps_5_0", &ffpPs },
 		{ "VsRetainedRigid",             "vs_5_0", &retAll },
