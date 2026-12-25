@@ -467,7 +467,7 @@ private:
 	std::atomic<float>        m_repGpuMs{ 0.0f };
 	std::atomic<float>        m_avgWaitMs{ 0.0f };
 	mutable uint32_t          m_paceDepthState             = 0u;
-	mutable uint32_t          m_paceHoldFrames             = 0u;
+	mutable int32_t           m_paceHoldFrames             = 0;
 	mutable uint32_t          m_wsdCooldownFrames          = 0u;
 	ID3D11Query              *m_gpuPaceEv[kGpuPaceSlots]   = {};
 	uint64_t                  m_gpuPaceIssuedSeq           = 0;

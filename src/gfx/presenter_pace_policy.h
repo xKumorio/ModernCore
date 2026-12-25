@@ -245,7 +245,7 @@ struct GpuPaceDepthPolicy {
 	}
 
 	static uint32_t Step(uint32_t cap, float fps, float effGpu, bool hasCef, bool directBb, bool isVirtualGpu,
-	                     uint32_t &paceDepthState, uint32_t &paceHoldFrames, uint32_t &wsdCooldownFrames) {
+	                     uint32_t &paceDepthState, int32_t &paceHoldFrames, uint32_t &wsdCooldownFrames) {
 		uint32_t maxAllowed = 4u;
 		if (cap > 0u && cap < 120u) maxAllowed = 1u;
 		else if (cap > 0u && cap < 500u) maxAllowed = 2u;
@@ -267,13 +267,13 @@ struct GpuPaceDepthPolicy {
 				if (init > cefCap) init = cefCap;
 			}
 			paceDepthState = (init > maxAllowed) ? maxAllowed : init;
-			paceHoldFrames = 0u;
+			paceHoldFrames = 0;
 			return paceDepthState;
 		}
 		const uint32_t cur = paceDepthState;
 		if (cur > maxAllowed) {
 			paceDepthState = maxAllowed;
-			paceHoldFrames = 0u;
+			paceHoldFrames = 0;
 			return paceDepthState;
 		}
 		uint32_t want = cur;
@@ -298,12 +298,14 @@ struct GpuPaceDepthPolicy {
 			want = 3u;
 		}
 		if (want != cur) {
-			if (++paceHoldFrames >= 16u) {
+			// Count consecutive samples in one direction, even when both transitions are possible.
+			paceHoldFrames = want > cur ? (std::max)(0, paceHoldFrames) + 1 : (std::min)(0, paceHoldFrames) - 1;
+			if (paceHoldFrames >= 16 || paceHoldFrames <= -16) {
 				paceDepthState = want;
-				paceHoldFrames = 0u;
+				paceHoldFrames = 0;
 			}
 		} else {
-			paceHoldFrames = 0u;
+			paceHoldFrames = 0;
 		}
 		return paceDepthState;
 	}

@@ -139,7 +139,8 @@ static void TestGpuBoundEntry()
 // 2-in-flight up to 7.5 ms, straight back to 1-in-flight on a Chromium stall.
 static void TestPaceDepth()
 {
-	uint32_t state = 0, hold = 0, cool = 0;
+	uint32_t state = 0, cool = 0;
+	int32_t hold = 0;
 	Check(GpuPaceDepthPolicy::Step(0u, 2000.0f, 0.4f, false, false, false, state, hold, cool) == 4u,
 	      "a very fast GPU above 1800 fps starts 4-in-flight");
 	state = hold = cool = 0;
@@ -179,6 +180,19 @@ static void TestPaceDepth()
 		      "the climb is held");
 	GpuPaceDepthPolicy::Step(0u, 240.0f, 5.0f, true, false, false, state, hold, cool);
 	Check(state == 2u, "and lands on the sixteenth frame");
+	// A burst in one direction must not be credit for a move in the opposite direction.
+	state = 2u; hold = cool = 0u;
+	for (int i = 0; i < 15; ++i)
+		GpuPaceDepthPolicy::Step(0, 130.0f, 11.0f, true, true, false, state, hold, cool);
+	GpuPaceDepthPolicy::Step(0, 130.0f, 0.5f, true, true, false, state, hold, cool);
+	Check(state == 2u, "15 slow CEF frames followed by a fast frame raised queue depth");
+	for (int i = 0; i < 15; ++i)
+		GpuPaceDepthPolicy::Step(0, 130.0f, 0.5f, true, true, false, state, hold, cool);
+	Check(state == 3u, "16 consecutive fast frames should still raise depth");
+	state = 2u; hold = 0;
+	for (int i = 0; i < 32; ++i)
+		GpuPaceDepthPolicy::Step(0, 130.0f, i % 2 ? 11.0f : 0.5f, true, true, false, state, hold, cool);
+	Check(state == 2u, "mixed frame times must not lower depth");
 }
 
 // Vsync lock recovery: two staged attempts, then give up, with a cooldown between episodes.
