@@ -556,6 +556,8 @@ void KeepSessionSetting(bool Config::*field)
 void LoadConfig()
 {
 	g_sessionSettingCount = 0;
+	g_cfg.cameraPoseDelay = Config{}.cameraPoseDelay;
+	g_cfg.worldMips = Config{}.worldMips;
 	const bool useW = (g_iniPathW[0] != L'\0');
 	auto readIniInt = [&](const wchar_t *kW, const char *kA, int def) -> int {
 		return useW

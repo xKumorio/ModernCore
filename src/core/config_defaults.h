@@ -28,6 +28,7 @@ inline void ApplyConfigDefaults(Config &dst, const Config &def)
 	dst.rawInput1000Hz      = def.rawInput1000Hz;
 	dst.cameraInterp        = def.cameraInterp;
 	dst.cameraPoseDelay     = def.cameraPoseDelay;
+	dst.worldMips           = def.worldMips;
 	dst.worldTextGpu        = def.worldTextGpu;
 	dst.refPoolFix          = def.refPoolFix;
 	dst.staticShadowCache   = def.staticShadowCache;

@@ -275,7 +275,8 @@ void __cdecl hkCmdMc(const char *arg)
 			SetForSession(&Config::hiZCulling, !g_cfg.hiZCulling);
 			_snprintf_s(msg, sizeof(msg), _TRUNCATE, "-> MC A/B hiZCulling = %s (live)", g_cfg.hiZCulling ? "ON" : "OFF");
 		} else if (_stricmp(sub, "delay") == 0) {
-			SetForSession(&Config::cameraPoseDelay, !g_cfg.cameraPoseDelay);
+			// Like worldMips, this has no INI entry and needs no slot for a saved value.
+			g_cfg.cameraPoseDelay = !g_cfg.cameraPoseDelay;
 			_snprintf_s(msg, sizeof(msg), _TRUNCATE, "-> MC A/B cameraPoseDelay = %s (live, no interpolation lag when OFF)", g_cfg.cameraPoseDelay ? "ON" : "OFF");
 		} else if (_stricmp(sub, "mip") == 0) {
 			g_cfg.worldMips = !g_cfg.worldMips;
