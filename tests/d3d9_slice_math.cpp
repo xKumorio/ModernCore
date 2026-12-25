@@ -26,9 +26,12 @@ int main()
 	Check(2048u, 1024u, true, 2097152u, "1024x1024 A8R8G8B8");
 	Check(7680u, 4320u, true, 33177600u, "4K backbuffer");
 
-	// The advertised maximum is still a legal surface: the caps and this limit must agree.
-	Check(32768u, 8192u, true, kMaxCpuSliceBytes, "8192x8192 A8R8G8B8 is exactly the limit");
-	Check(32768u, 8193u, false, 0u, "one row past the limit is refused");
+	// The advertised maximum is still a legal surface: the caps and this limit must agree, and they only do
+	// while the limit is derived from kMaxTextureDim rather than restated.
+	Check(32768u, 8192u, true, 268435456u, "8192x8192 A8R8G8B8");
+	Check(48000u, 12000u, true, 576000000u, "12000x12000 stays legal under the 16384 cap");
+	Check(65536u, 16384u, true, kMaxCpuSliceBytes, "16384x16384 A8R8G8B8 is exactly the limit");
+	Check(65536u, 16385u, false, 0u, "one row past the limit is refused");
 
 	// The case that motivated the fix: 17 180 000 256 used to wrap to 1 048 576.
 	Check(262144u, 65540u, false, 0u, "65536x65540 is refused, not wrapped");

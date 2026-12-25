@@ -43,8 +43,8 @@ void FillFallbackD3D9Caps(D3DCAPS9 &out, DWORD scanLineCap) noexcept
 	                                 D3DPTFILTERCAPS_MIPFPOINT | D3DPTFILTERCAPS_MIPFLINEAR;
 	out.TextureAddressCaps         = D3DPTADDRESSCAPS_WRAP | D3DPTADDRESSCAPS_MIRROR |
 	                                 D3DPTADDRESSCAPS_CLAMP | D3DPTADDRESSCAPS_BORDER;
-	out.MaxTextureWidth            = 8192;
-	out.MaxTextureHeight           = 8192;
+	out.MaxTextureWidth            = kMaxTextureDim;
+	out.MaxTextureHeight           = kMaxTextureDim;
 	out.MaxTextureBlendStages      = kTextureBlendStages;
 	out.MaxSimultaneousTextures    = 8;
 	out.MaxActiveLights            = 8;
