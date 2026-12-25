@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_device9.h"
+#include "d3d9_prim_type.h"
 #include "d3d_util.h"
 #include "../input/camera_1000hz.h"
 #include "../core/debug_diag.h"
@@ -17,6 +18,9 @@ inline uint32_t VertCountForPrims(D3DPRIMITIVETYPE pt, UINT primCnt) { return Pr
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawPrimitive(D3DPRIMITIVETYPE pt, UINT startV, UINT primCnt)
 {
+	// PrimToVertCount() answers 0 for an unknown type, which then reads as "nothing to draw" and returns
+	// D3D_OK, so a mistyped D3DPRIMITIVETYPE lost the draw without a trace. D3D9 rejects it.
+	if (!IsValidPrimitiveType(static_cast<uint32_t>(pt))) return D3DERR_INVALIDCALL;
 	if (primCnt == 0) return D3D_OK;
 	FlushRetainedIfPending();
 	if (m_dirtyProxyDev) RestoreProxyTex0IfDirty();
@@ -63,6 +67,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawPrimitive(D3DPRIMITIVETYPE pt, 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawIndexedPrimitive(D3DPRIMITIVETYPE pt, INT baseV, UINT minV, UINT numV,
                                                                   UINT startI, UINT primCnt)
 {
+	if (!IsValidPrimitiveType(static_cast<uint32_t>(pt))) return D3DERR_INVALIDCALL;
 	if (primCnt == 0) return D3D_OK;
 	// Opaque 3D draws on mainRT commute with pending SolidOpaque/AlphaCutout Retained batches via hardware Z-buffer;
 	// avoiding unnecessary flushes keeps all 500+ buildings in a single Hi-Z Super-Bucket batch instead of ~90 fragments.
@@ -177,6 +182,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawPrimitiveUP(D3DPRIMITIVETYPE pt
 	if (stride == 0) return D3DERR_INVALIDCALL;
 	if (primCnt == 0) return D3D_OK;
 	if (!vData) return D3DERR_INVALIDCALL;
+	if (!IsValidPrimitiveType(static_cast<uint32_t>(pt))) return D3DERR_INVALIDCALL;
 	FlushRetainedIfPending();
 	if (m_dirtyProxyDev) RestoreProxyTex0IfDirty();
 	ApiLockGuard lock(&m_apiLock);
@@ -206,6 +212,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawIndexedPrimitiveUP(D3DPRIMITIVE
 	if (stride == 0) return D3DERR_INVALIDCALL;
 	if (primCnt == 0 || numV == 0) return D3D_OK;
 	if (!iData || !vData) return D3DERR_INVALIDCALL;
+	if (!IsValidPrimitiveType(static_cast<uint32_t>(pt))) return D3DERR_INVALIDCALL;
 	FlushRetainedIfPending();
 	if (m_dirtyProxyDev) RestoreProxyTex0IfDirty();
 	ApiLockGuard lock(&m_apiLock);
