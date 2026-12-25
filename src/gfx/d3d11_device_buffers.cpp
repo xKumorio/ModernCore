@@ -3,9 +3,23 @@
 // check_pipeline limit, and these two entry points share nothing with the texture paths but a prologue.
 #include "d3d11_device9.h"
 #include "d3d9_index_format.h"
+#include "d3d9_buffer_size.h"
+#include "../core/debug_diag.h"
 #include "../core/full_log.h"
+#include "../core/log.h"
 
 namespace mc::gfx {
+
+// D3D11 wants a 16-byte multiple. For len >= 0xFFFFFFF1 the rounding wrapped: ByteWidth became 0 (or 8) and the
+// object still claimed "len" bytes, so the CPU fallback below reserved the full length of a buffer that could
+// never be created. D3D9 answers D3DERR_OUTOFVIDEOMEMORY for a length it cannot represent.
+static HRESULT AlignBufferLength(const char *what, UINT len, UINT &aligned)
+{
+	if (mc::gfx::AlignUp16Fits(len, aligned)) return D3D_OK;
+	if (ShouldLogAnomaly(Diag().texCreateFail, 64u))
+		LogWarn("%s refused: len=%u does not fit the 16-byte alignment", what, len);
+	return D3DERR_OUTOFVIDEOMEMORY;
+}
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateVertexBuffer(UINT len, DWORD usage, DWORD fvf,
                                                                 D3DPOOL pool, IDirect3DVertexBuffer9 **pp, HANDLE *pShared)
@@ -17,9 +31,11 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateVertexBuffer(UINT len, DWORD 
 	if (!dev && !m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
 
 	if (len == 0) len = 64u;
+	UINT aligned = 0;
+	if (const HRESULT lenHr = AlignBufferLength("CreateVertexBuffer", len, aligned); FAILED(lenHr)) return lenHr;
 	const bool isDyn = (usage & D3DUSAGE_DYNAMIC) != 0;
 	D3D11_BUFFER_DESC bd{};
-	bd.ByteWidth      = (len + 15u) & ~15u;
+	bd.ByteWidth      = aligned;
 	bd.Usage          = isDyn ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_DEFAULT;
 	bd.BindFlags      = D3D11_BIND_VERTEX_BUFFER;
 	bd.CPUAccessFlags = isDyn ? D3D11_CPU_ACCESS_WRITE : 0u;
@@ -60,9 +76,11 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateIndexBuffer(UINT len, DWORD u
 	if (!dev && !m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
 
 	if (len == 0) len = 64u;
+	UINT aligned = 0;
+	if (const HRESULT lenHr = AlignBufferLength("CreateIndexBuffer", len, aligned); FAILED(lenHr)) return lenHr;
 	const bool isDyn = (usage & D3DUSAGE_DYNAMIC) != 0;
 	D3D11_BUFFER_DESC bd{};
-	bd.ByteWidth      = (len + 15u) & ~15u;
+	bd.ByteWidth      = aligned;
 	bd.Usage          = isDyn ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_DEFAULT;
 	bd.BindFlags      = D3D11_BIND_INDEX_BUFFER;
 	bd.CPUAccessFlags = isDyn ? D3D11_CPU_ACCESS_WRITE : 0u;
