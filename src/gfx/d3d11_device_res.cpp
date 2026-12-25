@@ -2,6 +2,7 @@
 #include "d3d11_device9.h"
 #include "d3d9_index_format.h"
 #include "d3d9_rt_copy.h"
+#include "d3d9_multisample.h"
 #include "d3d11_formats.h"
 #include "d3d11_shaders.h"
 #include "front_buffer.h"
@@ -413,7 +414,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateRenderTarget(UINT w, UINT h, 
 		LogWarn("CreateRenderTarget: CreateShaderResourceView failed hr=0x%08X", static_cast<unsigned>(hrSrv));
 		rtv->Release(); tex->Release(); return TextureCreateError(hrSrv);
 	}
-	D3DSURFACE_DESC sd{ fmt, D3DRTYPE_SURFACE, D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, isMsaa ? msType : D3DMULTISAMPLE_NONE, isMsaa ? msQual : 0u, td.Width, td.Height };
+	// Report the sample count the surface really has: ResolveMsaaSampleCount may have reduced the request.
+	const D3DMULTISAMPLE_TYPE msaaType = static_cast<D3DMULTISAMPLE_TYPE>(D3DMultisampleTypeFromCount(msaaCount));
+	D3DSURFACE_DESC sd{ fmt, D3DRTYPE_SURFACE, D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, msaaType, isMsaa ? msQual : 0u, td.Width, td.Height };
 	*pp = new D11Surface9(this, nullptr, tex, rtv, nullptr, srv, 0, sd, fi.needsCpuConv);
 	rtv->Release(); srv->Release(); tex->Release();
 	return D3D_OK;
@@ -458,7 +461,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateDepthStencilSurface(UINT w, U
 		LogWarn("CreateDepthStencilSurface: CreateDepthStencilView failed hr=0x%08X", static_cast<unsigned>(hrDsv));
 		tex->Release(); return TextureCreateError(hrDsv);
 	}
-	D3DSURFACE_DESC sd{ fmt, D3DRTYPE_SURFACE, D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, isMsaa ? msType : D3DMULTISAMPLE_NONE, isMsaa ? msQual : 0u, td.Width, td.Height };
+	const D3DMULTISAMPLE_TYPE msaaType = static_cast<D3DMULTISAMPLE_TYPE>(D3DMultisampleTypeFromCount(msaaCount));
+	D3DSURFACE_DESC sd{ fmt, D3DRTYPE_SURFACE, D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, msaaType, isMsaa ? msQual : 0u, td.Width, td.Height };
 	*pp = new D11Surface9(this, nullptr, tex, nullptr, dsv, nullptr, 0, sd, false);
 	dsv->Release(); tex->Release();
 	return D3D_OK;

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_device9.h"
+#include "d3d9_multisample.h"
 #include "font_atlas.h"
 #include "live_res_snapshot.h"
 #include "d3d11_formats.h"
@@ -117,8 +118,8 @@ bool ProxyD3D11Device9::Initialize(D3DPRESENT_PARAMETERS &startupParams)
 		swapW = static_cast<UINT>(cr.right - cr.left);
 		swapH = static_cast<UINT>(cr.bottom - cr.top);
 	}
-	// Keep BackBufferWidth/Height consistent with requested resolution (never split-brain 1920x1080 in
-	// Initialize vs 1280x720 in ResetInternal). When CDS_FULLSCREEN succeeded, swapW/H == baseW/H.
+	// Keep BackBufferWidth/Height consistent with the requested resolution: never 1920x1080 in Initialize and
+	// 1280x720 in ResetInternal. When CDS_FULLSCREEN succeeded, swapW/H == baseW/H.
 	m_pp.BackBufferWidth  = (m_pp.BackBufferWidth  >= 64u) ? baseW : swapW;
 	m_pp.BackBufferHeight = (m_pp.BackBufferHeight >= 64u) ? baseH : swapH;
 
@@ -193,6 +194,7 @@ bool ProxyD3D11Device9::CreateMainTargets(UINT w, UINT h)
 
 	const UINT msaaCount = ResolveMsaaSampleCount(m_pp.MultiSampleType, m_pp.MultiSampleQuality, DXGI_FORMAT_B8G8R8A8_UNORM, dFmt);
 	const bool isMsaa = (msaaCount > 1u);
+	const D3DMULTISAMPLE_TYPE msaaType = static_cast<D3DMULTISAMPLE_TYPE>(D3DMultisampleTypeFromCount(msaaCount)); // reported, not requested
 
 	D3D11_TEXTURE2D_DESC cd{ w, h, 1u, 1u, DXGI_FORMAT_B8G8R8A8_UNORM, { msaaCount, 0u }, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0u, 0u };
 	ID3D11Texture2D *cTex = nullptr; ID3D11RenderTargetView *cRtv = nullptr; ID3D11ShaderResourceView *cSrv = nullptr;
@@ -241,19 +243,19 @@ bool ProxyD3D11Device9::CreateMainTargets(UINT w, UINT h)
 	m_presenter.SetGameResolution(w, h);
 
 	if (!m_mainColor) {
-		D3DSURFACE_DESC sd{ D3DFMT_A8R8G8B8, D3DRTYPE_SURFACE, D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, m_pp.MultiSampleType, m_pp.MultiSampleQuality, w, h };
+		D3DSURFACE_DESC sd{ D3DFMT_A8R8G8B8, D3DRTYPE_SURFACE, D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, msaaType, m_pp.MultiSampleQuality, w, h };
 		m_mainColor = new D11Surface9(this, nullptr, cTex, cRtv, nullptr, cSrv, 0, sd, false, true, false);
 		m_mainColor->AddRefPrivate(); m_mainColor->Release();
 	} else {
-		m_mainColor->UpdateMainTargets(cTex, cRtv, nullptr, cSrv, w, h, m_pp.MultiSampleType, m_pp.MultiSampleQuality);
+		m_mainColor->UpdateMainTargets(cTex, cRtv, nullptr, cSrv, w, h, msaaType, m_pp.MultiSampleQuality);
 	}
 
 	if (!m_mainDepth) {
-		D3DSURFACE_DESC sd{ D3DFMT_D24S8, D3DRTYPE_SURFACE, D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, m_pp.MultiSampleType, m_pp.MultiSampleQuality, w, h };
+		D3DSURFACE_DESC sd{ D3DFMT_D24S8, D3DRTYPE_SURFACE, D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, msaaType, m_pp.MultiSampleQuality, w, h };
 		m_mainDepth = new D11Surface9(this, nullptr, dTex, nullptr, dDsv, dSrv, 0, sd, false, false, true);
 		m_mainDepth->AddRefPrivate(); m_mainDepth->Release();
 	} else {
-		m_mainDepth->UpdateMainTargets(dTex, nullptr, dDsv, dSrv, w, h, m_pp.MultiSampleType, m_pp.MultiSampleQuality);
+		m_mainDepth->UpdateMainTargets(dTex, nullptr, dDsv, dSrv, w, h, msaaType, m_pp.MultiSampleQuality);
 	}
 
 	cRtv->Release(); cSrv->Release(); cTex->Release();
@@ -619,8 +621,8 @@ HRESULT ProxyD3D11Device9::ResetInternal(D3DPRESENT_PARAMETERS *pPP)
 
 void ProxyD3D11Device9::ReleaseLiveGpuResourcesForDeviceLoss()
 {
-	// Called while RenderThread is stopped, BEFORE creating the replacement D3D11Device,
-	// so the dead device's refcount drops to zero and releases 32-bit VA/driver memory first.
+	// Runs while RenderThread is stopped, BEFORE the replacement D3D11Device exists: the dead device's refcount
+	// must drop to zero and free 32-bit VA/driver memory first.
 	RawByteBufTrim(); InvalidateFontAtlasCache(this);
 	ClearTex2DPool();
 	LivePtrArray<D11Texture9> texs; LivePtrArray<D11CubeTexture9> cubes;
@@ -936,8 +938,7 @@ HRESULT ProxyD3D11Device9::PresentInternal()
 	QueryPerformanceCounter(&tp0); SetSimCpuPhase(kSimPhasePresent);
 	mc::sim::SetRendererOptWidePhase(false);
 	FlushRetainedIfPending();
-	// Run FSE mode transitions outside m_apiLock so DXGI's synchronous SendMessage(WM_SIZE/WM_DISPLAYCHANGE)
-	// cannot reenter WndProc while another thread blocks on m_apiLock.
+	// FSE transitions run outside m_apiLock: DXGI's synchronous WM_SIZE cannot reenter WndProc while a thread holds it.
 	if (!m_presenter.IsDeviceRemoved())
 		m_presenter.SyncExclusiveFullscreenMain(false);
 	const HRESULT hr = m_presentDispatch.RunLocked(m_apiLock.enabled ? &m_apiLock.cs : nullptr, [&] { return PresentLocked(tp0); });
@@ -1090,8 +1091,7 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 	m_mapReserve.EndFrame(wantTrimPools);
 	if (wantTrimPools)
 		m_curCmd->Emit(CmdOp::RetainedTrimPools, CmdSetU32{ 0, trimFreeVa });
-	// Emit deferred texture evictions at frame START so newly freed Texture2DArray slices never
-	// collide with draws recorded earlier in the same frame.
+	// Evictions at frame START, so a freed Texture2DArray slice never collides with this frame's draws.
 	{
 		m_evictScratch.clear();
 		AcquireSRWLockExclusive(&m_evictLock);
@@ -1387,8 +1387,8 @@ void ProxyD3D11Device9::OnWindowResized(UINT w, UINT h)
 void STDMETHODCALLTYPE ProxyD3D11Device9::SetGammaRamp(UINT, DWORD, CONST D3DGAMMARAMP *p)
 {
 	if (!p) return;
-	// PsBlitGamma shades only this swapchain (never the OS desktop LUT), so honor SetGammaRamp
-	// across fullscreen, borderless (-window / Radmir clientside.dll / crashes.asi), and windowed modes.
+	// PsBlitGamma shades only this swapchain (never the OS desktop LUT), so honour SetGammaRamp in fullscreen,
+	// borderless (-window / Radmir clientside.dll / crashes.asi) and windowed modes alike.
 	m_gamma = *p;
 	m_presenter.SetGammaRamp(*p);
 }
