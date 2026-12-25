@@ -227,12 +227,15 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::BeginStateBlock()
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::EndStateBlock(IDirect3DStateBlock9 **pp)
 {
+	// D3D9 rejects a NULL out pointer before it ends the recording. Returning D3D_OK instead dropped the
+	// block: every setter call made while recording was swallowed by the snapshot and never reached the
+	// device, so the game kept running with the state it thought it had just applied.
+	if (!pp) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	if (!m_recordingSb) return D3DERR_INVALIDCALL;
 	D11StateBlock9 *sb = m_recordingSb;
 	m_recordingSb = nullptr;
-	if (pp) *pp = sb->Publish();
-	else sb->Release();
+	*pp = sb->Publish();
 	return D3D_OK;
 }
 
