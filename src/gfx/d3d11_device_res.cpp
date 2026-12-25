@@ -432,6 +432,10 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateDepthStencilSurface(UINT w, U
 	const FormatInfo fi = GetFormatInfo(fmt, false, w, h);
 	if (!fi.isKnown && fmt != D3DFMT_UNKNOWN)
 		LogUnmappedFormat("CreateDepthStencilSurface", fmt, UnmappedFormatAction::UseCompatibilityStorage);
+	// A known colour format cannot be a depth-stencil surface. The fallback below used to hand back a
+	// D32_FLOAT_S8X24 surface whose GetDesc() still reported the caller's colour format, so a readback or
+	// a StretchRect from it decoded depth bits as ARGB. D3D9 answers D3DERR_INVALIDCALL here.
+	if (fi.isKnown && !fi.isDepth) return D3DERR_INVALIDCALL;
 	const DXGI_FORMAT dFmt = fi.isDepth ? fi.texFmt : DXGI_FORMAT_R32G8X24_TYPELESS;
 	const UINT msaaCount = ResolveMsaaSampleCount(msType, msQual, dFmt);
 	const bool isMsaa = (msaaCount > 1u);
