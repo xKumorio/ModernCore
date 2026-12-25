@@ -388,6 +388,8 @@ private:
 		const bool active = m_gpuBoundState.Update(
 			effCfgSimHz, cap, curFps, m_replayExecForSim,
 			m_emaSimExecMs.load(std::memory_order_relaxed), m_localEmaPresMs, m_lastGpuMs, justEntered, m_localEmaPaceWaitMs);
+		// Consume the previous interval even if the new Sim frame cannot pin a replay slot.
+		m_replayExecForSim = 0u;
 		if (justEntered) m_repGpuMs.store(0.0f, std::memory_order_relaxed);
 		m_gpuBoundAtomic.store(active, std::memory_order_release);
 		return active;

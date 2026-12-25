@@ -1144,10 +1144,10 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	static uint32_t s_hiddenGpuQ = 0u;
 	const bool sampleGpuQ = GpuBoundNoReplayState::ShouldSampleSimGpuTimer(
 		hudActive, m_gpuBoundState.active, m_lastGpuMs, effCfgSimHz, s_hiddenGpuQ, cap);
-	const bool doGpuQ = !m_exec.WantsGpuProfNextSim() &&
-	                    sampleGpuQ &&
+	if (sampleGpuQ) PollGpuTimer();
+	const bool doGpuQ = sampleGpuQ && !m_tsIssued[m_tsWriteIdx] && !m_exec.WantsGpuProfNextSim() &&
 	                    m_tsDisjoint[m_tsWriteIdx] && m_tsStart[m_tsWriteIdx] && m_tsEnd[m_tsWriteIdx];
-	if (doGpuQ) { PollGpuTimer(); m_ctx->Begin(m_tsDisjoint[m_tsWriteIdx]); m_ctx->End(m_tsStart[m_tsWriteIdx]); }
+	if (doGpuQ) { m_ctx->Begin(m_tsDisjoint[m_tsWriteIdx]); m_ctx->End(m_tsStart[m_tsWriteIdx]); }
 
 	const bool canPinReplay = wantInterp && wi.allowReplay && g_cfg.decoupledTick && (g_cfg.simHz > 0u) && (cap == 0u || cap > g_cfg.simHz) &&
 	                          (m_lastGpuMs <= 0.0f || m_lastGpuMs < (1000.0f / static_cast<float>(g_cfg.simHz)) + 1.5f) && SentinelLevel() >= DegradeLevel::kL4UniversalUltra && visible && wi.mainRtv != nullptr;
@@ -1245,7 +1245,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	}
 	if (canPinReplay && !IsDeviceRemoved()) {
 		m_replaySlot = wi.slot; m_replaySlotAtomic.store(wi.slot, std::memory_order_release);
-		m_replayFrameId = wi.frameId; m_replayExecForSim = 0u; m_replayColorSrv = wi.colorSrv; m_replayMainRtv = wi.mainRtv;
+		m_replayFrameId = wi.frameId; m_replayColorSrv = wi.colorSrv; m_replayMainRtv = wi.mainRtv;
 		m_replayMatchSwap = simMatchSwap; m_replayColorTex = simColorTex;
 	} else {
 		if (simColorTex) simColorTex->Release();

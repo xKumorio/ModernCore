@@ -420,49 +420,45 @@ HRESULT D3D11Presenter::PresentSwapChain(UINT flags, bool fromReplay, bool recor
 	return hr;
 }
 
+// S_FALSE means the GPU is still working. A failed or invalid sample can be retired.
+static bool ReadGpuTimer(ID3D11DeviceContext *ctx, ID3D11Query *freq, ID3D11Query *start, ID3D11Query *end,
+                         bool &pending, float &ms)
+{
+	if (!pending || !ctx || !freq || !start || !end) return false;
+	constexpr UINT flags = D3D11_ASYNC_GETDATA_DONOTFLUSH;
+	D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disj{};
+	uint64_t t0 = 0, t1 = 0;
+	HRESULT hr = ctx->GetData(freq, &disj, sizeof(disj), flags);
+	if (hr == S_OK && !disj.Disjoint && disj.Frequency > 0) {
+		hr = ctx->GetData(start, &t0, sizeof(t0), flags);
+		if (hr == S_OK) hr = ctx->GetData(end, &t1, sizeof(t1), flags);
+	}
+	if (hr == S_FALSE) return false;
+	pending = false;
+	if (hr != S_OK || disj.Disjoint || !disj.Frequency || t1 < t0) return false;
+	ms = static_cast<float>(static_cast<double>(t1 - t0) * 1000.0 / static_cast<double>(disj.Frequency));
+	return true;
+}
+
 void D3D11Presenter::PollGpuTimer()
 {
-	const uint32_t r = (m_tsWriteIdx + 1u) % kGpuQuerySlots;
-	if (!m_tsIssued[r] || !m_tsDisjoint[r] || !m_tsStart[r] || !m_tsEnd[r]) return;
-	D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disj{};
-	if (m_ctx->GetData(m_tsDisjoint[r], &disj, sizeof(disj), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK)
-		return;
-	uint64_t t0 = 0, t1 = 0;
-	if (m_ctx->GetData(m_tsStart[r], &t0, sizeof(t0), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK &&
-	    m_ctx->GetData(m_tsEnd[r],   &t1, sizeof(t1), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK) {
-		if (!disj.Disjoint && disj.Frequency > 0 && t1 >= t0) {
-			const float ms = static_cast<float>(static_cast<double>(t1 - t0) * 1000.0 /
-			                                    static_cast<double>(disj.Frequency));
-			m_lastGpuMs = (m_lastGpuMs <= 0.0f) ? ms : (m_lastGpuMs * 0.85f + ms * 0.15f);
-			m_exec.UpdateAdaptiveAniso(m_lastGpuMs);
-		}
-		m_tsIssued[r] = false;
-	}
+	// On wrap, retry the oldest query before allowing the writer to reuse its slot.
+	const uint32_t r = m_tsIssued[m_tsWriteIdx] ? m_tsWriteIdx : (m_tsWriteIdx + 1u) % kGpuQuerySlots;
+	float ms = 0.0f;
+	if (!ReadGpuTimer(m_ctx, m_tsDisjoint[r], m_tsStart[r], m_tsEnd[r], m_tsIssued[r], ms)) return;
+	m_lastGpuMs = (m_lastGpuMs <= 0.0f) ? ms : (m_lastGpuMs * 0.85f + ms * 0.15f);
+	m_exec.UpdateAdaptiveAniso(m_lastGpuMs);
 }
 
 void D3D11Presenter::PollReplayGpuTimer()
 {
 	const uint32_t r = GpuPaceDepthPolicy::ReplayReadSlot(m_repTsWriteIdx, m_repTsIssued);
-	if (!m_repTsIssued[r] || !m_repTsDisjoint[r] || !m_repTsStart[r] || !m_repTsEnd[r])
-		return;
-	D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disj{};
-	if (m_ctx->GetData(m_repTsDisjoint[r], &disj, sizeof(disj), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK)
-		return;
-	uint64_t t0 = 0, t1 = 0;
-	if (m_ctx->GetData(m_repTsStart[r], &t0, sizeof(t0), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK &&
-	    m_ctx->GetData(m_repTsEnd[r],   &t1, sizeof(t1), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK) {
-		if (!disj.Disjoint && disj.Frequency > 0 && t1 >= t0) {
-			const float ms = static_cast<float>(static_cast<double>(t1 - t0) * 1000.0 /
-			                                    static_cast<double>(disj.Frequency));
-			if (GpuPaceDepthPolicy::RecentReplayMs(m_lastFrameId, m_repTsFrameId[r], ms) > 0.0f) {
-				const float prev = m_repGpuMs.load(std::memory_order_relaxed);
-				m_repGpuFrameId = m_repTsFrameId[r];
-				m_repGpuMs.store((prev <= 0.0f) ? ms : (prev * 0.85f + ms * 0.15f),
-				                 std::memory_order_relaxed);
-			}
-		}
-		m_repTsIssued[r] = false;
-	}
+	float ms = 0.0f;
+	if (!ReadGpuTimer(m_ctx, m_repTsDisjoint[r], m_repTsStart[r], m_repTsEnd[r], m_repTsIssued[r], ms)) return;
+	if (GpuPaceDepthPolicy::RecentReplayMs(m_lastFrameId, m_repTsFrameId[r], ms) <= 0.0f) return;
+	const float prev = m_repGpuMs.load(std::memory_order_relaxed);
+	m_repGpuFrameId = m_repTsFrameId[r];
+	m_repGpuMs.store((prev <= 0.0f) ? ms : (prev * 0.85f + ms * 0.15f), std::memory_order_relaxed);
 }
 
 void D3D11Presenter::GetReplayDiagStats(ReplayDiagStats &out)
