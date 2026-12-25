@@ -66,7 +66,7 @@ void SentinelStepDown(const char *) {}
 const EnvInfo &SentinelEnv() { static EnvInfo env{}; return env; }
 void LogInfo(const char *, ...) {}
 void LogWarn(const char *, ...) {}
-bool PatchTrampoline(uintptr_t, size_t, const uint8_t *, void *, void **) { return false; }
+bool PatchTrampoline(uintptr_t, size_t, const uint8_t *, void *, void **, const char *) { return false; }
 }
 
 namespace mc::sim {

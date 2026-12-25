@@ -47,7 +47,7 @@ bool gfx::D3D11Executor::IsRhwPosAtZero(const D11VertexDecl9 *, DWORD) { return 
 input::Camera1000Hz &input::Camera1000Hz::Instance() { static Camera1000Hz camera; return camera; }
 uint32_t GetMaxFps() { return 0; }
 bool IsGta10US() { return false; }
-bool PatchTrampoline(uintptr_t, size_t, const uint8_t *, void *, void **) { return false; }
+bool PatchTrampoline(uintptr_t, size_t, const uint8_t *, void *, void **, const char *) { return false; }
 void LogInfo(const char *, ...) {}
 }
 

@@ -11,7 +11,7 @@ void LogInfo(const char *, ...) {}
 void LogWarn(const char *, ...) {}
 bool IsReadableRange(const void *, size_t) { return false; }
 bool PatchBytes(uintptr_t, const void *, const void *, size_t) { return false; }
-bool PatchTrampoline(uintptr_t, size_t, const uint8_t *, void *, void **) { return false; }
+bool PatchTrampoline(uintptr_t, size_t, const uint8_t *, void *, void **, const char *) { return false; }
 bool IsGta10US() { return false; }
 DegradeLevel SentinelLevel() { return DegradeLevel::kL3CoupledRetained; }
 JobSystem &JobSystem::Instance() { static JobSystem jobs; return jobs; }
