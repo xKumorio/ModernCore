@@ -435,8 +435,11 @@ def refusals(text):
 # <feature>" - and it is logged at boot, long before the forensic session marker, so the rest of this summary never
 # sees it. The README already advertises the "- disabled: <feature>" suffix as the answer to "which feature did
 # another plugin take down"; this is the code that reads it.
-HOOK_REFUSAL = re.compile(r"^PatchTrampoline: 0x([0-9A-Fa-f]{8}) refused - .*\(([^()]*)\)(?: - disabled: (.+?))?$",
-                          re.M)
+HOOK_REFUSAL = re.compile(
+    r"^(?:\[\d\d:\d\d:\d\d\.\d+\]\s+\[WARN\]\s+\[T:\d+\]\s+)?"
+    r"PatchTrampoline: 0x([0-9A-Fa-f]{8}) refused - prologue is [^,]+, expected [0-9A-Fa-f ]+ \((.+?)\)(?: - disabled: (.+?))?$",
+    re.M,
+)
 MAX_HOOK_SITES = 16
 
 

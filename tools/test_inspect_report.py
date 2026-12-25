@@ -188,6 +188,8 @@ class InspectTests(unittest.TestCase):
 
     def test_hooks_disabled(self):
         text = (
+            "[22:27:18.377] [WARN] [T:22760] PatchTrampoline: 0x004A2C40 refused - prologue is E8 40 DA DD 01, expected 81 EC E8 01 00 "
+            "(0x02280685 (?)) - disabled: FxPrimBP empty-emitter skip (CPU opt)\n"
             "PatchTrampoline: 0x005D9900 refused - prologue is 0F 84 11 22, expected 8B FF 55 8B "
             "(gta_sa.exe+0x1D9900) - disabled: sub-tick camera\n"
             "PatchTrampoline: 0x0072AB10 refused - prologue is E9 00 10 00 00, expected 55 8B EC "
@@ -196,13 +198,16 @@ class InspectTests(unittest.TestCase):
             "(d3d9.dll+0xF100)\n"
         )
         found = report.summarize(text)["hooks_disabled"]
-        self.assertEqual(found["count"], 3)
-        self.assertEqual(found["features"], {"sub-tick camera": 1, "car envmap": 1})
+        self.assertEqual(found["count"], 4)
+        self.assertEqual(found["features"], {"FxPrimBP empty-emitter skip (CPU opt)": 1, "sub-tick camera": 1, "car envmap": 1})
         self.assertEqual(found["without_feature"], 1)
-        self.assertEqual(found["sites"][0], {"address": "0x005D9900",
+        self.assertEqual(found["sites"][0], {"address": "0x004A2C40",
+                                             "owner": "0x02280685 (?)",
+                                             "feature": "FxPrimBP empty-emitter skip (CPU opt)"})
+        self.assertEqual(found["sites"][1], {"address": "0x005D9900",
                                              "owner": "gta_sa.exe+0x1D9900",
                                              "feature": "sub-tick camera"})
-        self.assertIsNone(found["sites"][2]["feature"], "a hook refused without a feature name stays readable")
+        self.assertIsNone(found["sites"][3]["feature"], "a hook refused without a feature name stays readable")
 
     def test_a_note_about_patchtrampoline_is_not_a_refused_hook(self):
         self.assertNotIn("hooks_disabled", report.summarize("note: PatchTrampoline keeps failing here\n"))
