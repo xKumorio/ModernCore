@@ -1,5 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "gfx/d3d11_device9.h"
+#include "gfx/d3d11_shaders.h"
+#include "core/config.h"
 #include "core/debug_diag.h"
 #include <cstdio>
 #include <cstdlib>
@@ -25,6 +27,9 @@ void *operator new(size_t n, const std::nothrow_t &) noexcept
 }
 
 namespace mc {
+// This test textually includes d3d11_cmd_buffer.cpp, so every symbol that file touches has to be stubbed
+// here; the executor's blit now reads the config (filter/mip-bias settings), and config.cpp is not linked.
+Config g_cfg{};
 DiagCounters &Diag() { static DiagCounters d{}; return d; }
 bool ShouldLogAnomaly(std::atomic<uint32_t> &, uint32_t) { return false; }
 void LogWarn(const char *, ...) {}
@@ -32,6 +37,9 @@ void LogError(const char *, ...) {}
 std::atomic<bool> g_debugSessionActive{ false };
 void DebugSessionRecordBlitGamma() {}
 namespace gfx {
+// BlitToBackbuffer calls the sharpen entry point, which lives in d3d11_shaders.cpp - a TU this test does not
+// link. A stub is enough: the test never enables the sharpen path.
+bool EnsureBlitSharpen(ID3D11Device *, FfpShaders &) { return false; }
 void RawByteBufRecycle(uint8_t *p, size_t n) noexcept
 {
 	++recycled;
