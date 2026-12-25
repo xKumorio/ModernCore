@@ -69,6 +69,20 @@ Intercepts `Direct3DCreate9` at startup and runs GTA:SA, RenderWare, SA-MP, ImGu
 - Renders directly to the swapchain backbuffer whenever possible (no redundant fullscreen copies).
 - On-the-fly D3D9 SM 1.x/2.0/3.0 shader transpiler to HLSL/DXBC with disk caching (keeps custom shaders and fixed-function fog working).
 
+Texture and surface limits are enforced before the resource is created, not after:
+
+> [!NOTE]
+> `GetDeviceCaps` reports `MaxTextureWidth/Height = 16384`, the native D3D11 FL11 limit. A request above it gets
+> `D3DERR_INVALIDCALL`, exactly like real D3D9, plus one log line
+> (`CreateTexture refused: 20000x20000 is past the advertised 16384x16384 caps`). Such a request used to be
+> accepted and fail later, while sizing the surface's CPU mirror.
+
+> [!TIP]
+> The size arithmetic is checked as well: `pitch * height` is computed in 64 bits, so `65536x65540` no longer
+> wraps to 1 MB, and a vertex/index buffer length of `0xFFFFFFF1` or more answers `D3DERR_OUTOFVIDEOMEMORY`
+> instead of rounding to zero. If a mod asks for a texture past the limit, the log says
+> `... past the advertised 16384x16384 caps` - that is a refusal by spec, not a crash.
+
 ### Decoupled loop & GPU sub-tick motion
 Works like Minecraft or CS2:
 - **Sim thread (30-100 Hz, configurable):** runs GTA physics, cars, swimming, animations, and SA-MP networking at the rate the 2004 engine expects. Nothing breaks.

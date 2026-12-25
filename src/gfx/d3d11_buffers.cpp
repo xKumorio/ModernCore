@@ -5,11 +5,30 @@
 #include "d3d11_device9.h"
 #include "../core/debug_diag.h"
 #include "../core/log.h"
+#include "../core/sentinel.h"
 
 #include <algorithm>
 #include <string.h>
 
 namespace mc::gfx {
+
+namespace {
+
+// A CPU-backed buffer mirror is as large as the caller asked for. #394 refuses only the lengths that would wrap
+// the 16-byte alignment, so 0xE0000000 (3.5 GB) still passes today, and the first Lock grows m_cpuBuf that far:
+// in a 32-bit process the growth cannot succeed, and the build has C++ exceptions disabled (/EHs-c-), so it
+// terminates the process instead of returning the error both call sites already handle.
+bool CpuMirrorFits(size_t bytes, const char *what)
+{
+	const size_t freeVa = static_cast<size_t>(SentinelQueryFreeVaMB()) * 1024u * 1024u;
+	if (freeVa == 0u || bytes <= freeVa / 2u) return true;
+	if (ShouldLogAnomaly(Diag().texCreateFail, 512u))
+		LogWarn("%s: %zu MB CPU mirror with %zu MB of address space left, refusing", what, bytes >> 20,
+		        freeVa >> 20);
+	return false;
+}
+
+} // namespace
 
 // -----------------------------------------------------------------------------
 // D11VertexBuffer9 & D11IndexBuffer9
@@ -143,6 +162,7 @@ HRESULT STDMETHODCALLTYPE D11VertexBuffer9::Lock(UINT Offset, UINT SizeToLock, v
 		}
 	}
 	if (m_cpuBuf.size() < m_desc.Size) {
+		if (!CpuMirrorFits(m_desc.Size, "vertex buffer lock")) { *ppbData = nullptr; return D3DERR_OUTOFVIDEOMEMORY; }
 		// D3DUSAGE_WRITEONLY write locks only upload [Offset, Offset+span) on Unlock(), so GPU readback is redundant (#159).
 		const bool writeOnlyWrite = ((m_desc.Usage & D3DUSAGE_WRITEONLY) != 0u) && ((Flags & D3DLOCK_READONLY) == 0u);
 		const bool needPreserve = !IsDynamic() && m_dev && m_buf &&
@@ -424,6 +444,7 @@ HRESULT STDMETHODCALLTYPE D11IndexBuffer9::Lock(UINT Offset, UINT SizeToLock, vo
 	const UINT span = (SizeToLock == 0 || SizeToLock > m_desc.Size - Offset)
 		? (m_desc.Size - Offset) : SizeToLock;
 	if (m_cpuBuf.size() < m_desc.Size) {
+		if (!CpuMirrorFits(m_desc.Size, "index buffer lock")) { *ppbData = nullptr; return D3DERR_OUTOFVIDEOMEMORY; }
 		const bool overlaps = m_everUploaded && (Offset < m_writtenHi) && (Offset + span > m_writtenLo);
 		const bool writeOnlyWrite = ((m_desc.Usage & D3DUSAGE_WRITEONLY) != 0u) && ((Flags & D3DLOCK_READONLY) == 0u);
 		const bool needPreserve = !IsDynamic() && m_dev && m_buf &&
