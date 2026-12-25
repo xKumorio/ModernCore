@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_device9.h"
 #include "d3d9_index_format.h"
-#include "d3d11_formats.h"
+#include "d3d9_rt_copy.h"#include "d3d11_formats.h"
 #include "d3d11_shaders.h"
 #include "front_buffer.h"
 #include "../core/config.h"
@@ -649,6 +649,10 @@ HRESULT ProxyD3D11Device9::CopyRenderTargetData(D11Surface9 *s, D11Surface9 *d, 
 	if (!s || !d || s == d || !s->D3DTex()) return D3DERR_INVALIDCALL;
 	// The rows are copied as they are. D3D9 refuses even A8R8G8B8 with X8R8G8B8, whose alpha is undefined.
 	if (s->Desc().Format != d->Desc().Format) return D3DERR_INVALIDCALL;
+	// Same rule for the size: the fallback below copies min(src, dst) rows and used to report D3D_OK, so a
+	// smaller destination got a silent top-left crop and a bigger one kept whatever was under the copy.
+	if (!SameSurfaceSize(s->Desc().Width, s->Desc().Height, d->Desc().Width, d->Desc().Height))
+		return D3DERR_INVALIDCALL;
 
 	// Lazy GPU-backed GetRenderTargetData for offscreen RTs (e.g. SA-MP/Arizona 512x512 SetObjectMaterialText,
 	// plates, previews): copy RT -> shadow GPU texture on GPU with ZERO synchronous Readback/Drain stalls!
