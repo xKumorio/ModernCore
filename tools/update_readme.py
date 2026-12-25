@@ -20,6 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 READMES = ["README.md", "README_RU.md"]
+VERSION_H = ROOT / "src" / "core" / "version.h"
 
 SUPPORTED_EXTS = {".cpp", ".h", ".hlsl"}
 MARKER_OPEN = "<!-- AUTO:{name} -->"
@@ -87,6 +88,30 @@ def latest_tag():
     if not tags:
         return "unknown"
     return max(tags, key=_tag_sort_key)
+
+
+def version_label():
+    """The major.minor the build identifies itself as, from src/core/version.h."""
+    try:
+        text = VERSION_H.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    match = re.search(r'#define\s+MC_VERSION_LABEL\s+"(\d+\.\d+)', text)
+    return match.group(1) if match else None
+
+
+def label_differs_from_tag(tag, label=None):
+    """True when src/core/version.h and the newest tag name different versions.
+
+    The block is filled from `git tag`, so between "call this build 1.5" and "tag v1.5" the README keeps
+    saying v1.4. That is the correct answer for the tags that exist, so --check must not fail on it - but it
+    happens silently, which is how main kept advertising 1.4 while the 1.5 release was being prepared.
+    """
+    label = version_label() if label is None else label
+    if not label or not tag:
+        return False
+    match = re.match(r"^v?(\d+(?:\.\d+)*)", tag.strip())
+    return bool(match) and match.group(1) != label
 
 
 def count_lines(path):
@@ -183,6 +208,11 @@ def main():
     root_total = count_root_files(ROOT)
     tests = test_file_count(ROOT)
     tags = latest_tag()
+    label = version_label()
+    if label_differs_from_tag(tags, label):
+        print(f"WARN: src/core/version.h says {label}, the newest tag is {tags} - the version block keeps "
+              f"{tags} until the release tag exists (git tag v{label} <commit> && python tools/update_readme.py)",
+              file=sys.stderr)
 
     changed = []
     for name in READMES:
