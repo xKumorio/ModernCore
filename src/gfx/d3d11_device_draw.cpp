@@ -1,4 +1,5 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
+#include "d3d9_draw_bindings.h"
 #include "d3d9_index_format.h"
 #include "d3d11_device9.h"
 #include "d3d9_prim_limit.h"
@@ -24,6 +25,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawPrimitive(D3DPRIMITIVETYPE pt, 
 	// D3D_OK, so a mistyped D3DPRIMITIVETYPE lost the draw without a trace. D3D9 rejects it.
 	if (!IsValidPrimitiveType(static_cast<uint32_t>(pt))) return D3DERR_INVALIDCALL;
 	if (primCnt == 0) return D3D_OK;
+	// Nothing bound on stream 0: the emitted draw read from a null buffer and the geometry vanished silently.
+	if (!DrawHasRequiredBindings(m_vb[0] != nullptr, false, false)) return D3DERR_INVALIDCALL;
 	FlushRetainedIfPending();
 	if (m_dirtyProxyDev) RestoreProxyTex0IfDirty();
 	ApiLockGuard lock(&m_apiLock);
@@ -71,6 +74,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawIndexedPrimitive(D3DPRIMITIVETY
 {
 	if (!IsValidPrimitiveType(static_cast<uint32_t>(pt))) return D3DERR_INVALIDCALL;
 	if (primCnt == 0) return D3D_OK;
+	// Indexed draws need both stream 0 and an index buffer; a null one was emitted and drew nothing.
+	if (!DrawHasRequiredBindings(m_vb[0] != nullptr, m_ib != nullptr, true)) return D3DERR_INVALIDCALL;
 	// Opaque 3D draws on mainRT commute with pending SolidOpaque/AlphaCutout Retained batches via hardware Z-buffer;
 	// avoiding unnecessary flushes keeps all 500+ buildings in a single Hi-Z Super-Bucket batch instead of ~90 fragments.
 	const bool isOpaqueMain3D = (m_curRT == m_mainColor) &&
