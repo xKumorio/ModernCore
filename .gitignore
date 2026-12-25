@@ -27,6 +27,7 @@ tools/*
 !tools/test_update_readme.py
 !tools/test_version_label.py
 !tools/test_caps_limits.py
+!tools/test_loc_budget.py
 !tools/mc_bench.cpp
 !tools/visual_audit/
 tools/visual_audit/*
