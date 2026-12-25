@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "issue_reporter.h"
+#include "core/version.h"
 #include "delay_load_guard.h"
 #include "frame_spikes.h"
 #ifdef MC_OFFLINE
@@ -402,7 +403,7 @@ ReportResult PostMultipartReport(const std::vector<uint8_t> &body, const std::st
 	const int maxAttempts = manual ? 2 : 1;
 	const int sendRecvMs  = manual ? 45000 : 15000;
 	for (int attempt = 0; attempt < maxAttempts; ++attempt) {
-		HINTERNET hSess = WinHttpOpen(L"ModernCore/1.4-beta", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+		HINTERNET hSess = WinHttpOpen(L"ModernCore/" MC_VERSION_SLUG_W, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
 		                              WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
 		if (!hSess) {
 			LogWarn("IssueReporter: WinHttpOpen failed (Win32 %lu)", GetLastError());
@@ -602,7 +603,7 @@ DWORD WINAPI TelemetryPingProc(LPVOID)
 		t.renderFps, t.fps1PctLow, t.simHz, t.simMs, t.renderMs, t.gpuMs, t.freeVaMB);
 
 	if (n > 0 && EnsureDelayLoadDll(L"WINHTTP.dll")) {
-		HINTERNET hSess = WinHttpOpen(L"ModernCore-Telem/1.4-beta", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+		HINTERNET hSess = WinHttpOpen(L"ModernCore-Telem/" MC_VERSION_SLUG_W, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
 		                              WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
 		if (hSess) {
 			WinHttpSetTimeouts(hSess, 4000, 4000, 4000, 4000);
