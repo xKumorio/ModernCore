@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_device9.h"
+#include "d3d9_prim_limit.h"
 #include "d3d_util.h"
 #include "../input/camera_1000hz.h"
 #include "../core/debug_diag.h"
@@ -177,6 +178,10 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawPrimitiveUP(D3DPRIMITIVETYPE pt
 	if (stride == 0) return D3DERR_INVALIDCALL;
 	if (primCnt == 0) return D3D_OK;
 	if (!vData) return D3DERR_INVALIDCALL;
+	// The arena copy is sized from primCnt while the command keeps primCnt itself: an unchecked count or a
+	// huge stride wrapped the byte math and left the GPU reading past a tiny arena block.
+	if (!IsValidPrimitiveCount(primCnt) || !MulFitsU32(VertCountForPrims(pt, primCnt), stride))
+		return D3DERR_INVALIDCALL;
 	FlushRetainedIfPending();
 	if (m_dirtyProxyDev) RestoreProxyTex0IfDirty();
 	ApiLockGuard lock(&m_apiLock);
@@ -206,6 +211,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawIndexedPrimitiveUP(D3DPRIMITIVE
 	if (stride == 0) return D3DERR_INVALIDCALL;
 	if (primCnt == 0 || numV == 0) return D3D_OK;
 	if (!iData || !vData) return D3DERR_INVALIDCALL;
+	if (!IsValidPrimitiveCount(primCnt) || !MulFitsU32(VertCountForPrims(pt, primCnt), 4u) ||
+	    !MulFitsU32(numV, stride)) return D3DERR_INVALIDCALL;
 	FlushRetainedIfPending();
 	if (m_dirtyProxyDev) RestoreProxyTex0IfDirty();
 	ApiLockGuard lock(&m_apiLock);
