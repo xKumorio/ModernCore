@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #pragma once
 
+#include "tex_create_burst.h"
+
 #include <atomic>
 #include <stdint.h>
 
@@ -41,6 +43,7 @@ struct DiagCounters {
 	uint64_t              simPresQpc  = 0;
 	uint32_t              simTexCrCnt = 0;
 	TextureCreationPeak   simPeakCreation{};
+	TexCreateBurst        simBurst{};
 
 	void RecordTextureCreation(uint64_t qpc, uint32_t w, uint32_t h, uint32_t fmt, uint32_t mips)
 	{
@@ -48,6 +51,7 @@ struct DiagCounters {
 		++simTexCrCnt;
 		if (qpc > simPeakCreation.qpc)
 			simPeakCreation = {qpc, w, h, fmt, mips};
+		simBurst.Add(w, h, fmt, mips);
 	}
 };
 

@@ -262,14 +262,20 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 			if ((logSpike || tick.longGap) && (tick.readbacks || rb.count || tick.texCrCnt)) {
 				const auto &s = rb.surfaces;
 				const auto &peak = tick.peakCreation;
+				char burstTop[96] = "n/a";
+				mc::TexCreateKind topCreate{};
+				if (tick.burst.Top(topCreate))
+					_snprintf_s(burstTop, _TRUNCATE, "%ux%u fmt=0x%X mips=%u x%u", topCreate.width, topCreate.height,
+					            topCreate.format, topCreate.mips, topCreate.count);
 				mc::LogInfo("SIM_GPU_IO: frame=%llu texCrMs=%.2f creates=%u peakCrMs=%.2f size=%ux%u fmt=0x%X mips=%u "
 				            "rbAll=%u rbSim=%u rbMs=%.2f beforeCopyMs=%.2f mapMs=%.2f worstMs=%.2f failed=%u untimedMap=%u "
-				            "front=%u isolated=%u submit=%u direct=%u vb=%u ib=%u peakSurface=%ux%u peakSurfaceMs=%.2f",
+				            "front=%u isolated=%u submit=%u direct=%u vb=%u ib=%u peakSurface=%ux%u peakSurfaceMs=%.2f "
+				            "burstTop=%s burstKinds=%u burstUntracked=%u",
 				            static_cast<unsigned long long>(frameId), fCr, tick.texCrCnt, peak.qpc * inv,
 				            peak.width, peak.height, peak.format, peak.mips, tick.readbacks, rb.count, rb.totalMs,
 				            rb.beforeCopyMs, rb.mapMs, rb.worstMs, rb.failed, rb.untimedMap,
 				            s.front, s.isolated, s.submit, s.direct, rb.vertex, rb.index,
-				            s.peakWidth, s.peakHeight, rb.peakSurfaceMs);
+				            s.peakWidth, s.peakHeight, rb.peakSurfaceMs, burstTop, tick.burst.kinds, tick.burst.untracked);
 			}
 		}
 	}
