@@ -298,7 +298,7 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 		if (!il || m_cachedIlDecl != m_vdecl || m_cachedIlFvf != m_fvf || m_cachedIlVs != c.vs ||
 		    m_cachedIlFreq != freqHash) {
 			m_cachedIlDecl = m_vdecl; m_cachedIlFvf = m_fvf; m_cachedIlVs = c.vs; m_cachedIlFreq = freqHash;
-			il = m_cachedIl = GetInputLayout(elems, declHash ^ freqHash, c.dxbc, c.hash, &c.vsInputs);
+			il = m_cachedIl = GetInputLayout(elems, declHash ^ freqHash, c.dxbc, c.hash, &c.vsInputs, m_streamFreq);
 			uint32_t m = 0u;
 			for (const auto &vi : c.vsInputs) {
 				for (int k = 0; k < 24 && elems[k].Stream != 0xFF; ++k) {
@@ -390,7 +390,7 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 			    m_cachedIlFreq != freqHash) {
 				m_cachedIlDecl = m_vdecl; m_cachedIlFvf = m_fvf; m_cachedIlVs = targetVs; m_cachedIlFreq = freqHash;
 				m_cachedIl = GetInputLayout(elems, declHash ^ freqHash, isRhw ? m_shaders.vsRhwDxbc : m_shaders.vs3dDxbc,
-				                           isRhw ? 2ull : 1ull, nullptr);
+				                           isRhw ? 2ull : 1ull, nullptr, m_streamFreq);
 			}
 			ID3D11InputLayout *il = m_cachedIl;
 			if (il != m_boundIl) { m_ctx->IASetInputLayout(il); m_boundIl = il; }

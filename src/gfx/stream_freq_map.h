@@ -46,6 +46,32 @@ inline StreamFreqDecoded DecodeStreamFreq(uint32_t value) noexcept
 	return out;
 }
 
+// D3D9 draws N instances when a stream carries D3DSTREAMSOURCE_INDEXEDDATA | N. Two such streams is not a
+// legal D3D9 state; the first one wins here.
+inline uint32_t InstanceCountFromStreamFreqs(const uint32_t *freqs, uint32_t count) noexcept
+{
+	for (uint32_t i = 0u; i < count; ++i) {
+		const StreamFreqDecoded d = DecodeStreamFreq(freqs[i]);
+		if (d.valid && d.kind == StreamFreqKind::Indexed) return d.divider;
+	}
+	return kStreamFreqDefault;
+}
+
+struct SlotInstancing {
+	bool     perInstance = false;
+	uint32_t stepRate    = 0u;
+};
+
+// Classification of one stream for the D3D11 input layout. Only D3DSTREAMSOURCE_INSTANCEDATA makes a
+// stream per-instance; a bare divider is D3D9's per-vertex divide, which D3D11 cannot express, so such a
+// stream stays per-vertex (the divider is reported as an ignored call).
+inline SlotInstancing SlotInstancingOf(uint32_t freq) noexcept
+{
+	const StreamFreqDecoded d = DecodeStreamFreq(freq);
+	if (!d.valid || d.kind != StreamFreqKind::Instanced) return SlotInstancing{};
+	return SlotInstancing{ true, d.divider };
+}
+
 // Fold of every stream divider. Two draws of the same declaration with different dividers must not share
 // an input layout: the slot classification and the step rate are baked into the layout.
 inline uint64_t StreamFreqHash(const uint32_t *freqs, uint32_t count) noexcept

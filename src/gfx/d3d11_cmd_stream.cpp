@@ -711,6 +711,24 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 			if (skipDraw) break;
 			if (m_curRtv == activeMainRtv) mainCopiedToSrc = false;
 			const auto &c = *static_cast<const CmdDrawPrim *>(pay);
+			// D3D9 hardware instancing (ModernCore_INSTANCING.md step 3): same vertices, N instances. The
+			// coalescing and promote paths below assume one instance, so an instanced draw goes straight
+			// through the passthrough branch.
+			{
+				const uint32_t inst = InstanceCountFromStreamFreqs(m_streamFreq, kStreamFreqStreams);
+				if (inst > 1u) {
+					if (m_hudCapturing) m_hudLayers[m_hudCaptureIdx].tileMask = 0xFFFFFFFFu;
+					++passDrawCnt;
+					profPassthrough();
+					BindPipelineForDraw(isReplay, cmdOff, c.primType, c.primCount);
+					if ((m_recordingReplayCl && m_clAbort) || m_intConstsLost) break;
+					if (dumping) DumpDrawState("DrawPrimInst", c.primType, c.primCount, static_cast<int32_t>(c.startVertex), 0u, liveViewOverride != nullptr);
+					if (m_prepSkipDraw && m_curRtv == effectiveMainRtv) break;
+					BindIaDrawState(m_streams, m_streamStr, m_streamOff, 4u, nullptr, DXGI_FORMAT_UNKNOWN, MapTopology(c.primType));
+					m_ctx->DrawInstanced(PrimToVertCountHelper(c.primType, c.primCount), inst, c.startVertex, 0u);
+					break;
+				}
+			}
 			// Replay fast path: draw coalesced multi-discard 2D/text batches directly from m_upVb (0 Map/0 discard!).
 			if (isReplay) {
 				if (const DynPrimSpan *dp = FindDynPrimSpan(cmdOff)) {
@@ -801,6 +819,21 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 				break;
 			}
 			if (!m_ib) break;
+			{
+				const uint32_t inst = InstanceCountFromStreamFreqs(m_streamFreq, kStreamFreqStreams);
+				if (inst > 1u) {
+					if (m_hudCapturing) m_hudLayers[m_hudCaptureIdx].tileMask = 0xFFFFFFFFu;
+					++passDrawCnt;
+					profPassthrough();
+					BindPipelineForDraw(isReplay, cmdOff, c.primType, c.primCount);
+					if ((m_recordingReplayCl && m_clAbort) || m_intConstsLost) break;
+					if (dumping) DumpDrawState("DrawIdxInst", c.primType, c.primCount, c.baseVertex, c.startIndex, liveViewOverride != nullptr);
+					if (m_prepSkipDraw && m_curRtv == effectiveMainRtv) break;
+					BindIaDrawState(m_streams, m_streamStr, m_streamOff, 4u, m_ib, m_ibFmt, MapTopology(c.primType));
+					m_ctx->DrawIndexedInstanced(PrimToVertCountHelper(c.primType, c.primCount), inst, c.startIndex, c.baseVertex, 0u);
+					break;
+				}
+			}
 			if (isReplay) {
 				if (const DynIdxSpan *di = FindDynIdxSpan(cmdOff)) {
 					if (m_hudCapturing) m_hudLayers[m_hudCaptureIdx].tileMask |= di->tileMask;

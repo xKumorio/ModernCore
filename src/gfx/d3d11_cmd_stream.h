@@ -663,7 +663,8 @@ private:
 	}
 	ID3D11InputLayout       *GetInputLayout(const D3DVERTEXELEMENT9 *elems, uint64_t hash,
 	                                        const std::vector<uint8_t> &dxbc, uint64_t vsHash,
-	                                        const std::vector<D3D9VsInputDecl> *customInputs);
+	                                        const std::vector<D3D9VsInputDecl> *customInputs,
+	                                        const uint32_t *streamFreqs);
 	void BuildFvfElements(DWORD fvf, D3DVERTEXELEMENT9 out[16], uint32_t &outAttrMask, bool &outRhw);
 	void EvictInputLayouts(uint32_t budget);
 	struct HudCacheSpan { uint32_t firstCmdOff = 0, endCmdOff = 0, drawCount = 0; bool valid = false, isTailOfFrame = false; };
