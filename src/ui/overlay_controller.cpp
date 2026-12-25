@@ -457,14 +457,14 @@ bool ComboContainsVk(const uint32_t *vks, uint8_t count, uint32_t vk)
 bool IsComboActiveNow(const uint32_t *vks, uint8_t count, uint32_t justPressedVk, bool altFlagFromLp, bool useAltFlag)
 {
 	if (count == 0u) return false;
-	const bool usesAlt = ComboContainsVk(vks, count, VK_MENU);
-	if (!usesAlt) {
-		const bool altDown = useAltFlag ? altFlagFromLp : ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0);
-		if (altDown) return false;
-	}
 	for (uint8_t i = 0u; i < count; ++i) {
 		if (vks[i] == justPressedVk) continue;
 		if ((GetAsyncKeyState(static_cast<int>(vks[i])) & 0x8000) == 0) return false;
+	}
+	const bool usesAlt = ComboContainsVk(vks, count, VK_MENU);
+	if (!usesAlt) {
+		const bool altDown = useAltFlag ? altFlagFromLp : ((GetKeyState(VK_MENU) & 0x8000) != 0);
+		if (altDown) return false;
 	}
 	return true;
 }
@@ -1003,21 +1003,27 @@ void TickOverlayController()
 		g_f12PollWasDown = nowF12;
 
 		// Poll HUD Telegram link hover & click while menu is closed.
+		// Use GetKeyState (not GetAsyncKeyState) so we never clear Windows' 0x0001 async pressed bit for 3rd-party mods.
 		if (!UiIsMenuOpen()) {
 			static bool s_lbtnDown = false;
-			const int primBtn = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
-			const bool nowLbtn = (GetAsyncKeyState(primBtn) & 0x8000) != 0;
 			const HWND hwnd = (g_gameHwnd && IsWindow(g_gameHwnd)) ? g_gameHwnd : GetForegroundWindow();
 			bool tgHov = false;
-			if (fgOk && hwnd && IsCursorVisibleNow()) {
+			const bool cursorVis = fgOk && hwnd && IsCursorVisibleNow();
+			if (cursorVis) {
 				POINT pt{};
 				if (GetCursorPos(&pt) && ScreenToClient(hwnd, &pt))
 					tgHov = HitTestHudTg(hwnd, pt.x, pt.y);
 			}
 			g_hudTgHovered.store(tgHov, std::memory_order_relaxed);
-			if (tgHov && nowLbtn && !s_lbtnDown)
-				TryOpenTgUrl();
-			s_lbtnDown = nowLbtn;
+			if (cursorVis) {
+				const int primBtn = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+				const bool nowLbtn = (GetKeyState(primBtn) & 0x8000) != 0;
+				if (tgHov && nowLbtn && !s_lbtnDown)
+					TryOpenTgUrl();
+				s_lbtnDown = nowLbtn;
+			} else {
+				s_lbtnDown = false;
+			}
 		}
 	}
 

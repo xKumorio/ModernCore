@@ -22,7 +22,8 @@ int main()
 	if (!CanEvictInputLayout(&a, nullptr, nullptr)) ok = false;
 
 	// The batch must be smaller than the limit, otherwise eviction is the old full wipe again.
-	if (kInputLayoutEvictBatch == 0u || kInputLayoutEvictBatch >= kInputLayoutCacheLimit) ok = false;
+	static_assert(kInputLayoutEvictBatch > 0u && kInputLayoutEvictBatch < kInputLayoutCacheLimit,
+	              "evict batch must stay strictly between 0 and cache limit");
 
 	if (!ok) { std::printf("il_cache_policy: FAIL\n"); return 1; }
 	std::printf("il_cache_policy: OK\n");

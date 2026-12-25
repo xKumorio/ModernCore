@@ -45,8 +45,10 @@ int main()
 	if (StreamFreqHash(plainFreqs, kStreamFreqStreams) == StreamFreqHash(instFreqs, kStreamFreqStreams)) ok = false;
 	if (AnyStreamFreqNotDefault(plainFreqs, kStreamFreqStreams)) ok = false;
 	if (!AnyStreamFreqNotDefault(instFreqs, kStreamFreqStreams)) ok = false;
+	const uint64_t unsetPlainHash = StreamFreqHash(plainFreqs, kStreamFreqStreams);
 	plainFreqs[3] = kStreamFreqDefault; // an explicit 1 is still the default
 	if (AnyStreamFreqNotDefault(plainFreqs, kStreamFreqStreams)) ok = false;
+	if (StreamFreqHash(plainFreqs, kStreamFreqStreams) != unsetPlainHash) ok = false;
 	// Position in the array matters: the same divider on a different stream is a different state.
 	uint32_t movedFreqs[kStreamFreqStreams]{};
 	movedFreqs[2] = kStreamFreqInstancedData | 4u;

@@ -1048,7 +1048,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetStreamSourceFreq(UINT stream, UI
 	if (!IsValidStreamIndex(stream)) return D3DERR_INVALIDCALL;
 	if (!DecodeStreamFreq(divider).valid) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
-	if (m_streamFreq[stream] == divider) return D3D_OK;
+	if (StoredStreamFreqOrDefault(m_streamFreq[stream]) == divider) return D3D_OK;
 	// Stored, reported back and forwarded to the executor; the dividers are not applied to draws yet
 	// (steps 2-3 of ModernCore_INSTANCING.md), so the "ignored" note stays.
 	m_streamFreq[stream] = divider;
