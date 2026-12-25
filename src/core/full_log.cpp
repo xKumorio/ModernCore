@@ -126,14 +126,20 @@ void FlushNow(bool allowWait)
 	// ExitProcess (DllMain) passes allowWait=false so we never Sleep under OS Loader Lock.
 	int tries = 0;
 	while (!TryAcquireSRWLockExclusive(&g_ioLock)) {
-		if (!allowWait || ++tries > 25) return;
+		if (!allowWait || ++tries > 100) return;
 		Sleep(2);
 	}
-	if (TryAcquireSRWLockExclusive(&g_fillLock)) {
-		if (g_fill && g_fillSize) WriteBytes(g_fill, g_fillSize);
-		g_fillSize = 0u;
-		ReleaseSRWLockExclusive(&g_fillLock);
+	int fillTries = 0;
+	while (!TryAcquireSRWLockExclusive(&g_fillLock)) {
+		if (!allowWait || ++fillTries > 50) {
+			ReleaseSRWLockExclusive(&g_ioLock);
+			return;
+		}
+		Sleep(1);
 	}
+	if (g_fill && g_fillSize) WriteBytes(g_fill, g_fillSize);
+	g_fillSize = 0u;
+	ReleaseSRWLockExclusive(&g_fillLock);
 	ReleaseSRWLockExclusive(&g_ioLock);
 }
 

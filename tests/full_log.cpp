@@ -88,9 +88,18 @@ int main()
 	// A new start keeps the last file as the old one.
 	CHECK(mc::StartFullLog(path.c_str()));
 	CHECK(Count(Read(old), "line t=") == 8000u);
-	// The crash path does not wait for the writer.
+	// The crash path does not wait for the writer, and retries brief g_fillLock contention.
 	mc::FullLog("before crash");
+	std::atomic<bool> held{ false };
+	std::thread briefHolder([&held] {
+		AcquireSRWLockExclusive(&mc::g_fillLock);
+		held.store(true, std::memory_order_release);
+		Sleep(5);
+		ReleaseSRWLockExclusive(&mc::g_fillLock);
+	});
+	while (!held.load(std::memory_order_acquire)) Sleep(0);
 	mc::FullLogFlushNow();
+	briefHolder.join();
 	CHECK(Count(Read(path), "before crash") == 1u);
 	mc::StopFullLog(true);
 
