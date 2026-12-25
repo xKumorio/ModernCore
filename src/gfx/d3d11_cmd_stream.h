@@ -658,6 +658,7 @@ private:
 	                                        const std::vector<uint8_t> &dxbc, uint64_t vsHash,
 	                                        const std::vector<D3D9VsInputDecl> *customInputs);
 	void BuildFvfElements(DWORD fvf, D3DVERTEXELEMENT9 out[16], uint32_t &outAttrMask, bool &outRhw);
+	void EvictInputLayouts(uint32_t budget);
 	struct HudCacheSpan { uint32_t firstCmdOff = 0, endCmdOff = 0, drawCount = 0; bool valid = false, isTailOfFrame = false; };
 	struct ColourFilterFold { uint32_t stretchOff = 0, quadOffs[2] = {}, quadCount = 0; UINT rtW = 0, rtH = 0; float kRgb[3] = {}; bool valid = false, inShaderOk = false; };
 	struct DynPrimStateKey {
