@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #pragma once
 
+#include "camera_diag_mode.h"
 #include <algorithm>
 #include <atomic>
 #include <d3d9.h>
@@ -385,6 +386,7 @@ private:
 	int16_t               m_prevMode        = -1;
 	bool                  m_prevInTransition = false;
 	bool                  m_lastAllowed     = false;
+	CameraDiagModeTracker m_diagMode;
 	bool                  m_lastTickRotated = false;
 	std::atomic<bool>     m_uiCursorActive{ false };
 	std::atomic<bool>     m_padMouseBlocked{ false };
