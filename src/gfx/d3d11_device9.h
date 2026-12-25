@@ -155,7 +155,7 @@ public:
 		return D3D_OK;
 	}
 	HRESULT STDMETHODCALLTYPE SetCurrentTexturePalette(UINT) override { return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE GetCurrentTexturePalette(UINT *n) override { if (n) *n = 0; return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE GetCurrentTexturePalette(UINT *n) override;
 	HRESULT STDMETHODCALLTYPE SetScissorRect(CONST RECT *rc) override;
 	HRESULT STDMETHODCALLTYPE GetScissorRect(RECT *rc) override;
 	HRESULT STDMETHODCALLTYPE SetSoftwareVertexProcessing(BOOL bSoftware) override

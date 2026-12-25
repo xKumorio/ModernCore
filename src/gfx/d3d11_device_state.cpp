@@ -546,6 +546,15 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetLightEnable(DWORD idx, BOOL *ena
 	return D3D_OK;
 }
 
+HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetCurrentTexturePalette(UINT *n)
+{
+	// Answered D3D_OK without writing anything when the out pointer was NULL. GetDeviceCaps advertises no
+	// palette support at all (TextureCaps has no palette bit), so the "0" a caller could read was invented.
+	if (!n) return D3DERR_INVALIDCALL;
+	*n = 0u;
+	return D3D_OK;
+}
+
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetRenderState(D3DRENDERSTATETYPE state, DWORD val)
 {
 	const uint32_t s = static_cast<uint32_t>(state);
