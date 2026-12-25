@@ -41,7 +41,10 @@ bool PatchDelayIat(HMODULE mod, const char *dll, const char *fn, void *hook, voi
 bool InstallAmazingDxgiWindowLongGuard();
 bool PatchInlineJump5(void *target, void *hook, void **origTrampoline);
 bool PatchBottomInlineJump(void *target, void *hook, void **origTrampoline);
-bool PatchTrampoline(uintptr_t addr, size_t copyLen, const uint8_t *expect, void *hook, void **origTrampoline);
+// `feature` is what the caller loses when the hook is refused: without it the log names the address and the
+// module that owns it, but not the feature that stayed off (see the two "refused" lines in a 1.4 bug report).
+bool PatchTrampoline(uintptr_t addr, size_t copyLen, const uint8_t *expect, void *hook, void **origTrampoline,
+                     const char *feature = nullptr);
 bool PatchOffsetTrampoline(uintptr_t fnAddr, const uint8_t *prefix, size_t prefixLen,
                            const uint8_t *midExpect, size_t midLen, void *hook, void **origTrampoline);
 bool PatchExportJump5(HMODULE mod, const char *exportName, void *hook, void **origTrampoline);
