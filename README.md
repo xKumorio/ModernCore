@@ -92,7 +92,7 @@ Works like Minecraft or CS2:
 ### 1000 Hz RawInput & +C (`SubtickEngine`)
 - Passive RawInput thread reads mouse movement straight from the hardware sensor at 1000-8000 Hz without fighting `dinput8` or other plugins.
 - Reworked `mode 4 <-> mode 53` aim transition math keeps live camera vs bullet impact within ~1-2 cm at 30 m.
-- Optional high-Hz +C subtick mode (`/mc cbug 100..1000`) and adaptive GPU queue pacing so the crosshair never feels floaty on GPU-bound setups.
+- Optional high-Hz +C subtick mode (`/mc cbug 20..1000`) and adaptive GPU queue pacing so the crosshair never feels floaty on GPU-bound setups.
 
 ### GPU-driven retained renderer & Hi-Z occlusion
 - **Super-Bucket Mega-Draw:** captures buildings, vehicles, skinned peds, and Im3D effects (water, shadows, coronas) straight from RenderWare hooks into a unified GPU Mega-Buffer and `Texture2DArray` pool. Turns ~2,000 draw calls into a couple dozen GPU batches.
@@ -126,7 +126,7 @@ On supported clients, change `/mc` in the **Chat command** field next to the men
 | `/mc` | Print command list in chat |
 | `/mc fps <0 \| 10-10000>` | Render FPS limit (`0` = uncapped) |
 | `/mc tick <0 \| 20-1000>` | World sim tickrate (`100` default, `60-100` for PvP, `0` = classic 1:1) |
-| `/mc cbug <0 \| 100-1000>` | High-Hz +C input ticks on foot with a gun (`0` = off) |
+| `/mc cbug <0 \| 20-1000>` | Alias of `/mc pedtick`: tick rate of the local player for on-foot `+C` input and car physics (`0` = off, the local player follows SimHz) |
 | `/mc ao <0 \| 1 \| 2>` | Built-in DX11 Ambient Occlusion (`0` off, `1` med, `2` high) |
 | `/mc cam [0 \| 1]` | Toggle 0 ms RawInput camera + GPU motion interpolation |
 | `/mc fse [0 \| 1]` | Toggle Exclusive Fullscreen |
