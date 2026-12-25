@@ -23,6 +23,7 @@ inline constexpr ConfigFlagName kLoggedFlags[] = {
 };
 inline constexpr ConfigRateName kLoggedRates[] = {
 	{ "SimHz", &Config::simHz }, { "PedTick", &Config::pedTickHz }, { "MaxFps", &Config::maxFps }, { "AO", &Config::ambientOcclusion },
+	{ "Aniso", &Config::minAnisotropy },
 };
 
 inline Config g_bootConfig{}; // As logged at boot, later changes are compared with it.

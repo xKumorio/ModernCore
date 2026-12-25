@@ -20,6 +20,8 @@ struct Config {
 	bool     retainedIm3D         = true;
 	bool     hiZCulling           = true;
 	uint32_t ambientOcclusion     = 0;     // Native D3D11 HBAO+: 0 = off (default), 1 = medium, 2 = high (NVIDIA HQ)
+	uint32_t minAnisotropy        = 0;     // Texture filtering floor: 0 = off (default), else 2/4/8/16 snapped to the GPU tier
+	int32_t  mipLodBiasQ4         = 0;     // Added to D3DSAMP_MIPMAPLODBIAS in 1/4 steps (MipLodBias=-1 => -4), 0 = off
 	bool     shaderFog            = true;  // D3D9 SM1.x/2.0 fixed-function fog on custom shaders (1 = on [default], restores fogdist on Amazing/mods)
 	bool     decoupledTick        = true;
 	bool     rawInput1000Hz       = true;  // Passive RawInput 1000-8000 Hz observer + LMB/RMB/+C click latching
