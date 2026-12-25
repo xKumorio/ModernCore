@@ -515,6 +515,9 @@ def frame_pace(text):
 
 
 def summarize(text, archive=None, at=None):
+    # The engine writes CRLF (log.cpp). Read from a file, Python already turns it into LF; from a zip or bytes it does
+    # not, and then every ^...$ pattern in this file (MC_*, SLOW_READBACK, FRAME) silently misses its line.
+    text = (text or "").replace("\r\n", "\n")
     starts = list(re.finditer(r"^ModernCore [^\n]*Forensic Debug Session \(", text, re.M))
     report = text[starts[-1].start():] if starts else text
     result = {"build": identity(report, archive), "trace": trace_summary(report, at)}

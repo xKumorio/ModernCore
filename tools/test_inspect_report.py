@@ -299,6 +299,30 @@ class ReadbackBurstPaceTests(unittest.TestCase):
             result = report.summarize(text)
         self.assertEqual(result["slow_readback"]["count"], 1)
 
+    def test_crlf_text_summarizes_like_lf(self):
+        # The engine writes CRLF. Every line of this corpus must be read the same way with either ending.
+        lines = [
+            "[10:00:00.100] [WARN] [T:4] PatchTrampoline: 0x005D9900 refused - prologue is 0F 84 11 22 33, "
+            "expected 8B FF 55 8B EC (gta_sa.exe+0x1D9900) - disabled: sub-tick camera",
+            "[10:00:01.000] [WARN] [T:4] upload of 16384x16384 fmt=0x15 needs a 1024 MB conversion copy with "
+            "512 MB of address space left, refusing",
+            "ModernCore 1.5 beta Forensic Debug Session (30s)",
+            "[MC_BUILD commit=" + "a" * 40 + " state=clean channel=ci]",
+            "[MC_CAPTURE version=2 mode=manual elapsedMs=30000 targetMs=30000]",
+            "[MC_INCIDENT frame=180 seq=7 syncUs=73000 remotePedsFullUs=642 private=6410]",
+            "[10:00:05.000] [T:9] SLOW_READBACK: 18.5ms [wait] 512x512 fmt=0x15 pool=1 path=2 frame=900 slow=3 "
+            "phasesUs=10/20/30/40/50/60/70/80 caller=gta_sa.exe+0x1D9900",
+            "[10:00:07.000] [T:9] SIM_GPU_IO: frame=4411 texCrMs=2.10 creates=2041 peakCrMs=0.40 size=2048x2048 "
+            "fmt=0x15 mips=1 burstTop=256x256 fmt=0x15 mips=1 x2041 burstKinds=1 burstUntracked=0",
+            "[10:00:08.000] [T:9] FRAME id=10 replay=0 dt=16.67 exec=1.00 pres=0.50 gpu=0.81 cmd=12KB paceWait=1.72 "
+            "focus=1 paceDepth=2 gpuBound=1",
+        ]
+        lf = "\n".join(lines) + "\n"
+        with patch.object(report, "identity", return_value={}):
+            self.assertEqual(report.summarize(lf.replace("\n", "\r\n")), report.summarize(lf))
+        self.assertEqual(report.summarize(lf)["slow_readback"]["count"], 1)
+        self.assertEqual(report.summarize(lf)["frame_pace"]["gpu_bound_frames"], 1)
+
     def test_absent_fields_add_no_keys(self):
         with patch.object(report, "identity", return_value={}):
             result = report.summarize("ModernCore x Forensic Debug Session (30s)\n")
