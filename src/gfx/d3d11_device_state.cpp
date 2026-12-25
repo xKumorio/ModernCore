@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_device9.h"
 #include "d3d11_state_block.h"
+#include "d3d9_shader_const_range.h"
 #include "fvf_blend.h"
 #include "../core/patch.h"
 #include "../core/util_inline.h"
@@ -843,7 +844,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetVertexShaderConstantF(UINT start
 {
 	if (!data || vec4Cnt == 0 || startReg >= 256u) return D3D_OK;
 	ApiLockGuard lock(&m_apiLock);
-	const uint32_t cnt   = (std::min)(vec4Cnt, 256u - startReg);
+	const uint32_t cnt   = ShaderConstSpan(startReg, vec4Cnt);
 	const uint32_t bytes = cnt * 16u;
 	if (m_recordingSb) {
 		auto &sn = m_recordingSb->Snap();
@@ -863,9 +864,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetVertexShaderConstantF(UINT start
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetVertexShaderConstantF(UINT startReg, float *data, UINT vec4Cnt)
 {
-	if (!data || vec4Cnt == 0 || startReg >= 256u) return D3DERR_INVALIDCALL;
+	if (!data || !ShaderConstRangeFits(startReg, vec4Cnt)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
-	memcpy(data, &m_vsConstF[startReg * 4u], (std::min)(vec4Cnt, 256u - startReg) * 16u);
+	memcpy(data, &m_vsConstF[startReg * 4u], ShaderConstSpan(startReg, vec4Cnt) * 16u);
 	return D3D_OK;
 }
 
@@ -873,7 +874,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetPixelShaderConstantF(UINT startR
 {
 	if (!data || vec4Cnt == 0 || startReg >= 256u) return D3D_OK;
 	ApiLockGuard lock(&m_apiLock);
-	const uint32_t cnt = (std::min)(vec4Cnt, 256u - startReg), bytes = cnt * 16u;
+	const uint32_t cnt = ShaderConstSpan(startReg, vec4Cnt), bytes = cnt * 16u;
 	if (m_recordingSb) {
 		auto &sn = m_recordingSb->Snap();
 		memcpy(&sn.psConstF[startReg * 4u], data, bytes);
@@ -920,9 +921,9 @@ void ProxyD3D11Device9::FlushDirtyShaderConsts()
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetPixelShaderConstantF(UINT startReg, float *data, UINT vec4Cnt)
 {
-	if (!data || vec4Cnt == 0 || startReg >= 256u) return D3DERR_INVALIDCALL;
+	if (!data || !ShaderConstRangeFits(startReg, vec4Cnt)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
-	memcpy(data, &m_psConstF[startReg * 4u], (std::min)(vec4Cnt, 256u - startReg) * 16u);
+	memcpy(data, &m_psConstF[startReg * 4u], ShaderConstSpan(startReg, vec4Cnt) * 16u);
 	return D3D_OK;
 }
 
