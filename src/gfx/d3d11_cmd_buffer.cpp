@@ -3,6 +3,7 @@
 #include "il_cache_policy.h"
 #include "d3d11_gamma.h"
 #include "fvf_blend.h"
+#include "../core/config.h"
 #include "../core/debug_diag.h"
 #include "../core/debug_session.h"
 #include "../core/log.h"
@@ -1143,9 +1144,17 @@ void D3D11Executor::BlitToBackbuffer(ID3D11RenderTargetView *dstRtv, UINT dstW, 
 	m_ctx->VSSetShader(m_shaders.vsBlit, nullptr, 0);
 	const bool useGamma = !resolveMsaa && applyGamma && m_shaders.psBlitGamma && m_gammaLutSrv;
 	if (useGamma && IsDebugSessionActive()) DebugSessionRecordBlitGamma();
-	ID3D11PixelShader *presentPs = resolveMsaa ? m_shaders.psResolveMsaa : useGamma
-		? m_shaders.psBlitGamma
-		: (m_shaders.psBlitOpaque ? m_shaders.psBlitOpaque : m_shaders.psBlit);
+	// Optional sharpening rides on the same pass: same bindings, its own small shader, compiled on first use.
+	const uint32_t sharpen = g_cfg.sharpenBlit;
+	ID3D11PixelShader *sharpenPs = nullptr;
+	if (useGamma && sharpen >= 1u && sharpen <= 3u) {
+		if (!m_shaders.psBlitSharpen[sharpen - 1u]) EnsureBlitSharpen(m_dev, m_shaders);
+		sharpenPs = m_shaders.psBlitSharpen[sharpen - 1u];
+	}
+	ID3D11PixelShader *presentPs = nullptr;
+	if (resolveMsaa)      presentPs = m_shaders.psResolveMsaa;
+	else if (useGamma)    presentPs = sharpenPs ? sharpenPs : m_shaders.psBlitGamma;
+	else                  presentPs = m_shaders.psBlitOpaque ? m_shaders.psBlitOpaque : m_shaders.psBlit;
 	m_ctx->PSSetShader(presentPs, nullptr, 0);
 	ID3D11ShaderResourceView *srvs[2] = { srcSrv, m_gammaLutSrv };
 	ID3D11SamplerState *smps[2] = { (pointSample && m_blitPointSmp) ? m_blitPointSmp : m_blitSmp, m_blitSmp };

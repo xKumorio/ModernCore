@@ -894,6 +894,49 @@ float4 PsResolveMsaa(float4 pos : SV_POSITION) : SV_TARGET
 }
 )";
 
+// Final-blit sharpening. Deliberately a separate, small source: it declares only the four bindings the blit
+// already sets (t0/s0 frame, t1/s1 gamma LUT), so it neither touches the fixed-function shader nor its
+// compile time, and three entry points give the strength without a constant buffer.
+static constexpr char kBlitSharpenHlsl[] = R"(
+Texture2D    g_tex0 : register(t0);
+SamplerState g_smp0 : register(s0);
+Texture2D    g_tex1 : register(t1);
+SamplerState g_smp1 : register(s1);
+
+struct SharpenOut {
+	float4 pos : SV_POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+float3 SharpenRgb(float2 uv, float strength)
+{
+	uint tw = 1u, th = 1u;
+	g_tex0.GetDimensions(tw, th);
+	const float2 texel = 1.0f / float2(tw, th);
+	const float3 c = g_tex0.Sample(g_smp0, uv).rgb;
+	const float3 l = g_tex0.Sample(g_smp0, uv + float2(-texel.x, 0.0f)).rgb;
+	const float3 r = g_tex0.Sample(g_smp0, uv + float2( texel.x, 0.0f)).rgb;
+	const float3 t = g_tex0.Sample(g_smp0, uv + float2(0.0f, -texel.y)).rgb;
+	const float3 b = g_tex0.Sample(g_smp0, uv + float2(0.0f,  texel.y)).rgb;
+	const float3 blur = (l + r + t + b) * 0.25f;
+	return saturate(c + (c - blur) * strength);
+}
+
+// Same per-channel 256-entry lookup PsBlitGamma uses, so sharpening only changes what happens before it.
+float4 GammaLut(float3 rgb)
+{
+	const float3 u = saturate(rgb) * (255.0f / 256.0f) + (0.5f / 256.0f);
+	return float4(g_tex1.SampleLevel(g_smp1, float2(u.r, 0.5f), 0.0f).r,
+	              g_tex1.SampleLevel(g_smp1, float2(u.g, 0.5f), 0.0f).g,
+	              g_tex1.SampleLevel(g_smp1, float2(u.b, 0.5f), 0.0f).b,
+	              1.0f);
+}
+
+float4 PsBlitSharpenLow(SharpenOut inp)  : SV_TARGET { return GammaLut(SharpenRgb(inp.uv, 0.25f)); }
+float4 PsBlitSharpenMed(SharpenOut inp)  : SV_TARGET { return GammaLut(SharpenRgb(inp.uv, 0.50f)); }
+float4 PsBlitSharpenHigh(SharpenOut inp) : SV_TARGET { return GammaLut(SharpenRgb(inp.uv, 0.80f)); }
+)";
+
 bool FfpShaders::Init(ID3D11Device *dev)
 {
 	if (!dev) return false;
@@ -991,9 +1034,27 @@ void FfpShaders::Shutdown()
 	if (psBlit)             { psBlit->Release();             psBlit              = nullptr; }
 	if (psBlitOpaque)       { psBlitOpaque->Release();       psBlitOpaque        = nullptr; }
 	if (psBlitGamma)        { psBlitGamma->Release();        psBlitGamma         = nullptr; }
+	for (auto *&ps : psBlitSharpen) if (ps) { ps->Release(); ps = nullptr; }
 	if (psResolveMsaa)      { psResolveMsaa->Release();      psResolveMsaa       = nullptr; }
 	if (psSolid)            { psSolid->Release();            psSolid             = nullptr; }
 	if (psHudComp)          { psHudComp->Release();          psHudComp           = nullptr; }
+}
+
+bool EnsureBlitSharpen(ID3D11Device *dev, FfpShaders &sh)
+{
+	if (!dev) return false;
+	static const char *const kEntries[3] = { "PsBlitSharpenLow", "PsBlitSharpenMed", "PsBlitSharpenHigh" };
+	const size_t len = sizeof(kBlitSharpenHlsl) - 1;
+	for (uint32_t i = 0u; i < 3u; ++i) {
+		if (sh.psBlitSharpen[i]) continue;
+		std::vector<uint8_t> dxbc;
+		if (!CompileHlsl(kBlitSharpenHlsl, len, kEntries[i], "ps_5_0", dxbc)) return false;
+		if (FAILED(dev->CreatePixelShader(dxbc.data(), dxbc.size(), nullptr, &sh.psBlitSharpen[i]))) {
+			sh.psBlitSharpen[i] = nullptr;
+			return false;
+		}
+	}
+	return true;
 }
 
 ID3D11PixelShader *SelectFastFfpPs(const FfpShaders &sh, uint32_t ffpStageCnt, bool hasTex0,

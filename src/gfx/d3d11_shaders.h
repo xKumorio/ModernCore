@@ -36,6 +36,7 @@ struct FfpShaders {
 	ID3D11PixelShader   *psBlit          = nullptr;
 	ID3D11PixelShader   *psBlitOpaque    = nullptr;
 	ID3D11PixelShader   *psBlitGamma     = nullptr;
+	ID3D11PixelShader   *psBlitSharpen[3] = {}; // low/medium/high, compiled only when FinalBlitSharpen is on
 	ID3D11PixelShader   *psResolveMsaa   = nullptr;
 	ID3D11PixelShader   *psSolid         = nullptr;
 	ID3D11PixelShader   *psHudComp       = nullptr;
@@ -120,5 +121,9 @@ inline D3DMATRIX BuildCamRelRevZViewProj(const D3DMATRIX &v, const D3DMATRIX &p,
 	}
 	return out;
 }
+
+
+// Compiled on first use so a default install pays neither the HLSL compile nor the shader objects.
+bool EnsureBlitSharpen(ID3D11Device *dev, FfpShaders &sh);
 
 } // namespace mc::gfx

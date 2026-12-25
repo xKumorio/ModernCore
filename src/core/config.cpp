@@ -611,6 +611,8 @@ void LoadConfig()
 	g_cfg.hiZCulling        = getBool(L"HiZCulling", "HiZCulling", 1);
 	g_cfg.ambientOcclusion  = static_cast<uint32_t>(readIniInt(L"AmbientOcclusion", "AmbientOcclusion", 0));
 	if (g_cfg.ambientOcclusion > 2u) g_cfg.ambientOcclusion = 2u;
+	g_cfg.sharpenBlit       = static_cast<uint32_t>(readIniInt(L"SharpenBlit", "SharpenBlit", 0));
+	if (g_cfg.sharpenBlit > 3u) g_cfg.sharpenBlit = 3u;
 	g_cfg.shaderFog         = getBool(L"ShaderFog", "ShaderFog", 1);
 	g_cfg.decoupledTick     = getBool(L"DecoupledTick", "DecoupledTick", 1);
 	g_cfg.rawInput1000Hz    = getBool(L"RawInput1000Hz", "RawInput1000Hz", 1);
