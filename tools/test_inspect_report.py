@@ -171,10 +171,12 @@ class InspectTests(unittest.TestCase):
             "readback of 8192x8192 fmt=0x15 needs a 256 MB conversion copy with 128 MB of address space left, refusing\n"
             "vertex buffer lock: 3584 MB CPU mirror with 512 MB of address space left, refusing\n"
             "texture refused: 20000x20000 is past the advertised 16384x16384 caps\n"
+            "vertex buffer refused: len=4294967280 does not fit the 16-byte alignment\n"
+            "FrameCmdBuffer::AllocArena overflow (bytes=65536, used=1048576)\n"
         )
         found = report.summarize(text)["refusals"]
-        self.assertEqual(found["count"], 4)
-        self.assertEqual(found["kinds"], {"address_space": 3, "caps": 1})
+        self.assertEqual(found["count"], 6)
+        self.assertEqual(found["kinds"], {"address_space": 3, "caps": 1, "alignment": 1, "arena_overflow": 1})
         self.assertIn("16384x16384", found["first"])
 
     def test_note_that_mentions_refusing_is_not_a_refusal(self):

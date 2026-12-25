@@ -399,10 +399,16 @@ REFUSAL_KINDS = (
     ("caps", "past the advertised"),
     ("address_space", "address space left"),
     ("cpu_size", "no representable CPU size"),
+    ("alignment", "does not fit the 16-byte alignment"),
+    ("arena_overflow", "AllocArena overflow"),
 )
-# A line only counts when it carries a size, format, or CPU mirror detail, so a reporter's note ("textures kept
-# refusing to load") cannot end up in the summary that promises not to print notes.
-REFUSAL_DETAIL = re.compile(r"fmt=0x[0-9A-Fa-f]+|\b\d{1,5}x\d{1,5}\b|\b\d+ MB CPU mirror\b")
+# Every line that means "the bridge declined to do this" starts with one of these; the arena overflow is worded
+# differently because it is a drop, not a refusal, and it still explains a command that never reached the GPU.
+REFUSAL_TRIGGERS = ("refusing", "refused:", "AllocArena overflow")
+# A line only counts when it carries a size, format, length or CPU mirror detail, so a reporter's note ("textures
+# kept refusing to load") cannot end up in the summary that promises not to print notes.
+REFUSAL_DETAIL = re.compile(r"fmt=0x[0-9A-Fa-f]+|\b\d{1,5}x\d{1,5}\b|\b\d+ MB CPU mirror\b"
+                            r"|\blen=\d+|\bbytes=\d+")
 
 
 def refusals(text):
@@ -410,7 +416,7 @@ def refusals(text):
     kinds = {}
     first = None
     for line in (text or "").splitlines():
-        if "refusing" not in line and "refused:" not in line:
+        if not any(trigger in line for trigger in REFUSAL_TRIGGERS):
             continue
         if not REFUSAL_DETAIL.search(line):
             continue
