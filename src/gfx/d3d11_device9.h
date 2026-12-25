@@ -505,6 +505,7 @@ public:
 		uint16_t                  smpMask[kSamplerCount]   = {}; // sampler state bits by stage
 		uint32_t                  texMask      = 0;
 		uint8_t                   vbMask       = 0;  // streams 0..3
+		uint16_t                  streamFreqMask = 0; // streams 0..15 with a recorded divider
 		uint8_t                   xfMask       = 0;  // bit0=W, 1=V, 2=P, 3..6=Tex0..3
 		uint8_t                   lightMask    = 0;  // lights 0..7
 		uint8_t                   lightEnMask  = 0;  // light enable 0..7
@@ -534,6 +535,7 @@ public:
 		D11VertexBuffer9         *vb[4]        = {};
 		UINT                      vbOff[4]     = {};
 		UINT                      vbStride[4]  = {};
+		uint32_t                  streamFreq[kStreamFreqStreams] = {}; // 0 = never set, i.e. divider 1
 		D11IndexBuffer9          *ib           = nullptr;
 		D11VertexDecl9           *vdecl        = nullptr;
 		DWORD                     fvf          = 0;
