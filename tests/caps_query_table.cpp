@@ -48,6 +48,40 @@ int main()
 	             CapsQueryTable::kSlots * 2u + 1u, CapsQueryTable::kSlots * 2u + 2u }, last)) ok = false;
 	if (last.quality != CapsQueryTable::kSlots * 2u - 1u) ok = false;
 
+	// Two keys on the same index are both kept: with one slot per index they evicted each other, and an
+	// alternating pair (the per-draw "is this multisample format available" pattern) missed every call.
+	{
+		const CapsQueryKey first{ 3u, 0u, 1u, 21u, 1u, 8u };
+		CapsQueryKey second = first;
+		bool collided = false;
+		for (uint32_t ms = 0u; ms < 4096u; ++ms) {
+			CapsQueryKey probe = first;
+			probe.e = ms;
+			if (probe == first) continue;
+			if (CapsQueryTable::SlotOf(probe) != CapsQueryTable::SlotOf(first)) continue;
+			second = probe;
+			collided = true;
+			break;
+		}
+		if (!collided) { std::fprintf(stderr, "caps_query_table: no colliding pair\n"); return 1; }
+		CapsQueryTable pair;
+		pair.Insert(first, { 1, 11u });
+		pair.Insert(second, { 2, 22u });
+		for (int i = 0; i < 8; ++i) {
+			CapsQueryResult ra{}, rb{};
+			if (!pair.Find(first, ra) || ra.hr != 1 || ra.quality != 11u) ok = false;
+			if (!pair.Find(second, rb) || rb.hr != 2 || rb.quality != 22u) ok = false;
+			pair.Insert(first, { 1, 11u });
+			pair.Insert(second, { 2, 22u });
+		}
+		// A third colliding key is still stored on its own turn.
+		CapsQueryKey third = second;
+		third.kind = second.kind + 1u;
+		pair.Insert(third, { 3, 33u });
+		CapsQueryResult rc{};
+		if (!pair.Find(third, rc) || rc.hr != 3) ok = false;
+	}
+
 	// Slot pressure may evict old keys, but never makes a stale answer appear for a different question.
 	t.Clear();
 	if (t.Find(msKey, out) || t.Find(convKey, out)) ok = false;
