@@ -116,6 +116,44 @@ int main()
 		[&](UINT, D3DDEVTYPE, D3DFORMAT, D3DFORMAT) { ++lostCalls; return D3DERR_NOTAVAILABLE; });
 	if (hrLost != D3DERR_DEVICELOST || hrRec != D3D_OK || hrHit != D3D_OK || lostCalls != 2) ok = false;
 
+	// GetDeviceCaps: a transient driver error must not be cached (it was stored forever, so every later call
+	// returned the failure without asking the driver again). A "not available" answer is still cached.
+	{
+		mc::gfx::D3D9CapsCache capsCache;
+		int capsCalls = 0;
+		D3DCAPS9 got{};
+		const HRESULT hrLost = capsCache.GetDeviceCaps(
+			0u, D3DDEVTYPE_HAL, &got,
+			[&](UINT, D3DDEVTYPE, D3DCAPS9 *caps) {
+				++capsCalls;
+				if (caps) { caps->MaxTextureWidth = 4096u; caps->MaxTextureHeight = 4096u; }
+				return static_cast<HRESULT>(D3DERR_DEVICELOST);
+			});
+		if (hrLost != static_cast<HRESULT>(D3DERR_DEVICELOST) || capsCalls != 1) ok = false;
+		if (got.MaxTextureWidth != 0u) ok = false; // a failed query must not touch the caller's caps
+
+		const HRESULT hrRecovered = capsCache.GetDeviceCaps(
+			0u, D3DDEVTYPE_HAL, &got,
+			[&](UINT, D3DDEVTYPE, D3DCAPS9 *caps) {
+				++capsCalls;
+				if (caps) { caps->MaxTextureWidth = 8192u; caps->MaxTextureHeight = 8192u; }
+				return static_cast<HRESULT>(D3D_OK);
+			});
+		if (hrRecovered != D3D_OK || capsCalls != 2) ok = false;   // the failure was not cached
+		if (got.MaxTextureWidth != 8192u) ok = false;
+		if ((got.Caps2 & D3DCAPS2_FULLSCREENGAMMA) == 0u) ok = false;
+
+		// The successful answer is cached now: no third driver call.
+		const HRESULT hrHit = capsCache.GetDeviceCaps(
+			0u, D3DDEVTYPE_HAL, &got,
+			[&](UINT, D3DDEVTYPE, D3DCAPS9 *caps) {
+				++capsCalls;
+				if (caps) caps->MaxTextureWidth = 1u;
+				return static_cast<HRESULT>(D3D_OK);
+			});
+		if (hrHit != D3D_OK || capsCalls != 2 || got.MaxTextureWidth != 8192u) ok = false;
+	}
+
 	if (!ok) {
 		std::fprintf(stderr, "caps_query_table: FAIL\n");
 		return 1;
