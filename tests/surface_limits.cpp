@@ -119,6 +119,21 @@ int main()
 	        D3DERR_OUTOFVIDEOMEMORY, "index buffer length that wraps the alignment is refused");
 	Check(ib == nullptr, "a refused index buffer must not hand back a pointer");
 
+	// #400: a length that passes the alignment gate but cannot be mirrored in a 32-bit process must be refused at
+	// lock time. 0xFFFFFFF0 is the last length AlignUp16Fits accepts, CreateBuffer cannot allocate it, the object
+	// stays CPU-backed, and the mirror growth used to terminate the process under /EHs-c-.
+	IDirect3DVertexBuffer9 *huge = nullptr;
+	if (SUCCEEDED(dev->CreateVertexBuffer(0xFFFFFFF0u, 0, 0, D3DPOOL_MANAGED, &huge, nullptr)) && huge) {
+		void *hugePtr = reinterpret_cast<void *>(static_cast<uintptr_t>(1));
+		CheckHr(huge->Lock(0, 0, &hugePtr, 0), D3DERR_OUTOFVIDEOMEMORY,
+		        "a 4 GB CPU mirror is refused at lock time");
+		Check(hugePtr == nullptr, "a refused lock must not hand back a pointer");
+		huge->Release();
+	} else {
+		Check(false, "a huge vertex buffer keeps the CPU-backed fallback D3D9 documents");
+		if (huge) huge->Release();
+	}
+
 	// Positive controls: the guard must not eat ordinary sizes, and the CPU mirror must still size correctly.
 	CheckHr(dev->CreateVertexBuffer(1024u, D3DUSAGE_DYNAMIC, 0, D3DPOOL_DEFAULT, &vb, nullptr), D3D_OK,
 	        "an ordinary dynamic vertex buffer is created");
