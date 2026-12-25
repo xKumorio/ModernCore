@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_device9.h"
 #include "d3d9_index_format.h"
+#include "d3d9_decl_limit.h"
 #include "d3d11_formats.h"
 #include "d3d11_shaders.h"
 #include "front_buffer.h"
@@ -702,6 +703,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateVertexDeclaration(CONST D3DVE
                                                                      IDirect3DVertexDeclaration9 **pp)
 {
 	if (!pp || !elems) return D3DERR_INVALIDCALL;
+	// No D3DDECL_END() inside the window the constructor scans: it used to copy whatever memory followed the
+	// caller's array into an input layout that describes data nobody wrote.
+	if (VertexDeclElementCount(elems, kMaxVertexDeclElements) == 0u) return D3DERR_INVALIDCALL;
 	*pp = new D11VertexDecl9(this, elems);
 	return D3D_OK;
 }
