@@ -6,6 +6,8 @@
 #include <string.h>
 #include <windows.h>
 
+#include "caps_query_table.h"
+
 namespace mc::gfx {
 
 // Thread-safe immutable adapter/format capability cache for ProxyDirect3D9.
@@ -69,6 +71,66 @@ public:
 		return hr;
 	}
 
+	// CheckDeviceMultiSampleType / CheckDeviceFormatConversion / CheckDepthStencilMatch: same idea as the two
+	// caches above, but keyed by the full argument tuple (a mod asking per texture must not hit d3d9.dll).
+	template <class QueryFn>
+	HRESULT CheckDeviceMultiSampleType(UINT adapter, D3DDEVTYPE devType, D3DFORMAT surfaceFmt, BOOL windowed,
+	                                   D3DMULTISAMPLE_TYPE msType, DWORD *qualityLevels, QueryFn &&query)
+	{
+		const CapsQueryKey key{ 0u, adapter, static_cast<uint32_t>(devType), static_cast<uint32_t>(surfaceFmt),
+		                        windowed ? 1u : 0u, static_cast<uint32_t>(msType) };
+		AcquireSRWLockShared(&m_lock);
+		CapsQueryResult cached{};
+		const bool hit = m_queries.Find(key, cached);
+		ReleaseSRWLockShared(&m_lock);
+		if (hit) {
+			if (qualityLevels) *qualityLevels = cached.quality;
+			return static_cast<HRESULT>(cached.hr);
+		}
+		DWORD levels = 0u;
+		const HRESULT hr = query(adapter, devType, surfaceFmt, windowed, msType, &levels);
+		AcquireSRWLockExclusive(&m_lock);
+		m_queries.Insert(key, CapsQueryResult{ static_cast<int32_t>(hr), levels });
+		ReleaseSRWLockExclusive(&m_lock);
+		if (qualityLevels) *qualityLevels = levels;
+		return hr;
+	}
+
+	template <class QueryFn>
+	HRESULT CheckDeviceFormatConversion(UINT adapter, D3DDEVTYPE devType, D3DFORMAT srcFmt, D3DFORMAT dstFmt, QueryFn &&query)
+	{
+		const CapsQueryKey key{ 1u, adapter, static_cast<uint32_t>(devType), static_cast<uint32_t>(srcFmt),
+		                        static_cast<uint32_t>(dstFmt), 0u };
+		AcquireSRWLockShared(&m_lock);
+		CapsQueryResult cached{};
+		const bool hit = m_queries.Find(key, cached);
+		ReleaseSRWLockShared(&m_lock);
+		if (hit) return static_cast<HRESULT>(cached.hr);
+		const HRESULT hr = query(adapter, devType, srcFmt, dstFmt);
+		AcquireSRWLockExclusive(&m_lock);
+		m_queries.Insert(key, CapsQueryResult{ static_cast<int32_t>(hr), 0u });
+		ReleaseSRWLockExclusive(&m_lock);
+		return hr;
+	}
+
+	template <class QueryFn>
+	HRESULT CheckDepthStencilMatch(UINT adapter, D3DDEVTYPE devType, D3DFORMAT adapterFmt, D3DFORMAT rtFmt,
+	                               D3DFORMAT dsFmt, QueryFn &&query)
+	{
+		const CapsQueryKey key{ 2u, adapter, static_cast<uint32_t>(devType), static_cast<uint32_t>(adapterFmt),
+		                        static_cast<uint32_t>(rtFmt), static_cast<uint32_t>(dsFmt) };
+		AcquireSRWLockShared(&m_lock);
+		CapsQueryResult cached{};
+		const bool hit = m_queries.Find(key, cached);
+		ReleaseSRWLockShared(&m_lock);
+		if (hit) return static_cast<HRESULT>(cached.hr);
+		const HRESULT hr = query(adapter, devType, adapterFmt, rtFmt, dsFmt);
+		AcquireSRWLockExclusive(&m_lock);
+		m_queries.Insert(key, CapsQueryResult{ static_cast<int32_t>(hr), 0u });
+		ReleaseSRWLockExclusive(&m_lock);
+		return hr;
+	}
+
 private:
 	static constexpr uint32_t kMaxCapsEntries = 8u;
 	static constexpr uint32_t kFormatSlots    = 128u;
@@ -110,6 +172,7 @@ private:
 	uint32_t    m_capsCount = 0;
 	CapsEntry   m_caps[kMaxCapsEntries]{};
 	FormatEntry m_formats[kFormatSlots]{};
+	CapsQueryTable m_queries;
 };
 
 // Per-device cached D3DCAPS9 snapshot invalidated on Reset / device-loss recovery.

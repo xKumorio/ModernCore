@@ -752,9 +752,12 @@ public:
 		LogUnmappedFormat("CheckDeviceFormat", cf, UnmappedFormatAction::RefuseCapability);
 		return D3DERR_NOTAVAILABLE;
 	}
-	HRESULT STDMETHODCALLTYPE CheckDeviceMultiSampleType(UINT a, D3DDEVTYPE t, D3DFORMAT sf, BOOL w, D3DMULTISAMPLE_TYPE ms, DWORD *ql) override { return m_real->CheckDeviceMultiSampleType(a, t, sf, w, ms, ql); }
-	HRESULT STDMETHODCALLTYPE CheckDepthStencilMatch(UINT a, D3DDEVTYPE t, D3DFORMAT af, D3DFORMAT rf, D3DFORMAT df) override { return m_real->CheckDepthStencilMatch(a, t, af, rf, df); }
-	HRESULT STDMETHODCALLTYPE CheckDeviceFormatConversion(UINT a, D3DDEVTYPE t, D3DFORMAT sf, D3DFORMAT tf) override { return m_real->CheckDeviceFormatConversion(a, t, sf, tf); }
+	HRESULT STDMETHODCALLTYPE CheckDeviceMultiSampleType(UINT a, D3DDEVTYPE t, D3DFORMAT sf, BOOL w, D3DMULTISAMPLE_TYPE ms, DWORD *ql) override
+	{ return m_capsCache.CheckDeviceMultiSampleType(a, t, sf, w, ms, ql, [&](auto... v) { return m_real->CheckDeviceMultiSampleType(v...); }); }
+	HRESULT STDMETHODCALLTYPE CheckDepthStencilMatch(UINT a, D3DDEVTYPE t, D3DFORMAT af, D3DFORMAT rf, D3DFORMAT df) override
+	{ return m_capsCache.CheckDepthStencilMatch(a, t, af, rf, df, [&](auto... v) { return m_real->CheckDepthStencilMatch(v...); }); }
+	HRESULT STDMETHODCALLTYPE CheckDeviceFormatConversion(UINT a, D3DDEVTYPE t, D3DFORMAT sf, D3DFORMAT tf) override
+	{ return m_capsCache.CheckDeviceFormatConversion(a, t, sf, tf, [&](auto... v) { return m_real->CheckDeviceFormatConversion(v...); }); }
 	HRESULT STDMETHODCALLTYPE GetDeviceCaps(UINT a, D3DDEVTYPE t, D3DCAPS9 *c) override { return m_capsCache.GetDeviceCaps(a, t, c, [&](UINT ad, D3DDEVTYPE dt, D3DCAPS9 *o) { return m_real->GetDeviceCaps(ad, dt, o); }); }
 	HMONITOR STDMETHODCALLTYPE GetAdapterMonitor(UINT a) override { return m_real->GetAdapterMonitor(a); }
 
