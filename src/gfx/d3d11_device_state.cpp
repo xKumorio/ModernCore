@@ -5,6 +5,7 @@
 #include "d3d9_fvf.h"
 #include "d3d9_scissor_rect.h"
 #include "d3d9_shader_const_range.h"
+#include "d3d9_stage_limit.h"
 #include "d3d9_state_slot.h"
 #include "d3d9_transform_state.h"
 #include "d3d9_surface_usage.h"
@@ -689,7 +690,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetTexture(DWORD stage, IDirect3DBa
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetTextureStageState(DWORD stage, D3DTEXTURESTAGESTATETYPE type, DWORD val)
 {
 	const uint32_t t = static_cast<uint32_t>(type);
-	if (!IsValidTextureStageStateSlot(stage, t, 4u)) return D3DERR_INVALIDCALL;
+	if (!IsValidTextureStageStateSlot(stage, t, kTextureBlendStages)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	if (m_recordingSb) {
 		m_recordingSb->Snap().tss[stage][t] = val;
@@ -707,7 +708,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetTextureStageState(DWORD stage, D
 {
 	if (!val) return D3DERR_INVALIDCALL;
 	const uint32_t t = static_cast<uint32_t>(type);
-	if (!IsValidTextureStageStateSlot(stage, t, 4u)) return D3DERR_INVALIDCALL;
+	if (!IsValidTextureStageStateSlot(stage, t, kTextureBlendStages)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	*val = m_tss[stage][t];
 	return D3D_OK;

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_caps_fill.h"
+#include "d3d9_stage_limit.h"
 
 #include <string.h>
 
@@ -11,7 +12,7 @@ void ApplyBridgeCapsOverrides(D3DCAPS9 &out, DWORD scanLineCap) noexcept
 	out.VertexShaderVersion     = D3DVS_VERSION(3, 0);
 	out.PixelShaderVersion      = D3DPS_VERSION(3, 0);
 	out.MaxSimultaneousTextures = 8;
-	out.MaxTextureBlendStages   = 4;
+	out.MaxTextureBlendStages   = kTextureBlendStages;
 	out.MaxActiveLights         = 8;
 	out.NumSimultaneousRTs = 1; out.MaxStreams = 4;
 	out.Caps = (out.Caps & ~D3DCAPS_READ_SCANLINE) | scanLineCap;
@@ -41,7 +42,7 @@ void FillFallbackD3D9Caps(D3DCAPS9 &out, DWORD scanLineCap) noexcept
 	                                 D3DPTADDRESSCAPS_CLAMP | D3DPTADDRESSCAPS_BORDER;
 	out.MaxTextureWidth            = 8192;
 	out.MaxTextureHeight           = 8192;
-	out.MaxTextureBlendStages      = 8;
+	out.MaxTextureBlendStages      = kTextureBlendStages;
 	out.MaxSimultaneousTextures    = 8;
 	out.MaxActiveLights            = 8;
 	out.MaxUserClipPlanes          = 0;
