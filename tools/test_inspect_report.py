@@ -330,5 +330,31 @@ class ReadbackBurstPaceTests(unittest.TestCase):
             self.assertNotIn(key, result)
 
 
+class FocusFpsTests(unittest.TestCase):
+    def frame(self, dt, focus):
+        return (f"[00:00:00.000] [T:9] FRAME id=1 replay=0 dt={dt:.2f} exec=1.00 pres=0.50 gpu=0.81 cmd=12KB "
+                f"paceWait=0.10 focus={focus} paceDepth=0 gpuBound=0\n")
+
+    def test_fps_inside_and_outside_focus(self):
+        text = self.frame(10, 1) * 3 + self.frame(20, 0) * 2 + self.frame(10, 1)
+        found = report.focus_fps(text)
+        self.assertEqual(found["focused_fps"], 100.0)
+        self.assertEqual(found["unfocused_fps"], 50.0)
+        self.assertEqual((found["episodes"], found["longest_unfocused_s"], found["unfocused_s"]), (1, 0.04, 0.04))
+
+    def test_two_episodes_are_counted_separately(self):
+        text = self.frame(20, 0) + self.frame(10, 1) + self.frame(20, 0) + self.frame(20, 0)
+        self.assertEqual(report.focus_fps(text)["episodes"], 2)
+
+    def test_source_still_prints_focus(self):
+        pace = (ROOT / "src/gfx/d3d11_presenter_pace.cpp").read_text(encoding="utf-8", errors="replace")
+        self.assertIn("paceWait=%.2f focus=%d paceDepth=%u gpuBound=%d", pace)
+
+    def test_no_focus_field_adds_no_key(self):
+        with patch.object(report, "identity", return_value={}):
+            result = report.summarize("ModernCore x Forensic Debug Session (30s)\n")
+        self.assertNotIn("focus_fps", result)
+
+
 if __name__ == "__main__":
     unittest.main()

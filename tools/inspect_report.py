@@ -514,6 +514,41 @@ def frame_pace(text):
     return {"frames": len(depths), "pace_depth_max": max(depths), "gpu_bound_frames": gpu_bound}
 
 
+# FRAME carries focus= only with full logging on (/mc log). Time is the running sum of dt, so the result does not
+# depend on wall-clock time or on midnight. An episode is a run of frames with focus=0 (the game window is not active).
+FRAME_FOCUS = re.compile(r"FRAME id=\d+ replay=[01] dt=([\d.]+) .*? focus=([01])(?= |$)", re.M)
+
+
+def focus_fps(text):
+    """Average FPS while the game window is active and while it is not, and how long the inactive stretches last."""
+    focused, unfocused = [0.0, 0], [0.0, 0]
+    episodes, run, longest = 0, 0.0, 0.0
+    for m in FRAME_FOCUS.finditer(text or ""):
+        dt, active = float(m[1]), m[2] == "1"
+        if not 0.0 < dt < 500.0:
+            continue
+        bucket = focused if active else unfocused
+        bucket[0] += dt
+        bucket[1] += 1
+        if active:
+            longest = max(longest, run)
+            run = 0.0
+        else:
+            if run == 0.0:
+                episodes += 1
+            run += dt
+    longest = max(longest, run)
+    if not focused[1] and not unfocused[1]:
+        return {}
+    result = {"episodes": episodes, "longest_unfocused_s": round(longest / 1000.0, 2),
+              "unfocused_s": round(unfocused[0] / 1000.0, 2)}
+    if focused[1]:
+        result["focused_fps"] = round(1000.0 * focused[1] / focused[0], 1)
+    if unfocused[1]:
+        result["unfocused_fps"] = round(1000.0 * unfocused[1] / unfocused[0], 1)
+    return result
+
+
 def summarize(text, archive=None, at=None):
     # The engine writes CRLF (log.cpp). Read from a file, Python already turns it into LF; from a zip or bytes it does
     # not, and then every ^...$ pattern in this file (MC_*, SLOW_READBACK, FRAME) silently misses its line.
@@ -549,6 +584,9 @@ def summarize(text, archive=None, at=None):
                        ("frame_pace", frame_pace(text))):
         if found:
             result[key] = found
+    focus = focus_fps(text)
+    if focus:
+        result["focus_fps"] = focus
     if samples:
         # The count is a snapshot, whereas SimHz covers the preceding interval.
         result["rigid_snapshots"] = {}
