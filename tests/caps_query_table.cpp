@@ -122,14 +122,14 @@ int main()
 		mc::gfx::D3D9CapsCache capsCache;
 		int capsCalls = 0;
 		D3DCAPS9 got{};
-		const HRESULT hrLost = capsCache.GetDeviceCaps(
+		const HRESULT hrCapsLost = capsCache.GetDeviceCaps(
 			0u, D3DDEVTYPE_HAL, &got,
 			[&](UINT, D3DDEVTYPE, D3DCAPS9 *caps) {
 				++capsCalls;
 				if (caps) { caps->MaxTextureWidth = 4096u; caps->MaxTextureHeight = 4096u; }
 				return static_cast<HRESULT>(D3DERR_DEVICELOST);
 			});
-		if (hrLost != static_cast<HRESULT>(D3DERR_DEVICELOST) || capsCalls != 1) ok = false;
+		if (hrCapsLost != static_cast<HRESULT>(D3DERR_DEVICELOST) || capsCalls != 1) ok = false;
 		if (got.MaxTextureWidth != 0u) ok = false; // a failed query must not touch the caller's caps
 
 		const HRESULT hrRecovered = capsCache.GetDeviceCaps(
@@ -144,14 +144,14 @@ int main()
 		if ((got.Caps2 & D3DCAPS2_FULLSCREENGAMMA) == 0u) ok = false;
 
 		// The successful answer is cached now: no third driver call.
-		const HRESULT hrHit = capsCache.GetDeviceCaps(
+		const HRESULT hrCapsHit = capsCache.GetDeviceCaps(
 			0u, D3DDEVTYPE_HAL, &got,
 			[&](UINT, D3DDEVTYPE, D3DCAPS9 *caps) {
 				++capsCalls;
 				if (caps) caps->MaxTextureWidth = 1u;
 				return static_cast<HRESULT>(D3D_OK);
 			});
-		if (hrHit != D3D_OK || capsCalls != 2 || got.MaxTextureWidth != 8192u) ok = false;
+		if (hrCapsHit != D3D_OK || capsCalls != 2 || got.MaxTextureWidth != 8192u) ok = false;
 	}
 
 	if (!ok) {

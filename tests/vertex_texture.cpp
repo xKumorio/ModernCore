@@ -123,11 +123,12 @@ int main()
 	dev->SetVertexShader(vs);
 	dev->SetFVF(D3DFVF_XYZ | D3DFVF_TEX1);
 	dev->SetTexture(D3DDMAPSAMPLER, nullptr);
-	dev->SetTexture(16u, nullptr);
+	Check(dev->SetTexture(16u, nullptr) == D3DERR_INVALIDCALL, "oob set texture stage");
 	{
-		IDirect3DBaseTexture9 *oobTex = nullptr;
+		IDirect3DBaseTexture9 *oobTex = reinterpret_cast<IDirect3DBaseTexture9 *>(static_cast<uintptr_t>(0xDEADBEEFu));
 		DWORD oobVal = 0xDEADBEEFu;
-		Check(SUCCEEDED(dev->GetTexture(16u, &oobTex)) && oobTex == nullptr, "oob texture stage");
+		Check(dev->GetTexture(16u, &oobTex) == D3DERR_INVALIDCALL &&
+		      oobTex == reinterpret_cast<IDirect3DBaseTexture9 *>(static_cast<uintptr_t>(0xDEADBEEFu)), "oob texture stage");
 		Check(dev->GetSamplerState(16u, D3DSAMP_ADDRESSU, &oobVal) == D3DERR_INVALIDCALL && oobVal == 0xDEADBEEFu, "oob sampler stage");
 	}
 	CheckStage(dev, D3DVERTEXTEXTURESAMPLER0, t, D3DTADDRESS_CLAMP);

@@ -35,7 +35,7 @@ inline const char *D3D9IgnoredCallNote(D3D9IgnoredCall call)
 	case D3D9IgnoredCall::kSetRenderTargetMrt:
 		return "SetRenderTarget(idx >= 1) is unsupported - NumSimultaneousRTs is 1";
 	case D3D9IgnoredCall::kSetStreamSourceFreq:
-		return "SetStreamSourceFreq(divider != 1) is ignored - D3D9 hardware instancing dividers are not applied";
+		return "SetStreamSourceFreq(bare per-vertex divider > 1) is ignored - D3D11 has no per-vertex frequency divider";
 	case D3D9IgnoredCall::kSetNPatchMode:
 		return "SetNPatchMode(>0) is ignored - N-patch tessellation is not supported";
 	case D3D9IgnoredCall::kDrawPatch:
