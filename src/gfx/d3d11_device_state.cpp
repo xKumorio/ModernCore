@@ -4,6 +4,7 @@
 #include "d3d9_scissor_rect.h"
 #include "d3d9_shader_const_range.h"
 #include "d3d9_state_slot.h"
+#include "d3d9_transform_state.h"
 #include "fvf_blend.h"
 #include "../core/patch.h"
 #include "../core/util_inline.h"
@@ -389,6 +390,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetTransform(D3DTRANSFORMSTATETYPE 
 
 HRESULT ProxyD3D11Device9::SetLiveTransform(D3DTRANSFORMSTATETYPE state, const D3DMATRIX &mat)
 {
+	// D3D9 rejects a transform state that does not exist. Accepting it stored nothing while the caller
+	// kept its own copy, so the two silently disagreed about the world/view/projection matrix.
+	if (!IsValidTransformState(static_cast<uint32_t>(state))) return D3DERR_INVALIDCALL;
 	D3DMATRIX *dst = nullptr;
 	if (state == D3DTS_VIEW)            dst = &m_view;
 	else if (state == D3DTS_PROJECTION) dst = &m_proj;
@@ -412,6 +416,9 @@ HRESULT ProxyD3D11Device9::SetLiveTransform(D3DTRANSFORMSTATETYPE state, const D
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetTransform(D3DTRANSFORMSTATETYPE state, D3DMATRIX *mat)
 {
 	if (!mat) return D3DERR_INVALIDCALL;
+	// An unknown state used to read back as an identity matrix with D3D_OK - the same believable-zero
+	// answer the Get*State getters were fixed for, applied to the transform file.
+	if (!IsValidTransformState(static_cast<uint32_t>(state))) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	if (state == D3DTS_VIEW)            *mat = m_view;
 	else if (state == D3DTS_PROJECTION) *mat = m_proj;
@@ -427,7 +434,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::MultiplyTransform(D3DTRANSFORMSTATE
 	if (!mat) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	D3DMATRIX cur{};
-	GetTransform(state, &cur);
+	const HRESULT hrGet = GetTransform(state, &cur);
+	if (FAILED(hrGet)) return hrGet;
 	const D3DMATRIX next = Mul4x4(*mat, cur);
 	// Unlike SetTransform, D3D9 multiplies the live matrix even while a state block is being recorded.
 	return SetLiveTransform(state, next);
