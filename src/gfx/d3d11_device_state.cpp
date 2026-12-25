@@ -848,7 +848,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetPixelShader(IDirect3DPixelShader
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetVertexShaderConstantF(UINT startReg, CONST float *data, UINT vec4Cnt)
 {
-	if (!data || vec4Cnt == 0 || startReg >= 256u) return D3D_OK;
+	if (!data || vec4Cnt == 0) return D3D_OK;
+	if (!IsValidShaderConstStart(startReg)) return D3DERR_INVALIDCALL; // D3D9 refuses a register past the file
 	ApiLockGuard lock(&m_apiLock);
 	const uint32_t cnt   = ShaderConstSpan(startReg, vec4Cnt);
 	const uint32_t bytes = cnt * 16u;
@@ -878,7 +879,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetVertexShaderConstantF(UINT start
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetPixelShaderConstantF(UINT startReg, CONST float *data, UINT vec4Cnt)
 {
-	if (!data || vec4Cnt == 0 || startReg >= 256u) return D3D_OK;
+	if (!data || vec4Cnt == 0) return D3D_OK;
+	if (!IsValidShaderConstStart(startReg)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	const uint32_t cnt = ShaderConstSpan(startReg, vec4Cnt), bytes = cnt * 16u;
 	if (m_recordingSb) {
@@ -960,7 +962,8 @@ HRESULT ProxyD3D11Device9::SetShaderConstI(bool isPs, UINT start, const int *dat
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetVertexShaderConstantB(UINT start, CONST BOOL *data, UINT count)
 {
-	if (!data || count == 0 || start >= 16u) return D3D_OK;
+	if (!data || count == 0) return D3D_OK;
+	if (!IsValidShaderConstBoolStart(start)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	const UINT cnt = (std::min)(count, 16u - start);
 	if (m_recordingSb) { auto &sn = m_recordingSb->Snap(); for (UINT i = 0; i < cnt; ++i) { const uint16_t b = static_cast<uint16_t>(1u << (start + i)); sn.vsConstBMask |= b; sn.vsConstB = data[i] ? (sn.vsConstB | b) : (sn.vsConstB & ~b); } return D3D_OK; }
@@ -982,7 +985,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetVertexShaderConstantB(UINT start
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetPixelShaderConstantB(UINT start, CONST BOOL *data, UINT count)
 {
-	if (!data || count == 0 || start >= 16u) return D3D_OK;
+	if (!data || count == 0) return D3D_OK;
+	if (!IsValidShaderConstBoolStart(start)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	const UINT cnt = (std::min)(count, 16u - start);
 	if (m_recordingSb) { auto &sn = m_recordingSb->Snap(); for (UINT i = 0; i < cnt; ++i) { const uint16_t b = static_cast<uint16_t>(1u << (start + i)); sn.psConstBMask |= b; sn.psConstB = data[i] ? (sn.psConstB | b) : (sn.psConstB & ~b); } return D3D_OK; }

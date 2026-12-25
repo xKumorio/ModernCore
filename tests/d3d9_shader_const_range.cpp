@@ -2,6 +2,9 @@
 #include "gfx/d3d9_shader_const_range.h"
 #include <cstdio>
 
+using mc::gfx::IsValidShaderConstBoolStart;
+using mc::gfx::IsValidShaderConstStart;
+using mc::gfx::kShaderConstBoolSlots;
 using mc::gfx::kShaderConstVec4Slots;
 using mc::gfx::ShaderConstRangeFits;
 using mc::gfx::ShaderConstSpan;
@@ -37,6 +40,14 @@ int main()
 			ok = false; break;
 		}
 	}
+
+	// Setters must reject a start register past the files as well, not silently succeed.
+	if (!IsValidShaderConstStart(0u) || !IsValidShaderConstStart(kShaderConstVec4Slots - 1u)) ok = false;
+	if (IsValidShaderConstStart(kShaderConstVec4Slots)) ok = false;
+	if (!IsValidShaderConstBoolStart(0u) || !IsValidShaderConstBoolStart(kShaderConstBoolSlots - 1u)) ok = false;
+	if (IsValidShaderConstBoolStart(kShaderConstBoolSlots)) ok = false;
+	// A start that fits but a count that does not is still a caller error for reads (see ShaderConstRangeFits).
+	if (!IsValidShaderConstStart(253u) || ShaderConstRangeFits(253u, 4u)) ok = false;
 
 	if (!ok) { std::printf("d3d9_shader_const_range: FAIL\n"); return 1; }
 	std::printf("d3d9_shader_const_range: OK\n");
