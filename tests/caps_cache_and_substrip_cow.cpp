@@ -71,6 +71,27 @@ int main()
 		Check(cache.CheckDeviceFormat(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE, D3DFMT_A8R8G8B8, queryFmt) == D3D_OK && fmtQueries == 1u, "fmt second A8R8G8B8 hits cache");
 		Check(cache.CheckDeviceFormat(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE, D3DFMT_DXT1, queryFmt) == D3DERR_NOTAVAILABLE && fmtQueries == 2u, "fmt distinct DXT1 misses cache");
 		Check(cache.CheckDeviceFormat(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE, D3DFMT_DXT1, queryFmt) == D3DERR_NOTAVAILABLE && fmtQueries == 2u, "fmt second DXT1 hits cache");
+
+		unsigned msQueries = 0;
+		auto queryMs = [&](UINT, D3DDEVTYPE, D3DFORMAT, BOOL, D3DMULTISAMPLE_TYPE, DWORD *lv) -> HRESULT {
+			++msQueries;
+			if (lv) *lv = 8u;
+			return D3D_OK;
+		};
+		DWORD lv1 = 0u, lv2 = 0u;
+		Check(cache.CheckDeviceMultiSampleType(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, TRUE, D3DMULTISAMPLE_4_SAMPLES, &lv1, queryMs) == D3D_OK && msQueries == 1u && lv1 == 8u, "msaa first query reports quality");
+		Check(cache.CheckDeviceMultiSampleType(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, TRUE, D3DMULTISAMPLE_4_SAMPLES, &lv2, queryMs) == D3D_OK && msQueries == 1u && lv2 == 8u, "msaa second query hits cache");
+
+		// A TDR can leave the driver with fewer formats / MSAA levels, so Reset drops adapter-level answers too.
+		cache.Invalidate();
+		Check(cache.CheckDeviceMultiSampleType(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, TRUE, D3DMULTISAMPLE_4_SAMPLES, &lv2, queryMs) == D3D_OK && msQueries == 2u, "msaa refills after Invalidate");
+		D3DCAPS9 cAfter{};
+		Check(SUCCEEDED(cache.GetDeviceCaps(0, D3DDEVTYPE_HAL, &cAfter, queryCaps)) && capsQueries == 4u, "caps refill after Invalidate");
+		Check(cache.CheckDeviceFormat(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE, D3DFMT_A8R8G8B8, queryFmt) == D3D_OK && fmtQueries == 3u, "fmt refill after Invalidate");
+		// The device holds only IDirect3D9, so Reset reaches the live cache through this hook.
+		Check(ActiveD3D9CapsCachePtr() == &cache, "cache registers itself for Reset invalidation");
+		InvalidateActiveD3D9CapsCache();
+		Check(SUCCEEDED(cache.GetDeviceCaps(0, D3DDEVTYPE_HAL, &cAfter, queryCaps)) && capsQueries == 5u, "active hook invalidates the live cache");
 	}
 
 	// 2. DeviceCapsCache: caches across calls and invalidates cleanly.

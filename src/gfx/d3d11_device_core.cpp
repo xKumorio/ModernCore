@@ -651,6 +651,7 @@ HRESULT ProxyD3D11Device9::ResetInternal(D3DPRESENT_PARAMETERS *pPP)
 	}
 	if (m_retainedResetFn) m_retainedResetFn();
 	m_deviceCapsCache.Invalidate();
+	mc::gfx::InvalidateActiveD3D9CapsCache();
 	m_resetFailed.store(true, std::memory_order_relaxed); // Stays set if ResetLocked faults.
 	const HRESULT hr = m_resetDispatch.RunLocked(m_apiLock.enabled ? &m_apiLock.cs : nullptr, [&] { return ResetLocked(pPP); });
 	m_resetFailed.store(FAILED(hr), std::memory_order_relaxed);

@@ -10,10 +10,35 @@
 
 namespace mc::gfx {
 
+class D3D9CapsCache;
+
+// The device only holds IDirect3D9, so Reset and device-loss recovery reach the live cache through this hook.
+inline D3D9CapsCache *&ActiveD3D9CapsCachePtr() noexcept
+{
+	static D3D9CapsCache *active = nullptr;
+	return active;
+}
+
 // Thread-safe immutable adapter/format capability cache for ProxyDirect3D9.
 // Eliminates repeated d3d9.dll -> kernel round-trips when d3dx9_*.dll creates textures or fonts (#258 / #398209).
 class D3D9CapsCache {
 public:
+	D3D9CapsCache() noexcept { ActiveD3D9CapsCachePtr() = this; }
+	~D3D9CapsCache() noexcept { if (ActiveD3D9CapsCachePtr() == this) ActiveD3D9CapsCachePtr() = nullptr; }
+	D3D9CapsCache(const D3D9CapsCache &) = delete;
+	D3D9CapsCache &operator=(const D3D9CapsCache &) = delete;
+
+	// Reset / device-loss recovery drops adapter-level answers as well: after a TDR the driver can come back
+	// with fewer formats or MSAA levels, and a stale "yes" makes the game recreate resources that now fail.
+	void Invalidate() noexcept
+	{
+		AcquireSRWLockExclusive(&m_lock);
+		m_capsCount = 0u;
+		for (auto &f : m_formats) f.valid = false;
+		m_queries.Clear();
+		ReleaseSRWLockExclusive(&m_lock);
+	}
+
 	template <class QueryFn>
 	HRESULT GetDeviceCaps(UINT adapter, D3DDEVTYPE devType, D3DCAPS9 *outCaps, QueryFn &&query)
 	{
@@ -186,6 +211,11 @@ private:
 	FormatEntry m_formats[kFormatSlots]{};
 	CapsQueryTable m_queries;
 };
+
+inline void InvalidateActiveD3D9CapsCache() noexcept
+{
+	if (D3D9CapsCache *active = ActiveD3D9CapsCachePtr()) active->Invalidate();
+}
 
 // Per-device cached D3DCAPS9 snapshot invalidated on Reset / device-loss recovery.
 class DeviceCapsCache {
