@@ -4,6 +4,7 @@
 #include "d3d9_rt_copy.h"
 #include "d3d9_multisample.h"
 #include "d3d9_decl_limit.h"
+#include "d3d9_dim_limit.h"
 #include "d3d11_formats.h"
 #include "d3d11_shaders.h"
 #include "front_buffer.h"
@@ -83,6 +84,19 @@ size_t CountShaderDwords(const DWORD *func)
 
 } // namespace
 
+// GetDeviceCaps advertises kMaxTextureDim for MaxTextureWidth/Height, so a bigger surface or texture is
+// D3DERR_INVALIDCALL in D3D9 as well. Accepting one used to cost real memory: an offscreen plain surface
+// sizes its CPU backing with pitch * height, so 20000x20000 A8R8G8B8 reserved 1.6 GB and 65536x65540
+// wrapped that product to 1 MB, leaving a buffer the game then wrote past.
+static HRESULT RejectOversizeDim(const char *what, UINT w, UINT h)
+{
+	if (!mc::gfx::IsOversizeDim(w, h)) return D3D_OK;
+	if (ShouldLogAnomaly(Diag().texCreateFail, 32u))
+		LogWarn("%s refused: %ux%u is past the advertised %ux%u caps", what, w, h,
+		        static_cast<unsigned>(mc::gfx::kMaxTextureDim), static_cast<unsigned>(mc::gfx::kMaxTextureDim));
+	return D3DERR_INVALIDCALL;
+}
+
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT levels, DWORD usage,
                                                            D3DFORMAT fmt, D3DPOOL pool,
                                                            IDirect3DTexture9 **pp, HANDLE *pShared)
@@ -135,6 +149,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 		sharedTex->Release();
 		return D3D_OK;
 	}
+	if (const HRESULT dimHr = RejectOversizeDim("CreateTexture", w, h); FAILED(dimHr)) return dimHr;
 
 	const bool isRT  = (usage & D3DUSAGE_RENDERTARGET) != 0, isDS = (usage & D3DUSAGE_DEPTHSTENCIL) != 0;
 	const FormatInfo fi = GetFormatInfo(fmt, isRT, w, h);
@@ -242,6 +257,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateCubeTexture(UINT edge, UINT l
 	auto &loss = m_presenter.TextureLoss();
 
 	if (edge == 0) edge = 1;
+	if (const HRESULT dimHr = RejectOversizeDim("CreateCubeTexture", edge, edge); FAILED(dimHr)) return dimHr;
 	const bool isRT = (usage & D3DUSAGE_RENDERTARGET) != 0;
 	const FormatInfo fi = GetFormatInfo(fmt, isRT, edge, edge);
 	if (!fi.isKnown && fmt != D3DFMT_UNKNOWN) {
@@ -292,87 +308,6 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateCubeTexture(UINT edge, UINT l
 	return D3D_OK;
 }
 
-HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateVertexBuffer(UINT len, DWORD usage, DWORD fvf,
-                                                                D3DPOOL pool, IDirect3DVertexBuffer9 **pp, HANDLE *pShared)
-{
-	if (!pp) return D3DERR_INVALIDCALL;
-	*pp = nullptr;
-	if (pShared && !*pShared) return D3DERR_INVALIDCALL;
-	ID3D11Device *dev = m_presenter.Device();
-	if (!dev && !m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
-
-	if (len == 0) len = 64u;
-	const bool isDyn = (usage & D3DUSAGE_DYNAMIC) != 0;
-	D3D11_BUFFER_DESC bd{};
-	bd.ByteWidth      = (len + 15u) & ~15u;
-	bd.Usage          = isDyn ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_DEFAULT;
-	bd.BindFlags      = D3D11_BIND_VERTEX_BUFFER;
-	bd.CPUAccessFlags = isDyn ? D3D11_CPU_ACCESS_WRITE : 0u;
-
-	auto &loss = m_presenter.TextureLoss();
-	ID3D11Buffer *buf = nullptr;
-	if (dev && !m_presenter.IsDeviceRemoved()) {
-		const HRESULT hr = dev->CreateBuffer(&bd, nullptr, &buf);
-		if (FullLogOn()) FullLog("VB_CREATE bytes=%u usage=0x%X pool=%u hr=0x%08X", len, static_cast<unsigned>(usage), static_cast<unsigned>(pool), static_cast<unsigned>(hr));
-		if (FAILED(hr) || !buf) {
-			if (!loss.Observe(dev, hr) && hr != E_OUTOFMEMORY)
-				return D3DERR_OUTOFVIDEOMEMORY;
-			buf = nullptr;
-		}
-	}
-	if (!buf) {
-		// Real D3D9 permits creating/locking buffers while lost (e.g. RenderWare __rpD3D9SkinGeometryReinstance
-		// dereferences the locked VB without null checks). Keep a CPU-backed buffer and materialize it on Reset().
-		*pp = new D11VertexBuffer9(this, nullptr, len, usage, fvf, pool);
-		return D3D_OK;
-	}
-
-	*pp = new D11VertexBuffer9(this, buf, len, usage, fvf, pool);
-	buf->Release();
-	return D3D_OK;
-}
-
-HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateIndexBuffer(UINT len, DWORD usage, D3DFORMAT fmt,
-                                                               D3DPOOL pool, IDirect3DIndexBuffer9 **pp, HANDLE *pShared)
-{
-	if (!pp) return D3DERR_INVALIDCALL;
-	*pp = nullptr;
-	// Only INDEX16/INDEX32 exist; DxgiFormat() maps everything else to R16_UINT, so a bogus format
-	// silently became a 16-bit buffer that GetDesc() still reported verbatim.
-	if (!IsD3D9IndexFormat(static_cast<uint32_t>(fmt))) return D3DERR_INVALIDCALL;
-	if (pShared && !*pShared) return D3DERR_INVALIDCALL;
-	ID3D11Device *dev = m_presenter.Device();
-	if (!dev && !m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
-
-	if (len == 0) len = 64u;
-	const bool isDyn = (usage & D3DUSAGE_DYNAMIC) != 0;
-	D3D11_BUFFER_DESC bd{};
-	bd.ByteWidth      = (len + 15u) & ~15u;
-	bd.Usage          = isDyn ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_DEFAULT;
-	bd.BindFlags      = D3D11_BIND_INDEX_BUFFER;
-	bd.CPUAccessFlags = isDyn ? D3D11_CPU_ACCESS_WRITE : 0u;
-
-	auto &loss = m_presenter.TextureLoss();
-	ID3D11Buffer *buf = nullptr;
-	if (dev && !m_presenter.IsDeviceRemoved()) {
-		const HRESULT hr = dev->CreateBuffer(&bd, nullptr, &buf);
-		if (FullLogOn()) FullLog("IB_CREATE bytes=%u usage=0x%X pool=%u hr=0x%08X", len, static_cast<unsigned>(usage), static_cast<unsigned>(pool), static_cast<unsigned>(hr));
-		if (FAILED(hr) || !buf) {
-			if (!loss.Observe(dev, hr) && hr != E_OUTOFMEMORY)
-				return D3DERR_OUTOFVIDEOMEMORY;
-			buf = nullptr;
-		}
-	}
-	if (!buf) {
-		*pp = new D11IndexBuffer9(this, nullptr, len, usage, fmt, pool);
-		return D3D_OK;
-	}
-
-	*pp = new D11IndexBuffer9(this, buf, len, usage, fmt, pool);
-	buf->Release();
-	return D3D_OK;
-}
-
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateRenderTarget(UINT w, UINT h, D3DFORMAT fmt,
                                                                 D3DMULTISAMPLE_TYPE msType, DWORD msQual, BOOL,
                                                                 IDirect3DSurface9 **pp, HANDLE *pShared)
@@ -383,6 +318,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateRenderTarget(UINT w, UINT h, 
 	ID3D11Device *dev = m_presenter.Device();
 	if (!dev || m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
 	auto &loss = m_presenter.TextureLoss();
+	if (const HRESULT dimHr = RejectOversizeDim("CreateRenderTarget", w, h); FAILED(dimHr)) return dimHr;
 
 	const FormatInfo fi = GetFormatInfo(fmt, true, w, h);
 	if (!fi.isKnown && fmt != D3DFMT_UNKNOWN)
@@ -434,6 +370,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateDepthStencilSurface(UINT w, U
 	if (!dev || m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
 	auto &loss = m_presenter.TextureLoss();
 
+	if (const HRESULT dimHr = RejectOversizeDim("CreateDepthStencilSurface", w, h); FAILED(dimHr)) return dimHr;
 	const FormatInfo fi = GetFormatInfo(fmt, false, w, h);
 	if (!fi.isKnown && fmt != D3DFMT_UNKNOWN)
 		LogUnmappedFormat("CreateDepthStencilSurface", fmt, UnmappedFormatAction::UseCompatibilityStorage);
@@ -475,6 +412,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateOffscreenPlainSurface(UINT w,
 	if (!pp) return D3DERR_INVALIDCALL;
 	*pp = nullptr;
 	if (pShared && !*pShared) return D3DERR_INVALIDCALL;
+	if (const HRESULT dimHr = RejectOversizeDim("CreateOffscreenPlainSurface", w, h); FAILED(dimHr)) return dimHr;
 	D3DSURFACE_DESC sd{ fmt, D3DRTYPE_SURFACE, 0, pool, D3DMULTISAMPLE_NONE, 0, (std::max)(1u, w), (std::max)(1u, h) };
 	const FormatInfo fi = GetFormatInfo(fmt, false, sd.Width, sd.Height);
 	if (!fi.isKnown && fmt != D3DFMT_UNKNOWN)
