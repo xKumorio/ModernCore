@@ -549,7 +549,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetLightEnable(DWORD idx, BOOL *ena
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetRenderState(D3DRENDERSTATETYPE state, DWORD val)
 {
 	const uint32_t s = static_cast<uint32_t>(state);
-	if (s >= 256u) return D3D_OK;
+	if (!IsValidRenderStateSlot(s)) return D3DERR_INVALIDCALL; // D3D9 refuses an unknown state, it does not ignore it
 	ApiLockGuard lock(&m_apiLock);
 	if (m_recordingSb) {
 		m_recordingSb->Snap().rs[s] = val;
@@ -585,7 +585,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetTexture(DWORD stage, IDirect3DBa
 		m_resolvedTex = tex;
 		return D3D_OK;
 	}
-	if (stage >= kSamplerCount) return D3D_OK;
+	if (stage >= kSamplerCount) return D3DERR_INVALIDCALL; // past every recorded stage: D3D9 reports it
 	ApiLockGuard lock(&m_apiLock);
 	if (m_recordingSb) {
 		auto &sn = m_recordingSb->Snap();
@@ -623,8 +623,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetTexture(DWORD stage, IDirect3DBa
 {
 	stage = SamplerSlot(stage);
 	if (!pp) return D3DERR_INVALIDCALL;
+	if (stage >= kSamplerCount) return D3DERR_INVALIDCALL; // OK + nullptr would look like "no texture bound"
 	ApiLockGuard lock(&m_apiLock);
-	*pp = (stage < kSamplerCount) ? m_tex[stage] : nullptr;
+	*pp = m_tex[stage];
 	if (*pp) (*pp)->AddRef();
 	return D3D_OK;
 }
@@ -632,7 +633,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetTexture(DWORD stage, IDirect3DBa
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetTextureStageState(DWORD stage, D3DTEXTURESTAGESTATETYPE type, DWORD val)
 {
 	const uint32_t t = static_cast<uint32_t>(type);
-	if (stage >= 4u || t >= 33u) return D3D_OK;
+	if (!IsValidTextureStageStateSlot(stage, t, 4u)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	if (m_recordingSb) {
 		m_recordingSb->Snap().tss[stage][t] = val;
@@ -660,7 +661,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetSamplerState(DWORD stage, D3DSAM
 {
 	stage = SamplerSlot(stage);
 	const uint32_t t = static_cast<uint32_t>(type);
-	if (stage >= kSamplerCount || t >= 16u) return D3D_OK;
+	if (!IsValidSamplerStateSlot(stage, t, kSamplerCount)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	if (m_recordingSb) {
 		m_recordingSb->Snap().smp[stage][t] = val;
