@@ -16,6 +16,7 @@ enum class D3D9IgnoredCall : uint8_t {
 	kSetPaletteEntries           = 3u,
 	kSetRenderTargetMrt          = 4u,
 	kSetStreamSourceFreq         = 5u,
+	kSetRenderTargetNull         = 6u,
 	kSetNPatchMode               = 7u,
 	kDrawPatch                   = 8u,
 };
@@ -34,6 +35,9 @@ inline const char *D3D9IgnoredCallNote(D3D9IgnoredCall call)
 		return "SetPaletteEntries() is ignored - palette entries are not applied to paletted textures";
 	case D3D9IgnoredCall::kSetRenderTargetMrt:
 		return "SetRenderTarget(idx >= 1) is unsupported - NumSimultaneousRTs is 1";
+	case D3D9IgnoredCall::kSetRenderTargetNull:
+		return "SetRenderTarget(0, NULL) is rejected - D3D9 has no NULL render target, an unbound target 0 "
+		       "silently discarded every draw until the next SetRenderTarget";
 	case D3D9IgnoredCall::kSetStreamSourceFreq:
 		return "SetStreamSourceFreq(bare per-vertex divider > 1) is ignored - D3D11 has no per-vertex frequency divider";
 	case D3D9IgnoredCall::kSetNPatchMode:

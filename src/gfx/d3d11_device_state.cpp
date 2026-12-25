@@ -305,6 +305,12 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetRenderTarget(DWORD idx, IDirect3
 		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetRenderTargetMrt);
 		return D3DERR_INVALIDCALL;
 	}
+	if (!rt) {
+		// Target 0 is never empty in D3D9. Accepting the unbind cleared m_curRT, so EmitTargets() bound a
+		// NULL RTV and every draw until the next SetRenderTarget was rasterised into nothing, silently.
+		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetRenderTargetNull);
+		return D3DERR_INVALIDCALL;
+	}
 	FlushRetainedIfPending();
 	ApiLockGuard lock(&m_apiLock);
 	auto *s = static_cast<D11Surface9 *>(rt);
