@@ -118,3 +118,33 @@ Annotate shared non-const fields with their owning thread (`[SimThread]`, `[Rend
 - [ ] `check.bat analyze` introduces zero new `C6011`/`C6385`/`C6387` critical static-analysis warnings in touched files.
 - [ ] Zero forbidden cross-layer includes and zero per-frame heap allocations on hot paths.
 - [ ] No remote pushes, releases, or external announcements unless explicitly requested by the maintainer.
+
+---
+
+## 9. Release Procedure
+
+The workflow in `.github/workflows/release.yml` publishes on any `v*` tag. It verifies the tag before it builds anything, so the order below is the order that survives those checks.
+
+1. **Merge everything that belongs in the release.** The release commit must be reachable from `main` (`Release commit must be reachable from main`). Anything not in `main` when the tag is pushed ships in the next release instead.
+2. **Confirm the build identifies itself correctly.** `src/core/version.h` (`MC_VERSION_LABEL`) is the only place that spells the version; the tag must match it, or the workflow stops with `Build does not identify the requested release`. A tag without `alpha`/`beta`/`rc` in its name publishes as a **full release**, not a prerelease (`$pre = $tag -match '(alpha|beta|rc)'`).
+3. **Check the LOC ceiling before tagging.** Every file under `src/` must be `<= 1500` LOC; the workflow counts all of them and fails after the tag exists. `tools/test_loc_budget.py` runs the same check on every PR and prints the files with less than 25 lines of headroom.
+4. **Tag the release commit and push the tag.**
+   ```
+   git checkout main && git pull
+   git tag -a v1.5 -m "ModernCore 1.5" <release-commit>
+   git push origin v1.5
+   ```
+5. **Re-run the README tooling after the tag, as its own commit.** `AUTO:version` is filled from `git tag`, so before the tag exists it legitimately says the previous release even though the code is already bumped - that is how `main` said `v1.4` while `src/core/version.h` said `1.5 beta`.
+   ```
+   python tools/update_readme.py            # v1.4 -> v1.5 once the tag exists
+   git commit -am "docs: sync README auto blocks for v1.5"
+   python tools/update_readme.py --check    # must be green from here on
+   ```
+   `tools/update_readme.py` prints a `WARN:` line whenever the label and the newest tag disagree, so this step is hard to forget silently.
+6. **Locally, before pushing the tag** (the workflow repeats all of it, but later and with more waiting):
+   ```
+   build.bat && build.bat offline
+   check.bat          # Gate 1-4: LOC, release + offline, all tests\*.cpp, bench vs baseline
+   ```
+   `build\build_identity.h` must end up with `MC_BUILD_VERSION` equal to the tag and `MC_BUILD_STATE` `clean`; a dirty tree anywhere under `src`, `tools` or `build.bat` makes it `modified` and the release check refuses the build.
+7. **After the workflow finishes**: `ModernCore.zip` and `SHA256SUMS.txt` are attached to the release, the notes are generated from the PR titles between the previous tag and this one, and the nightly index on the project site is a separate artifact - it does not update because of a release tag.

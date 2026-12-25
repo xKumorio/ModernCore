@@ -393,6 +393,38 @@ def rage_summary(prefix, report, at):
     return result
 
 
+# The bridge declines allocations with a plain warning, not with an [MC_*] block, and it usually does so before
+# the forensic session marker - so the reason a mod stopped drawing is invisible in the rest of this summary.
+REFUSAL_KINDS = (
+    ("caps", "past the advertised"),
+    ("address_space", "address space left"),
+    ("cpu_size", "no representable CPU size"),
+)
+# A line only counts when it carries a size or a format, so a reporter's note ("textures kept refusing to load")
+# cannot end up in the summary that promises not to print notes.
+REFUSAL_DETAIL = re.compile(r"fmt=0x[0-9A-Fa-f]+|\b\d{1,5}x\d{1,5}\b")
+
+
+def refusals(text):
+    """Count the refusals in a log, by kind, with the first one verbatim (sizes and formats only)."""
+    kinds = {}
+    first = None
+    for line in (text or "").splitlines():
+        if "refusing" not in line and "refused:" not in line:
+            continue
+        if not REFUSAL_DETAIL.search(line):
+            continue
+        for kind, needle in REFUSAL_KINDS:
+            if needle in line:
+                kinds[kind] = kinds.get(kind, 0) + 1
+                break
+        else:
+            kinds["other"] = kinds.get("other", 0) + 1
+        if first is None:
+            first = line.strip()[:200]
+    return {"count": sum(kinds.values()), "kinds": kinds, "first": first} if kinds else {}
+
+
 def summarize(text, archive=None, at=None):
     starts = list(re.finditer(r"^ModernCore [^\n]*Forensic Debug Session \(", text, re.M))
     report = text[starts[-1].start():] if starts else text
@@ -414,6 +446,9 @@ def summarize(text, archive=None, at=None):
                     samples.append((int(parts[4].split()[0]), hz))
             except (IndexError, ValueError):
                 continue
+    found = refusals(text)
+    if found:
+        result["refusals"] = found
     if samples:
         # The count is a snapshot, whereas SimHz covers the preceding interval.
         result["rigid_snapshots"] = {}

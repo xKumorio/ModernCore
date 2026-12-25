@@ -16,6 +16,15 @@ class TestUpdateReadme(unittest.TestCase):
         self.assertEqual(max(["v1.4-beta", "v1.4"], key=update_readme._tag_sort_key), "v1.4")
         self.assertEqual(max(tags, key=update_readme._tag_sort_key), "v1.10-beta")
 
+    def test_version_label_differs_from_tag(self):
+        self.assertTrue(update_readme.label_differs_from_tag("v1.4", "1.5"),
+                        "a build that calls itself 1.5 must warn while the newest tag is v1.4")
+        self.assertFalse(update_readme.label_differs_from_tag("v1.5", "1.5"))
+        self.assertFalse(update_readme.label_differs_from_tag("v1.4-beta", "1.4"),
+                         "a prerelease tag still names the right version")
+        self.assertFalse(update_readme.label_differs_from_tag("unknown", "1.5"),
+                         "no tags yet is not a mismatch")
+
     def test_latest_tag_returns_known_tag(self):
         tags = [t.strip() for t in update_readme.run_git(["tag"]).splitlines() if t.strip()]
         if tags:
