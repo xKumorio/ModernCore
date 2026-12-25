@@ -1223,7 +1223,20 @@ static bool RestoreFromCpu(ID3D11DeviceContext *ctx, ID3D11Texture2D *tex, UINT 
 	if (!fi.isBlockCompressed && s.NeedsCpuConv()) {
 		const UINT w = s.Desc().Width, h = s.Desc().Height;
 		const UINT rowBytes = w * UploadTexelBytes(s.Desc().Format);
-		convTmp.resize(static_cast<size_t>(rowBytes) * h);
+		const size_t need = static_cast<size_t>(rowBytes) * h;
+		// The CPU mirror and this conversion copy exist at the same time, and since #395 the mirror may be as
+		// large as the caps allow: a legal 16384x16384 L8 surface is a 256 MB mirror plus a 1 GB BGRA copy. In
+		// a 32-bit process that pair does not fit, and the build has C++ exceptions disabled (/EHs-c-), so a
+		// std::vector growth that cannot be satisfied terminates the process instead of returning false.
+		const size_t freeVaBytes = static_cast<size_t>(SentinelQueryFreeVaMB()) * 1024u * 1024u;
+		// A failed query reports 0; keep the old unconditional behaviour there instead of refusing every upload.
+		if (freeVaBytes > 0u && need > freeVaBytes / 2u) {
+			if (ShouldLogAnomaly(Diag().texCreateFail, 256u))
+				LogWarn("upload of %ux%u fmt=0x%X needs a %zu MB conversion copy with %zu MB of address space left, refusing",
+				        w, h, static_cast<unsigned>(s.Desc().Format), need >> 20, freeVaBytes >> 20);
+			return false;
+		}
+		convTmp.resize(need);
 		ConvertForUpload(s.Desc().Format, src, s.CpuPitch(), convTmp.data(), static_cast<int>(rowBytes), w, h);
 		src = convTmp.data();
 		pitch = rowBytes;
