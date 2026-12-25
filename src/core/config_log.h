@@ -15,6 +15,7 @@ inline constexpr ConfigFlagName kLoggedFlags[] = {
 	{ "RetStatic", &Config::retainedStatic }, { "RetDynamic", &Config::retainedDynamic }, { "RetIm3D", &Config::retainedIm3D },
 	{ "HiZ", &Config::hiZCulling }, { "Fog", &Config::shaderFog }, { "Decoupled", &Config::decoupledTick },
 	{ "Raw1000", &Config::rawInput1000Hz }, { "CamInterp", &Config::cameraInterp }, { "Mips", &Config::worldMips },
+	{ "PoseDelay", &Config::cameraPoseDelay },
 	{ "WorldText", &Config::worldTextGpu }, { "RefPool", &Config::refPoolFix }, { "ShadowCache", &Config::staticShadowCache },
 	{ "OcclOff", &Config::occlusionOff }, { "Sse2", &Config::mathSse2 }, { "ArzCpu", &Config::arizonaCpuOpt },
 	{ "Hud", &Config::hudEnabled },

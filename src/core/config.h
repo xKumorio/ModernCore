@@ -23,6 +23,7 @@ struct Config {
 	bool     decoupledTick        = true;
 	bool     rawInput1000Hz       = true;  // Passive RawInput 1000-8000 Hz observer + LMB/RMB/+C click latching
 	bool     cameraInterp         = true;  // True 3D GPU Reprojection: 0.0ms RawInput camera + GPU Sub-Tick Motion (ON by default; /mc cam)
+	bool     cameraPoseDelay      = true;  // Camera glides from the previous pose over a Sim tick; 0 = newest pose, no lag (/mc ab delay, not saved)
 	bool     worldMips            = true;  // mips for buildings drawn outside the retained path (/mc ab mip, not saved)
 	bool     worldTextGpu         = true;  // M5 Tier-2 GPU 3D labels + parallel LOS
 	bool     refPoolFix           = true;  // Dynamic CReferences pool expansion + sliced prune (up to -30% CPU in crowds)

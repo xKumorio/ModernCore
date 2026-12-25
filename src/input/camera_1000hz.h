@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <d3d9.h>
+#include "camera_pose_delay.h"
 #include <math.h>
 #include <stdint.h>
 

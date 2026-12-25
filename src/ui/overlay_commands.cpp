@@ -274,6 +274,9 @@ void __cdecl hkCmdMc(const char *arg)
 		} else if (_stricmp(sub, "hiz") == 0) {
 			SetForSession(&Config::hiZCulling, !g_cfg.hiZCulling);
 			_snprintf_s(msg, sizeof(msg), _TRUNCATE, "-> MC A/B hiZCulling = %s (live)", g_cfg.hiZCulling ? "ON" : "OFF");
+		} else if (_stricmp(sub, "delay") == 0) {
+			SetForSession(&Config::cameraPoseDelay, !g_cfg.cameraPoseDelay);
+			_snprintf_s(msg, sizeof(msg), _TRUNCATE, "-> MC A/B cameraPoseDelay = %s (live, no interpolation lag when OFF)", g_cfg.cameraPoseDelay ? "ON" : "OFF");
 		} else if (_stricmp(sub, "mip") == 0) {
 			g_cfg.worldMips = !g_cfg.worldMips;
 			_snprintf_s(msg, sizeof(msg), _TRUNCATE, "-> MC A/B worldMips = %s (live)", g_cfg.worldMips ? "ON" : "OFF");
@@ -282,9 +285,10 @@ void __cdecl hkCmdMc(const char *arg)
 			_snprintf_s(msg, sizeof(msg), _TRUNCATE, "-> MC A/B worldTextGpu = %s (live)", g_cfg.worldTextGpu ? "ON" : "OFF");
 		} else {
 			_snprintf_s(msg, sizeof(msg), _TRUNCATE,
-			            "-> MC A/B: font=%d replay=%d cam=%d ret=%d hiz=%d wt=%d mip=%d | /mc ab <font|replay|cam|ret|hiz|wt|mip>",
+			            "-> MC A/B: font=%d replay=%d cam=%d ret=%d hiz=%d wt=%d mip=%d delay=%d | /mc ab <font|replay|cam|ret|hiz|wt|mip|delay>",
 			            g_cfg.fontAtlas ? 1 : 0, g_cfg.decoupledTick ? 1 : 0, g_cfg.cameraInterp ? 1 : 0,
-			            g_cfg.retainedStatic ? 1 : 0, g_cfg.hiZCulling ? 1 : 0, g_cfg.worldTextGpu ? 1 : 0, g_cfg.worldMips ? 1 : 0);
+			            g_cfg.retainedStatic ? 1 : 0, g_cfg.hiZCulling ? 1 : 0, g_cfg.worldTextGpu ? 1 : 0, g_cfg.worldMips ? 1 : 0,
+			            g_cfg.cameraPoseDelay ? 1 : 0);
 		}
 		SendMcChatInfo(msg);
 		LogInfo("%s", msg);

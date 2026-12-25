@@ -872,7 +872,7 @@ bool Camera1000Hz::BuildLiveView(D3DMATRIX &outView, float &outSubTickAlpha, flo
 	}
 
 	const float alpha = MapSmoothAlpha(static_cast<float>(static_cast<double>(nowQpc - s.publishQpc) / static_cast<double>(s.simPeriodQpc)));
-	const float u = s.snapped ? 0.0f : (std::clamp)(1.0f - alpha, 0.0f, 1.0f);
+	const float u = s.snapped ? 0.0f : CameraPoseU(alpha, g_cfg.cameraPoseDelay);
 
 	// 500Hz Cbug subtick overlay: strictly monotonic within frameId (never flip back to stale 100Hz s!).
 	SubCamState sub{};
@@ -885,7 +885,7 @@ bool Camera1000Hz::BuildLiveView(D3DMATRIX &outView, float &outSubTickAlpha, flo
 		// Match MapSmoothAlphaPose (clamped at 1.0) so camera target, orbit, and non-mouse rotation
 		// never extrapolate past a clamped LocalLivePose ped/vehicle (1000Hz live mouse stays uncapped!).
 		const float subA = (rawSubA <= 0.0f) ? 0.0f : ((rawSubA >= 1.0f) ? 1.0f : rawSubA);
-		uCam = 1.0f - subA;
+		uCam = CameraPoseU(subA, g_cfg.cameraPoseDelay);
 	}
 	const float   cCurrYaw  = useSub ? sub.currYaw        : s.currYaw,        cCurrPit  = useSub ? sub.currPitch      : s.currPitch,      cCurrRoll = useSub ? sub.currRoll       : s.currRoll;
 	const float   cNmYaw    = useSub ? sub.nonMouseDYaw   : s.nonMouseDYaw,   cNmPit    = useSub ? sub.nonMouseDPitch : s.nonMouseDPitch, cNmRoll   = useSub ? sub.nonMouseDRoll  : s.nonMouseDRoll;
