@@ -431,6 +431,35 @@ def refusals(text):
     return {"count": sum(kinds.values()), "kinds": kinds, "first": first} if kinds else {}
 
 
+# A refused hook is one line - "PatchTrampoline: 0x... refused - prologue is ..., expected ... (owner) - disabled:
+# <feature>" - and it is logged at boot, long before the forensic session marker, so the rest of this summary never
+# sees it. The README already advertises the "- disabled: <feature>" suffix as the answer to "which feature did
+# another plugin take down"; this is the code that reads it.
+HOOK_REFUSAL = re.compile(r"^PatchTrampoline: 0x([0-9A-Fa-f]{8}) refused - .*\(([^()]*)\)(?: - disabled: (.+?))?$",
+                          re.M)
+MAX_HOOK_SITES = 16
+
+
+def hooks_disabled(text):
+    """Which features a refused hook turned off, at which site, and who owns the bytes instead."""
+    text = text or ""
+    sites = []
+    features = {}
+    without_feature = 0
+    for match in HOOK_REFUSAL.finditer(text):
+        address, owner, feature = match.group(1), match.group(2).strip(), (match.group(3) or "").strip()
+        if feature:
+            features[feature] = features.get(feature, 0) + 1
+        else:
+            without_feature += 1
+        if len(sites) < MAX_HOOK_SITES:
+            sites.append({"address": "0x" + address.upper(), "owner": owner, "feature": feature or None})
+    if not sites:
+        return {}
+    return {"count": len(HOOK_REFUSAL.findall(text)), "features": features,
+            "without_feature": without_feature, "sites": sites}
+
+
 def summarize(text, archive=None, at=None):
     starts = list(re.finditer(r"^ModernCore [^\n]*Forensic Debug Session \(", text, re.M))
     report = text[starts[-1].start():] if starts else text
@@ -455,6 +484,9 @@ def summarize(text, archive=None, at=None):
     found = refusals(text)
     if found:
         result["refusals"] = found
+    disabled = hooks_disabled(text)
+    if disabled:
+        result["hooks_disabled"] = disabled
     if samples:
         # The count is a snapshot, whereas SimHz covers the preceding interval.
         result["rigid_snapshots"] = {}

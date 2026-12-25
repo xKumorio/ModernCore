@@ -183,6 +183,26 @@ class InspectTests(unittest.TestCase):
         text = "note: the textures kept refusing to load after the update\n"
         self.assertNotIn("refusals", report.summarize(text))
 
+    def test_hooks_disabled(self):
+        text = (
+            "PatchTrampoline: 0x005D9900 refused - prologue is 0F 84 11 22, expected 8B FF 55 8B "
+            "(gta_sa.exe+0x1D9900) - disabled: sub-tick camera\n"
+            "PatchTrampoline: 0x0072AB10 refused - prologue is E9 00 10 00 00, expected 55 8B EC "
+            "(samp.dll+0x2AB10) - disabled: car envmap\n"
+            "PatchTrampoline: 0x0040F100 refused - prologue is 90 90 90 90, expected 53 8B DC "
+            "(d3d9.dll+0xF100)\n"
+        )
+        found = report.summarize(text)["hooks_disabled"]
+        self.assertEqual(found["count"], 3)
+        self.assertEqual(found["features"], {"sub-tick camera": 1, "car envmap": 1})
+        self.assertEqual(found["without_feature"], 1)
+        self.assertEqual(found["sites"][0], {"address": "0x005D9900",
+                                             "owner": "gta_sa.exe+0x1D9900",
+                                             "feature": "sub-tick camera"})
+        self.assertIsNone(found["sites"][2]["feature"], "a hook refused without a feature name stays readable")
+
+    def test_a_note_about_patchtrampoline_is_not_a_refused_hook(self):
+        self.assertNotIn("hooks_disabled", report.summarize("note: PatchTrampoline keeps failing here\n"))
 
 if __name__ == "__main__":
     unittest.main()
