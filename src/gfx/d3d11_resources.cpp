@@ -6,6 +6,7 @@
 #include "xrgb_pixels.h"
 #include "surface_dc.h"
 #include "../core/debug_diag.h"
+#include "../core/log.h"
 #include "../core/debug_activity.h"
 #include "../core/debug_session.h"
 #include "../core/sentinel.h"
@@ -693,7 +694,16 @@ ID3D11RenderTargetView *D11Surface9::EnsureRtv()
 bool D11Surface9::EnsureCpuBuf(bool zeroInit)
 {
 	const uint32_t pitch = CalcMipRowPitch(m_desc.Format, m_desc.Width);
-	const uint32_t size  = CalcMipSliceSize(m_desc.Format, m_desc.Width, m_desc.Height);
+	uint32_t size = 0;
+	// The slice size must fit 32 bits: 65536x65540 A8R8G8B8 needs 17 180 000 256 bytes, which pitch * height
+	// used to wrap to 1 MB while LockRect still reported a 65536-pixel row. Every caller already handles a
+	// refusal here, because a plain allocation failure takes the same path.
+	if (!CalcMipSliceSize(m_desc.Format, m_desc.Width, m_desc.Height, size)) {
+		if (ShouldLogAnomaly(Diag().texCreateFail, 128u))
+			LogWarn("surface %ux%u fmt=0x%X has no representable CPU size, refusing the buffer", m_desc.Width,
+			        m_desc.Height, static_cast<unsigned>(m_desc.Format));
+		return false;
+	}
 	if (m_cpuBuf.size() != size && !m_cpuBuf.allocate(size, zeroInit)) return false;
 	m_cpuPitch = static_cast<int>(pitch);
 	return !m_cpuBuf.empty();

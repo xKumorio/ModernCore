@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_formats.h"
+#include "d3d9_slice_math.h"
 #include "presenter_pace_policy.h"
 #include "../core/delay_load_guard.h"
 #include "../core/job_system.h"
@@ -272,7 +273,7 @@ uint32_t CalcMipRowPitch(D3DFORMAT fmt, uint32_t w)
 	}
 }
 
-uint32_t CalcMipSliceSize(D3DFORMAT fmt, uint32_t w, uint32_t h)
+bool CalcMipSliceSize(D3DFORMAT fmt, uint32_t w, uint32_t h, uint32_t &outBytes)
 {
 	if (w == 0) w = 1;
 	if (h == 0) h = 1;
@@ -285,9 +286,9 @@ uint32_t CalcMipSliceSize(D3DFORMAT fmt, uint32_t w, uint32_t h)
 	case D3DFMT_DXT5:
 	case MAKEFOURCC('A', 'T', 'I', '1'):
 	case MAKEFOURCC('A', 'T', 'I', '2'):
-		return pitch * (AlignUp4(h) / 4u);
+		return SliceBytesFits(pitch, AlignUp4(h) / 4u, outBytes);
 	default:
-		return pitch * h;
+		return SliceBytesFits(pitch, h, outBytes);
 	}
 }
 
