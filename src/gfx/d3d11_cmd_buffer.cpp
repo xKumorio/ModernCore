@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_cmd_stream.h"
+#include "il_cache_policy.h"
 #include "d3d11_gamma.h"
 #include "fvf_blend.h"
 #include "../core/debug_diag.h"
@@ -756,14 +757,33 @@ ID3D11InputLayout *D3D11Executor::GetInputLayout(const D3DVERTEXELEMENT9 *elems,
 		}
 	}
 	if (il) {
-		if (m_ilCache.size() >= 1024u) {
-			for (auto &kv : m_ilCache) if (kv.second) kv.second->Release();
-			m_ilCache.clear();
-			m_boundIl = nullptr; m_cachedIl = nullptr;
-		}
+		if (m_ilCache.size() >= kInputLayoutCacheLimit)
+			EvictInputLayouts(kInputLayoutEvictBatch);
 		m_ilCache.emplace(key, il);
 	}
 	return il;
+}
+
+// Frees up to `budget` entries that nothing in the executor points at. Replacing the old full wipe keeps
+// the working set warm: after a wipe every following draw paid a CreateInputLayout (pipeline compile).
+void D3D11Executor::EvictInputLayouts(uint32_t budget)
+{
+	uint32_t evicted = 0u;
+	for (auto it = m_ilCache.begin(); it != m_ilCache.end() && evicted < budget;) {
+		ID3D11InputLayout *il = it->second;
+		if (!CanEvictInputLayout(il, m_boundIl, m_cachedIl)) {
+			++it;
+			continue;
+		}
+		il->Release();
+		it = m_ilCache.erase(it);
+		++evicted;
+	}
+	if (evicted > 0u) {
+		// The context can still hold one of the released layouts; forget the shadow so the next draw rebinds.
+		m_boundIl = nullptr;
+		m_cachedIl = nullptr;
+	}
 }
 
 void D3D11Executor::BuildFvfElements(DWORD fvf, D3DVERTEXELEMENT9 out[16], uint32_t &outAttrMask, bool &outRhw)
