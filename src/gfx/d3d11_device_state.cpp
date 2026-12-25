@@ -509,6 +509,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetMaterial(D3DMATERIAL9 *mat)
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetLight(DWORD idx, CONST D3DLIGHT9 *light)
 {
 	if (!light) return D3DERR_INVALIDCALL;
+	// SetLightImpl stores nothing past 65535, yet the call answered D3D_OK while GetLight(idx) answered
+	// D3DERR_INVALIDCALL for the same index: the light was silently dropped and no caller could tell.
+	if (idx >= 65536u) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	if (m_recordingSb) {
 		if (idx < 8u) {
@@ -534,6 +537,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetLight(DWORD idx, D3DLIGHT9 *ligh
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::LightEnable(DWORD idx, BOOL enable)
 {
+	if (idx >= 65536u) return D3DERR_INVALIDCALL; // Same dropped-index asymmetry as SetLight.
 	ApiLockGuard lock(&m_apiLock);
 	const bool en = (enable != FALSE);
 	if (m_recordingSb) {
