@@ -908,7 +908,8 @@ bool InstallBeatInfoAndFxOpt()
 	static constexpr uintptr_t kFxPrimBpAddr      = 0x004A2C40u;
 	static constexpr uint8_t   kFxExpect[6]       = { 0x81, 0xEC, 0xE8, 0x01, 0x00, 0x00 };
 	const bool okBeat = PatchTrampoline(kGetBeatInfoAddr, 7u, kBeatExpect, reinterpret_cast<void *>(&HkGetBeatInfo), reinterpret_cast<void **>(&g_origGetBeatInfo));
-	const bool okFx   = PatchTrampoline(kFxPrimBpAddr, 6u, kFxExpect, reinterpret_cast<void *>(&HkFxPrimBpRender), reinterpret_cast<void **>(&g_origFxPrimBpRender));
+	const bool okFx   = PatchTrampoline(kFxPrimBpAddr, 6u, kFxExpect, reinterpret_cast<void *>(&HkFxPrimBpRender), reinterpret_cast<void **>(&g_origFxPrimBpRender),
+	                                    "FxPrimBP empty-emitter skip (CPU opt)");
 	// Disable dead PS2 CLoadMonitor QPC storm & 2003 RenderWare CRT qsort triangle sort (kills 120ms streaming freezes!).
 	static constexpr uint8_t kLmStartEx[8] = { 0x56, 0x8B, 0xF1, 0xE8, 0x28, 0x4A, 0x02, 0x00 }, kLmStopEx[8] = { 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x0C, 0x8B, 0xF1 };
 	static constexpr uint8_t kSort1Ex[10]  = { 0xB8, 0xAB, 0xAA, 0xAA, 0xAA, 0x68, 0xA0, 0x67, 0x75, 0x00 };

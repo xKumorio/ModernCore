@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "patch.h"
+#include "refusal_note.h"
 #include "config.h"
 #include "gta_addrs.h"
 #include "log.h"
@@ -580,7 +581,8 @@ bool ValidateJumpChainExecutable(void *entry, uintptr_t *outBadAddr)
 	return r.valid;
 }
 
-bool PatchTrampoline(uintptr_t addr, size_t copyLen, const uint8_t *expect, void *hook, void **origTrampoline)
+bool PatchTrampoline(uintptr_t addr, size_t copyLen, const uint8_t *expect, void *hook, void **origTrampoline,
+                     const char *feature)
 {
 	if (!addr || copyLen < 5 || copyLen > 16 || !hook)
 		return false;
@@ -711,9 +713,11 @@ bool PatchTrampoline(uintptr_t addr, size_t copyLen, const uint8_t *expect, void
 			const SiteProbe probe = ProbeSite(curPrologue, copyLen, addr);
 			char owner[160]{};
 			NameAddr(probe.target ? probe.target : addr, owner, sizeof(owner));
-			LogWarn("PatchTrampoline: 0x%08X refused - prologue is %02X %02X %02X %02X %02X, expected %02X %02X %02X %02X %02X (%s)",
+			const RefusalNote note = MakeRefusalNote(feature);
+			LogWarn("PatchTrampoline: 0x%08X refused - prologue is %02X %02X %02X %02X %02X, expected %02X %02X %02X %02X %02X (%s)%s%s",
 			        static_cast<unsigned>(addr), curPrologue[0], curPrologue[1], curPrologue[2], curPrologue[3], curPrologue[4],
-			        expect[0], expect[1], expect[2], expect[3], expect[4], owner);
+			        expect[0], expect[1], expect[2], expect[3], expect[4], owner,
+			        note.Separator(), note.Feature());
 		}
 		return false;
 	}

@@ -751,7 +751,8 @@ bool InstallIm3DCapture(mc::gfx::ProxyD3D11Device9 *dev)
 		if (hasTailJmp && tailTgt != gta::kRadarDrawBlips && IsExecutableCodeAddr(tailTgt))
 			okRadBlips = PatchTrampoline(gta::kHudDrawRadarJmpBlips, 5, nullptr, reinterpret_cast<void *>(&hkRadarDrawBlips), reinterpret_cast<void **>(&g_origRadarDrawBlips));
 		if (!okRadBlips)
-			okRadBlips = PatchTrampoline(gta::kRadarDrawBlips, 6, kExpRadBlips, reinterpret_cast<void *>(&hkRadarDrawBlips), reinterpret_cast<void **>(&g_origRadarDrawBlips));
+			okRadBlips = PatchTrampoline(gta::kRadarDrawBlips, 6, kExpRadBlips, reinterpret_cast<void *>(&hkRadarDrawBlips),
+			                              reinterpret_cast<void **>(&g_origRadarDrawBlips), "radar blips HUD capture");
 		if (!okRadBlips && hasTailJmp && IsExecutableCodeAddr(tailTgt))
 			okRadBlips = PatchTrampoline(gta::kHudDrawRadarJmpBlips, 5, nullptr, reinterpret_cast<void *>(&hkRadarDrawBlips), reinterpret_cast<void **>(&g_origRadarDrawBlips));
 		uint8_t curHud[7]{};
