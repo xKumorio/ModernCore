@@ -72,9 +72,9 @@ static constexpr SettingDescriptor kSettings[kSettingCount] = {
 		nullptr, nullptr, nullptr,
 		"3D-репроекция (0ms камера)", "True-3D Reprojection", "3D 重投影 (0ms 视角)",
 		"3D-репроекция", "True-3D Reprojection", "3D 重投影",
-		"Вращает камеру напрямую с RawInput мыши без задержки и плавно дорисовывает авто и педов на GPU между тиками Sim Hz. Если выключить, картинка пойдёт 1:1 с Sim Hz.",
-		"Rotates camera directly from RawInput with zero lag and interpolates cars and peds on GPU between Sim ticks. Turning off locks frames 1:1 to Sim Hz.",
-		"通过鼠标 RawInput 零延迟旋转视角，并在 Sim 帧之间由 GPU 平滑插值车辆与人物。关闭后画面将与 Sim Hz 1:1 锁定。",
+		"Камера реагирует на движения мыши через RawInput. Между тиками GPU сглаживает движение машин и персонажей. Если выключить, промежуточных кадров не будет. Лимит FPS задаётся отдельно.",
+		"Uses RawInput for the camera and interpolates vehicles and pedestrians on the GPU between simulation ticks. Turning this off disables intermediate frames. Set the FPS cap separately.",
+		"相机直接响应 RawInput 鼠标输入，GPU 在模拟帧之间对车辆和行人进行插值。关闭后不再生成中间帧。帧率上限需单独设置。",
 		0u, 1u, 1u
 	},
 	// 5: HBAO+ Ambient Occlusion
