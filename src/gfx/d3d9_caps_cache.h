@@ -92,6 +92,10 @@ public:
 			caps.Caps2 |= D3DCAPS2_FULLSCREENGAMMA;
 			*outCaps = caps;
 		}
+		// A transient driver error (D3DERR_DEVICELOST, out of memory) says nothing about the adapter, and the
+		// answer was cached forever: every later GetDeviceCaps returned the failure without asking again.
+		// CheckDeviceFormat and the query table already apply this policy (#341).
+		if (!IsCacheableCapsHr(hr)) return hr;
 		AcquireSRWLockExclusive(&m_lock);
 		bool exists = false;
 		for (uint32_t i = 0; i < m_capsCount; ++i) {
