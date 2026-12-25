@@ -31,6 +31,7 @@ template<class Tag, auto member> struct Access {
 };
 template<class Tag, auto member> Access<Tag,member> Access<Tag,member>::inst{};
 struct Cur { inline static FrameCmdBuffer *ProxyD3D11Device9::*value{}; };
+struct MainColor { inline static D11Surface9 *ProxyD3D11Device9::*value{}; };
 #pragma comment(lib, "winhttp.lib")
 struct Presenter { inline static D3D11Presenter ProxyD3D11Device9::*value{}; };
 struct Device { inline static ID3D11Device *D3D11Presenter::*value{}; };
@@ -41,6 +42,7 @@ template struct Access<Off, &ProxyD3D11Device9::m_offscreenCmd>;
 template struct Access<Pending, &ProxyD3D11Device9::m_offscreenDirty>;
 struct CheckDraw { inline static void (ProxyD3D11Device9::*value)(bool, bool){}; };
 template struct Access<Cur, &ProxyD3D11Device9::m_curCmd>;
+template struct Access<MainColor, &ProxyD3D11Device9::m_mainColor>;
 template struct Access<Presenter, &ProxyD3D11Device9::m_presenter>;
 template struct Access<Device, &D3D11Presenter::m_dev>;
 template struct Access<Dirty, &ProxyD3D11Device9::m_mainColorDirtyThisFrame>;
@@ -84,10 +86,12 @@ static bool CheckPass(ID3D11Device *warp, UINT w, UINT h, bool isolated)
 	main->Reset(1);
 	dev->*Cur::value = main;
 	(dev->*Presenter::value).*Device::value = warp;
-	IDirect3DSurface9 *depth = nullptr, *rt = nullptr, *cpu = nullptr;
-	if (FAILED(dev->CreateDepthStencilSurface(1920, 1080, D3DFMT_D24S8, D3DMULTISAMPLE_NONE, 0, FALSE, &depth, nullptr)) ||
+	IDirect3DSurface9 *mainRt = nullptr, *depth = nullptr, *rt = nullptr, *cpu = nullptr;
+	if (FAILED(dev->CreateRenderTarget(1920, 1080, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &mainRt, nullptr)) ||
+	    FAILED(dev->CreateDepthStencilSurface(1920, 1080, D3DFMT_D24S8, D3DMULTISAMPLE_NONE, 0, FALSE, &depth, nullptr)) ||
 	    FAILED(dev->CreateRenderTarget(w, h, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &rt, nullptr)) ||
 	    FAILED(dev->CreateOffscreenPlainSurface(w, h, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &cpu, nullptr))) return false;
+	dev->*MainColor::value = static_cast<D11Surface9 *>(mainRt);
 
 	const auto fid = dev->CurrentFrameId();
 	dev->*Dirty::value = true;
@@ -98,7 +102,8 @@ static bool CheckPass(ID3D11Device *warp, UINT w, UINT h, bool isolated)
 	(dev->*CheckDraw::value)(false, false);
 	bool ok = ((dev->*Cur::value != main) == isolated);
 	ok &= SUCCEEDED(dev->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xFF345678, 1, 0));
-	dev->SetRenderTarget(0, nullptr);
+	ok &= (dev->SetRenderTarget(0, nullptr) == D3DERR_INVALIDCALL);
+	ok &= SUCCEEDED(dev->SetRenderTarget(0, mainRt));
 	ok &= SUCCEEDED(dev->GetRenderTargetData(rt, cpu));
 	auto *read = static_cast<D11Surface9 *>(cpu);
 	ok &= read->IsGpuWritten() && (read->m_offCmdWriteFrame == fid) == isolated &&
@@ -111,12 +116,14 @@ static bool CheckPass(ID3D11Device *warp, UINT w, UINT h, bool isolated)
 	            read->m_mainCmdWriteFrame, read->m_offCmdWriteFrame, ok ? "PASS" : "FAIL");
 
 	dev->SetDepthStencilSurface(nullptr);
+	dev->*MainColor::value = nullptr;
 	main->ReleaseRetained();
 	dev->*Cur::value = nullptr;
 	delete main;
 	cpu->Release();
 	rt->Release();
 	depth->Release();
+	mainRt->Release();
 	(dev->*Presenter::value).*Device::value = nullptr;
 	dev->Release();
 	return ok;

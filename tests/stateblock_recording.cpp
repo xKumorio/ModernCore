@@ -126,7 +126,10 @@ void TestFault(DWORD flags, const char *name)
 		Check(free && g_nested == D3D_OK, "another thread can lock the device and start a recording");
 		if (!free) ExitProcess(9); // It still waits for the lock, nothing below can run.
 		CloseHandle(thread);
-		Check(SUCCEEDED(dev->EndStateBlock(nullptr)), "and it can be finished");
+		Check(dev->EndStateBlock(nullptr) == D3DERR_INVALIDCALL, "null out pointer is rejected and keeps recording");
+		IDirect3DStateBlock9 *finished = nullptr;
+		Check(SUCCEEDED(dev->EndStateBlock(&finished)) && finished, "and it can be finished");
+		if (finished) finished->Release();
 		Check(SUCCEEDED(dev->BeginStateBlock()) && SUCCEEDED(dev->EndStateBlock(&recorded)) && recorded, "recording works again");
 		if (recorded) recorded->Release();
 		Check(SUCCEEDED(saved->Apply()) && ViewX(dev) == 1.0f, "and so does Apply");
@@ -165,7 +168,9 @@ void TestCallbacks(Device *dev)
 	if (g_thread) { WaitForSingleObject(g_thread, INFINITE); CloseHandle(g_thread); }
 	Check(g_nested == D3D_OK && ViewX(dev) == 1.0f && Factor(dev) == 1u, "then records without taking any of its states");
 	dev->SetRetainedCallbacks(nullptr, nullptr);
-	dev->EndStateBlock(nullptr);
+	IDirect3DStateBlock9 *discard = nullptr;
+	Check(SUCCEEDED(dev->EndStateBlock(&discard)) && discard, "recorded block finishes cleanly");
+	if (discard) discard->Release();
 	saved->Release();
 }
 }

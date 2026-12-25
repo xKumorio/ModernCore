@@ -39,6 +39,8 @@ template<class Tag, auto member> struct Access {
 template<class Tag, auto member> Access<Tag, member> Access<Tag, member>::inst{};
 
 struct Cur       { inline static FrameCmdBuffer *ProxyD3D11Device9::*value{}; };
+struct MainColor { inline static D11Surface9 *ProxyD3D11Device9::*value{}; };
+struct CurRT     { inline static D11Surface9 *ProxyD3D11Device9::*value{}; };
 struct Presenter { inline static D3D11Presenter ProxyD3D11Device9::*value{}; };
 struct Dev11     { inline static ID3D11Device *D3D11Presenter::*value{}; };
 struct Dirty     { inline static bool ProxyD3D11Device9::*value{}; };
@@ -47,6 +49,8 @@ struct OffDirty  { inline static bool ProxyD3D11Device9::*value{}; };
 struct NeedDrain { inline static bool ProxyD3D11Device9::*value{}; };
 struct CheckDraw { inline static void (ProxyD3D11Device9::*value)(bool, bool){}; };
 template struct Access<Cur,       &ProxyD3D11Device9::m_curCmd>;
+template struct Access<MainColor, &ProxyD3D11Device9::m_mainColor>;
+template struct Access<CurRT,     &ProxyD3D11Device9::m_curRT>;
 template struct Access<Presenter, &ProxyD3D11Device9::m_presenter>;
 template struct Access<Dev11,     &D3D11Presenter::m_dev>;
 template struct Access<Dirty,     &ProxyD3D11Device9::m_mainColorDirtyThisFrame>;
@@ -81,12 +85,14 @@ int main()
 	dev->*Dirty::value = false;
 	(dev->*Presenter::value).*Dev11::value = warp.Get();
 
-	IDirect3DSurface9 *rt = nullptr, *cpu = nullptr;
+	IDirect3DSurface9 *mainRt = nullptr, *rt = nullptr, *cpu = nullptr;
 	IDirect3DTexture9 *tex = nullptr;
-	Check(SUCCEEDED(dev->CreateRenderTarget(512, 512, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &rt, nullptr)) &&
+	Check(SUCCEEDED(dev->CreateRenderTarget(1920, 1080, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &mainRt, nullptr)) &&
+	      SUCCEEDED(dev->CreateRenderTarget(512, 512, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &rt, nullptr)) &&
 	      SUCCEEDED(dev->CreateOffscreenPlainSurface(512, 512, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &cpu, nullptr)) &&
 	      SUCCEEDED(dev->CreateTexture(64, 64, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex, nullptr)),
-	      "create 512x512 offscreen RT, sysmem surface, and managed texture");
+	      "create main RT, 512x512 offscreen RT, sysmem surface, and managed texture");
+	dev->*MainColor::value = static_cast<D11Surface9 *>(mainRt);
 
 	const uint64_t fid = dev->CurrentFrameId();
 	dev->SetRenderTarget(0, rt);
@@ -100,8 +106,9 @@ int main()
 	      "binding settled texture in offscreen iso does not require static upload drain");
 
 	Check(SUCCEEDED(dev->Clear(0, nullptr, D3DCLEAR_TARGET, 0xFF112233u, 1.0f, 0u)), "Clear inside offscreen iso succeeds");
-	dev->SetRenderTarget(0, nullptr);
-	Check(dev->*Cur::value == main && (dev->*OffDirty::value), "SetRenderTarget(nullptr) exits iso and marks m_offscreenDirty");
+	Check(dev->SetRenderTarget(0, nullptr) == D3DERR_INVALIDCALL, "SetRenderTarget(0, nullptr) is rejected");
+	Check(SUCCEEDED(dev->SetRenderTarget(0, mainRt)), "SetRenderTarget(0, mainRt) succeeds");
+	Check(dev->*Cur::value == main && (dev->*OffDirty::value), "SetRenderTarget(mainRt) exits iso and marks m_offscreenDirty");
 	Check(SUCCEEDED(dev->GetRenderTargetData(rt, cpu)), "GetRenderTargetData succeeds on frame-start isolated RT");
 	auto *cpuSurf = static_cast<D11Surface9 *>(cpu);
 	Check(cpuSurf->m_offCmdWriteFrame == fid && cpuSurf->m_mainCmdWriteFrame != fid,
@@ -118,12 +125,17 @@ int main()
 		dev->SetTexture(0, tex);
 		(dev->*CheckDraw::value)(false, false);
 		Check(dev->*NeedDrain::value, "binding inflight static texture in offscreen iso sets m_offscreenNeedsStaticDrain=true");
-		dev->SetRenderTarget(0, nullptr);
+		dev->SetRenderTarget(0, mainRt);
 		s0->ReleaseInflightUpload();
 		lvl0->Release();
 	}
 
 	dev->SetTexture(0, nullptr);
+	if (dev->*CurRT::value) {
+		(dev->*CurRT::value)->ReleasePrivate();
+		dev->*CurRT::value = nullptr;
+	}
+	dev->*MainColor::value = nullptr;
 	(dev->*Off::value).ReleaseRetained();
 	dev->*OffDirty::value = false;
 	main->ReleaseRetained();
@@ -132,6 +144,7 @@ int main()
 	tex->Release();
 	cpu->Release();
 	rt->Release();
+	mainRt->Release();
 	(dev->*Presenter::value).*Dev11::value = nullptr;
 	const ULONG finalRef = dev->Release();
 	Check(finalRef == 0u, "ProxyD3D11Device9 releases cleanly to 0");

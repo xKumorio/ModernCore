@@ -387,6 +387,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetDepthStencilSurface(IDirect3DSur
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetTransform(D3DTRANSFORMSTATETYPE state, CONST D3DMATRIX *mat)
 {
 	if (!mat) return D3DERR_INVALIDCALL;
+	if (!IsValidTransformState(static_cast<uint32_t>(state))) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	if (m_recordingSb) {
 		auto &sn = m_recordingSb->Snap();
@@ -589,7 +590,11 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetClipPlane(DWORD idx, float *plan
 	if (!plane || !IsValidClipPlaneIndex(idx)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	memcpy(plane, m_clipPlanes[idx], sizeof(m_clipPlanes[idx]));
+	return D3D_OK;
+}
+
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetCurrentTexturePalette(UINT *n)
+{
 	// Answered D3D_OK without writing anything when the out pointer was NULL. GetDeviceCaps advertises no
 	// palette support at all (TextureCaps has no palette bit), so the "0" a caller could read was invented.
 	if (!n) return D3DERR_INVALIDCALL;

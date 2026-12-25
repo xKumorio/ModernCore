@@ -769,6 +769,7 @@ private:
 	MenuActiveFn              m_menuActiveFn     = nullptr;
 	GtaCamPosFn               m_gtaCamPosFn      = nullptr;
 	bool                      m_postFxRasterPending = false; // [DeviceApi]
+	bool                      m_postFxRasterStretchTried = false; // [DeviceApi]
 	DWORD                     m_resolvingTid    = 0;
 	IDirect3DBaseTexture9    *m_resolvedTex     = nullptr;
 	IDirect3DDevice9         *m_dirtyProxyDev   = nullptr;

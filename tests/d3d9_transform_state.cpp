@@ -39,6 +39,7 @@ int main()
 	CHECK(IsValidTransformState(kD3DTSTexture7));
 	CHECK(IsValidTransformState(kD3DTSTexture0 + 4u));
 	CHECK(IsValidTransformState(kD3DTSWorld3));
+	CHECK(IsValidTransformState(kD3DTSWorld255));
 
 	// Everything else is not a transform state.
 	CHECK(!IsValidTransformState(0u));
@@ -47,7 +48,7 @@ int main()
 	CHECK(!IsValidTransformState(15u)); // gap before D3DTS_TEXTURE0
 	CHECK(!IsValidTransformState(24u)); // first id past D3DTS_TEXTURE7
 	CHECK(!IsValidTransformState(255u));
-	CHECK(!IsValidTransformState(260u)); // first id past D3DTS_WORLDMATRIX(3)
+	CHECK(!IsValidTransformState(512u)); // first id past D3DTS_WORLDMATRIX(255)
 	CHECK(!IsValidTransformState(0xFFFFFFFFu));
 
 	if (g_fails == 0) printf("d3d9_transform_state: OK\n");

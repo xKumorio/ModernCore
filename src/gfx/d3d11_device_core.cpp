@@ -163,6 +163,8 @@ bool ProxyD3D11Device9::Initialize(D3DPRESENT_PARAMETERS &startupParams)
 	EmitTargets();
 	ReplayAllStateToCmd();
 	RecordLifecycle(LifecycleEvent::CreateDevice, m_pp.BackBufferWidth, m_pp.BackBufferHeight);
+	m_postFxRasterPending = IsGta10US();
+	m_postFxRasterStretchTried = false;
 	return true;
 }
 
@@ -724,8 +726,6 @@ void ProxyD3D11Device9::RebuildLiveResourcesAfterDeviceLoss()
 
 HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 {
-	const UINT oldW = m_mainColor ? m_mainColor->Desc().Width : 0u;
-	const UINT oldH = m_mainColor ? m_mainColor->Desc().Height : 0u;
 	const bool recoveringFromLoss = m_presenter.IsDeviceRemoved();
 	if (recoveringFromLoss) {
 		DiscardAsyncUploads();
@@ -847,8 +847,10 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 	EmitTargets();
 	ReplayAllStateToCmd();
 	RecordLifecycle(LifecycleEvent::Reset, m_pp.BackBufferWidth, m_pp.BackBufferHeight);
-	if ((m_pp.BackBufferWidth != oldW || m_pp.BackBufferHeight != oldH) && IsGta10US())
+	if (IsGta10US()) {
 		m_postFxRasterPending = true;
+		m_postFxRasterStretchTried = false;
+	}
 	if (pPP) m_pp.BackBufferCount = pPP->BackBufferCount; // Only now: a failed Reset keeps the old buffers.
 	LogInfo("Device Reset completed (%ux%u)", m_pp.BackBufferWidth, m_pp.BackBufferHeight);
 	return D3D_OK;
@@ -1207,6 +1209,11 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::StretchRect(IDirect3DSurface9 *src,
 	const LONG sh = srcR ? (srcR->bottom - srcR->top) : static_cast<LONG>(s->Desc().Height);
 	const LONG dw = dstR ? (dstR->right - dstR->left) : static_cast<LONG>(d->Desc().Width);
 	const LONG dh = dstR ? (dstR->bottom - dstR->top) : static_cast<LONG>(d->Desc().Height);
+	if (s == m_mainColor && IsGta10US() && !m_postFxRasterStretchTried &&
+	    sim::IsUndersizedMainCopyStretch(d->Desc().Width, d->Desc().Height, dw, dh)) {
+		m_postFxRasterPending = true;
+		m_postFxRasterStretchTried = true;
+	}
 	D3D11_TEXTURE2D_DESC sDesc{}, dDesc{};
 	s->D3DTex()->GetDesc(&sDesc); d->D3DTex()->GetDesc(&dDesc);
 	const bool msaaNeedBlit = (sDesc.SampleDesc.Count != dDesc.SampleDesc.Count) &&
