@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_caps_fill.h"
+#include "d3d9_dim_limit.h"
 #include "d3d9_stage_limit.h"
 
 #include <string.h>
@@ -15,6 +16,8 @@ void ApplyBridgeCapsOverrides(D3DCAPS9 &out, DWORD scanLineCap) noexcept
 	out.MaxTextureBlendStages   = kTextureBlendStages;
 	out.MaxActiveLights         = 8;
 	out.NumSimultaneousRTs = 1; out.MaxStreams = 4;
+	if (out.MaxTextureWidth > kMaxTextureDim)  out.MaxTextureWidth  = kMaxTextureDim;
+	if (out.MaxTextureHeight > kMaxTextureDim) out.MaxTextureHeight = kMaxTextureDim;
 	out.Caps = (out.Caps & ~D3DCAPS_READ_SCANLINE) | scanLineCap;
 }
 

@@ -46,7 +46,7 @@ int main()
 	Check(IsOversizeDim(kMaxTextureDim, kMaxTextureDim), false, "the cap itself is not oversize");
 	Check(IsOversizeDim(kMaxTextureDim + 1u, 64u), true, "width past the cap is oversize");
 	Check(IsOversizeDim(64u, kMaxTextureDim + 1u), true, "height past the cap is oversize");
-	Check(IsOversizeDim(16384u, 16384u), true, "a 16384 square is oversize");
+	Check(IsOversizeDim(32768u, 32768u), true, "a 32768 square is oversize");
 
 	if (failures == 0) printf("d3d9_dim_limit: OK\n");
 	return failures == 0 ? 0 : 1;
