@@ -724,6 +724,14 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetSamplerState(DWORD stage, D3DSAM
 	return D3D_OK;
 }
 
+HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetCurrentTexturePalette(UINT *n)
+{
+	// D3D9 refuses a null out pointer instead of returning success with nothing written.
+	if (!n) return D3DERR_INVALIDCALL;
+	*n = 0;
+	return D3D_OK;
+}
+
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetScissorRect(CONST RECT *rc)
 {
 	if (!rc) return D3DERR_INVALIDCALL;
