@@ -13,6 +13,7 @@
 #include "../core/debug_diag.h"
 #include "../core/full_log.h"
 #include "../core/raster_read.h"
+#include "../core/sentinel.h"
 #include "../core/debug_session.h"
 #include "../core/log.h"
 #include "../core/slow_readback_log.h"
@@ -1315,9 +1316,27 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 	const uint32_t w = surf->Desc().Width, h = surf->Desc().Height;
 	const bool convertReadback = NeedsReadbackConversion(surf->Desc().Format, surf->NeedsCpuConv());
 	std::vector<uint8_t> convTmp;
+	RawByteBuf convScratch; // nothrow fallback, same policy as RestoreFromCpu
 	uint8_t *rbDst = pixels;
 	uint32_t rbPitch = static_cast<uint32_t>(out.CpuPitch());
-	if (convertReadback) { convTmp.resize(static_cast<size_t>(w) * h * 4u); rbDst = convTmp.data(); rbPitch = w * 4u; }
+	if (convertReadback) {
+		const uint64_t need = static_cast<uint64_t>(w) * h * 4u;
+		const uint64_t freeVaBytes = static_cast<uint64_t>(SentinelQueryFreeVaMB()) << 20;
+		// A converted readback of a surface at the caps is a gigabyte (16384x16384 BGRA). The growth cannot succeed
+		// in a 32-bit process and /EHs-c- turns that into a terminate with no log line, so refuse it as the upload
+		// side does and let the caller take its normal failure path.
+		if (need == 0u || need > SIZE_MAX || (freeVaBytes > 0u && need > freeVaBytes / 2u)) {
+			if (ShouldLogAnomaly(Diag().texCreateFail, 256u))
+				LogWarn("readback of %ux%u fmt=0x%X needs a %llu MB conversion copy with %llu MB of address space left, refusing",
+				        w, h, static_cast<unsigned>(surf->Desc().Format),
+				        static_cast<unsigned long long>(need >> 20), static_cast<unsigned long long>(freeVaBytes >> 20));
+			return false;
+		}
+		if (need <= convTmp.capacity()) convTmp.resize(static_cast<size_t>(need));
+		else if (!convScratch.allocate(static_cast<size_t>(need), false)) return false;
+		rbDst = convTmp.empty() ? convScratch.data() : convTmp.data();
+		rbPitch = w * 4u;
+	}
 
 	const bool isMain = (surf == m_mainColor);
 	const bool curFrameWritten = (surf->m_mainCmdWriteFrame == m_frameId.load(std::memory_order_relaxed));
@@ -1423,7 +1442,7 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 			}
 		}
 	}
-	if (ok && convertReadback) ConvertFromBgra8(surf->Desc().Format, convTmp.data(), static_cast<int>(w * 4u), pixels, out.CpuPitch(), w, h);
+	if (ok && convertReadback) ConvertFromBgra8(surf->Desc().Format, rbDst, static_cast<int>(w * 4u), pixels, out.CpuPitch(), w, h);
 	if (ok && detach) out.CpuBuf().swap(replacement);
 	return ok;
 }
