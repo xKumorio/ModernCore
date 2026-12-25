@@ -7,6 +7,7 @@
 #include <windows.h>
 
 #include "caps_query_table.h"
+#include "format_query_slots.h"
 
 namespace mc::gfx {
 
@@ -65,7 +66,7 @@ public:
 	{
 		AcquireSRWLockExclusive(&m_lock);
 		m_capsCount = 0u;
-		for (auto &f : m_formats) f.valid = false;
+		m_formats.Clear();
 		m_queries.Clear();
 		ReleaseSRWLockExclusive(&m_lock);
 	}
@@ -109,20 +110,18 @@ public:
 	HRESULT CheckDeviceFormat(UINT adapter, D3DDEVTYPE devType, D3DFORMAT adapterFmt, DWORD usage,
 	                          D3DRESOURCETYPE rType, D3DFORMAT checkFmt, QueryFn &&query)
 	{
-		const uint32_t idx = HashFormatKey(adapter, devType, adapterFmt, usage, rType, checkFmt) & (kFormatSlots - 1u);
+		const FormatQueryKey key{ adapter, static_cast<uint32_t>(devType), static_cast<uint32_t>(adapterFmt),
+		                          static_cast<uint32_t>(usage), static_cast<uint32_t>(rType),
+		                          static_cast<uint32_t>(checkFmt) };
 		AcquireSRWLockShared(&m_lock);
-		const FormatEntry &e = m_formats[idx];
-		if (e.valid && e.adapter == adapter && e.devType == devType && e.adapterFmt == adapterFmt &&
-		    e.usage == usage && e.rType == rType && e.checkFmt == checkFmt) {
-			const HRESULT hr = e.hr;
-			ReleaseSRWLockShared(&m_lock);
-			return hr;
-		}
+		int32_t cachedHr = 0;
+		const bool hit = m_formats.Find(key, cachedHr);
 		ReleaseSRWLockShared(&m_lock);
+		if (hit) return static_cast<HRESULT>(cachedHr);
 
 		const HRESULT hr = query(adapter, devType, adapterFmt, usage, rType, checkFmt);
 		AcquireSRWLockExclusive(&m_lock);
-		m_formats[idx] = { true, adapter, devType, adapterFmt, usage, rType, checkFmt, hr };
+		m_formats.Insert(key, static_cast<int32_t>(hr));
 		ReleaseSRWLockExclusive(&m_lock);
 		return hr;
 	}
@@ -201,7 +200,6 @@ public:
 
 private:
 	static constexpr uint32_t kMaxCapsEntries = 8u;
-	static constexpr uint32_t kFormatSlots    = 128u;
 
 	struct CapsEntry {
 		UINT       adapter;
@@ -210,36 +208,10 @@ private:
 		D3DCAPS9   caps;
 	};
 
-	struct FormatEntry {
-		bool            valid;
-		UINT            adapter;
-		D3DDEVTYPE      devType;
-		D3DFORMAT       adapterFmt;
-		DWORD           usage;
-		D3DRESOURCETYPE rType;
-		D3DFORMAT       checkFmt;
-		HRESULT         hr;
-	};
-
-	static uint32_t HashFormatKey(UINT adapter, D3DDEVTYPE devType, D3DFORMAT adapterFmt, DWORD usage,
-	                              D3DRESOURCETYPE rType, D3DFORMAT checkFmt) noexcept
-	{
-		uint32_t h = 2166136261u;
-		auto mix = [&](uint32_t v) { h ^= v; h *= 16777619u; };
-		mix(adapter);
-		mix(static_cast<uint32_t>(devType));
-		mix(static_cast<uint32_t>(adapterFmt));
-		mix(usage);
-		mix(static_cast<uint32_t>(rType));
-		mix(static_cast<uint32_t>(checkFmt));
-		h ^= h >> 16u;
-		return h;
-	}
-
 	SRWLOCK     m_lock      = SRWLOCK_INIT;
 	uint32_t    m_capsCount = 0;
 	CapsEntry   m_caps[kMaxCapsEntries]{};
-	FormatEntry m_formats[kFormatSlots]{};
+	FormatQuerySlots m_formats;
 	CapsQueryTable m_queries;
 };
 
