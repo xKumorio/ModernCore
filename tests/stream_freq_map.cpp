@@ -53,6 +53,35 @@ int main()
 	uint32_t movedFreqs[kStreamFreqStreams]{};
 	movedFreqs[2] = kStreamFreqInstancedData | 4u;
 	if (StreamFreqHash(instFreqs, kStreamFreqStreams) == StreamFreqHash(movedFreqs, kStreamFreqStreams)) ok = false;
+
+	// Instanced drawing: the indexed-data stream carries the instance count, the instanced stream the step.
+	{
+		uint32_t freqs[kStreamFreqStreams]{};
+		freqs[0] = kStreamFreqIndexedData | 6u;   // mesh stream, 6 instances
+		freqs[1] = kStreamFreqInstancedData | 1u; // per-instance data, advance every instance
+		if (InstanceCountFromStreamFreqs(freqs, kStreamFreqStreams) != 6u) ok = false;
+		const SlotInstancing mesh = SlotInstancingOf(freqs[0]);
+		if (mesh.perInstance || mesh.stepRate != 0u) ok = false;
+		const SlotInstancing data = SlotInstancingOf(freqs[1]);
+		if (!data.perInstance || data.stepRate != 1u) ok = false;
+
+		// No instancing markers at all -> one instance, every slot per-vertex.
+		uint32_t noInst[kStreamFreqStreams]{};
+		if (InstanceCountFromStreamFreqs(noInst, kStreamFreqStreams) != 1u) ok = false;
+		if (SlotInstancingOf(0u).perInstance) ok = false;
+
+		// A bare divider is D3D9's per-vertex divide, which D3D11 cannot express: stay per-vertex.
+		if (SlotInstancingOf(4u).perInstance) ok = false;
+		if (InstanceCountFromStreamFreqs(noInst, kStreamFreqStreams) != 1u) ok = false;
+
+		// An instance stream with step N advances once per N instances.
+		const SlotInstancing slow = SlotInstancingOf(kStreamFreqInstancedData | 3u);
+		if (!slow.perInstance || slow.stepRate != 3u) ok = false;
+
+		// A divider of 0 is not a legal argument, so it never produces instancing.
+		if (SlotInstancingOf(kStreamFreqInstancedData).perInstance) ok = false;
+		if (InstanceCountFromStreamFreqs(noInst, 0u) != 1u) ok = false;
+	}
 	if (!ok) { std::printf("stream_freq_map: FAIL\n"); return 1; }
 	std::printf("stream_freq_map: OK\n");
 	return 0;

@@ -1051,13 +1051,21 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetStreamSource(UINT stream, IDirec
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetStreamSourceFreq(UINT stream, UINT divider)
 {
 	if (!IsValidStreamIndex(stream)) return D3DERR_INVALIDCALL;
-	if (!DecodeStreamFreq(divider).valid) return D3DERR_INVALIDCALL;
+	const StreamFreqDecoded decoded = DecodeStreamFreq(divider);
+	if (!decoded.valid) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
+	if (m_recordingSb) {
+		auto &sn = m_recordingSb->Snap();
+		sn.streamFreq[stream] = divider;
+		sn.streamFreqMask    |= static_cast<uint16_t>(1u << stream);
+		return D3D_OK;
+	}
 	if (StoredStreamFreqOrDefault(m_streamFreq[stream]) == divider) return D3D_OK;
-	// Stored, reported back and forwarded to the executor; the dividers are not applied to draws yet
-	// (steps 2-3 of ModernCore_INSTANCING.md), so the "ignored" note stays.
+	// INDEXEDDATA and INSTANCEDATA are applied by D3D11Executor (Draw*Instanced + per-instance input slots);
+	// only bare per-vertex dividers (> 1) have no D3D11 equivalent and remain noted as ignored.
 	m_streamFreq[stream] = divider;
-	if (divider != kStreamFreqDefault) D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetStreamSourceFreq);
+	if (decoded.kind == StreamFreqKind::Plain && decoded.divider > kStreamFreqDefault)
+		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetStreamSourceFreq);
 	Cmd().Emit(CmdOp::SetStreamFreq, CmdSetStreamFreq{ stream, divider });
 	return D3D_OK;
 }

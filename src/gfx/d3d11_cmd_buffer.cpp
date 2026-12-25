@@ -707,8 +707,11 @@ ID3D11InputLayout *D3D11Executor::GetInputLayout(const D3DVERTEXELEMENT9 *elems,
 		de.Format               = MapDeclType(elems[i].Type);
 		de.InputSlot            = elems[i].Stream;
 		de.AlignedByteOffset    = elems[i].Offset;
-		de.InputSlotClass       = D3D11_INPUT_PER_VERTEX_DATA;
-		de.InstanceDataStepRate = 0;
+		// A stream marked D3DSTREAMSOURCE_INSTANCEDATA feeds one record per N instances (ModernCore_INSTANCING.md).
+		const SlotInstancing si = SlotInstancingOf(elems[i].Stream < kStreamFreqStreams
+		                                          ? m_streamFreq[elems[i].Stream] : 0u);
+		de.InputSlotClass       = si.perInstance ? D3D11_INPUT_PER_INSTANCE_DATA : D3D11_INPUT_PER_VERTEX_DATA;
+		de.InstanceDataStepRate = si.perInstance ? si.stepRate : 0u;
 	}
 
 	auto ensureSemantic = [&](const char *sem, UINT idx, DXGI_FORMAT fmt) {

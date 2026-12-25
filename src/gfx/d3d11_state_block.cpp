@@ -137,6 +137,7 @@ void D11StateBlock9::InitStandardMask(D3DSTATEBLOCKTYPE type)
 	if (type == D3DSBT_ALL) {
 		m_snap.texMask     = (1u << kSamplerCount) - 1u;
 		m_snap.vbMask      = 0x0Fu;
+		m_snap.streamFreqMask = 0xFFFFu;
 		m_snap.hasIb       = true;
 		m_snap.hasMaterial = true;
 		m_snap.xfMask      = 0x7Fu; // W, V, P, Tex0..3
@@ -266,6 +267,9 @@ HRESULT ProxyD3D11Device9::CaptureState(StateSnapshot &out)
 			out.vbStride[st] = m_vbStride[st];
 		}
 	}
+	for (uint32_t st = 0; st < kStreamFreqStreams; ++st) {
+		if (out.streamFreqMask & static_cast<uint16_t>(1u << st)) out.streamFreq[st] = m_streamFreq[st];
+	}
 	if (out.hasIb) {
 		if (m_ib) m_ib->AddRefPrivate();
 		if (out.ib) out.ib->ReleasePrivate();
@@ -375,6 +379,11 @@ void ProxyD3D11Device9::ApplyStateLocked(const StateSnapshot &in)
 		if (st < 4u && (in.vbMask & (1u << st)) &&
 		    (m_vb[st] != in.vb[st] || m_vbOff[st] != in.vbOff[st] || m_vbStride[st] != in.vbStride[st]))
 			SetStreamSource(st, in.vb[st], in.vbOff[st], in.vbStride[st]);
+	}
+	for (uint32_t st = 0; st < kStreamFreqStreams; ++st) {
+		if (!(in.streamFreqMask & static_cast<uint16_t>(1u << st))) continue;
+		const uint32_t want = StoredStreamFreqOrDefault(in.streamFreq[st]);
+		if (StoredStreamFreqOrDefault(m_streamFreq[st]) != want) SetStreamSourceFreq(st, want);
 	}
 	if (in.hasIb && m_ib != in.ib) SetIndices(in.ib);
 	if (in.hasVdecl && in.vdecl) { if (m_vdecl != in.vdecl) SetVertexDeclaration(in.vdecl); }
