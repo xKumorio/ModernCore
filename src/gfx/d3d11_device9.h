@@ -207,22 +207,8 @@ public:
 	HRESULT STDMETHODCALLTYPE SetStreamSource(UINT stream, IDirect3DVertexBuffer9 *vb, UINT off, UINT stride) override;
 	HRESULT STDMETHODCALLTYPE GetStreamSource(UINT stream, IDirect3DVertexBuffer9 **pp, UINT *off, UINT *stride) override;
 	void ResetStreamFreqs() noexcept { for (auto &f : m_streamFreq) f = 0u; }
-	HRESULT STDMETHODCALLTYPE SetStreamSourceFreq(UINT stream, UINT divider) override
-	{
-		if (!IsValidStreamIndex(stream)) return D3DERR_INVALIDCALL;
-		if (!DecodeStreamFreq(divider).valid) return D3DERR_INVALIDCALL;
-		// Remembered and reported back, but the dividers are not applied to draws yet (ModernCore_INSTANCING.md).
-		m_streamFreq[stream] = divider;
-		if (divider != kStreamFreqDefault) D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetStreamSourceFreq);
-		return D3D_OK;
-	}
-	HRESULT STDMETHODCALLTYPE GetStreamSourceFreq(UINT stream, UINT *s) override
-	{
-		if (!s) return D3DERR_INVALIDCALL;
-		if (!IsValidStreamIndex(stream)) return D3DERR_INVALIDCALL;
-		*s = StoredStreamFreqOrDefault(m_streamFreq[stream]);
-		return D3D_OK;
-	}
+	HRESULT STDMETHODCALLTYPE SetStreamSourceFreq(UINT stream, UINT divider) override;
+	HRESULT STDMETHODCALLTYPE GetStreamSourceFreq(UINT stream, UINT *s) override;
 	HRESULT STDMETHODCALLTYPE SetIndices(IDirect3DIndexBuffer9 *ib) override;
 	HRESULT STDMETHODCALLTYPE GetIndices(IDirect3DIndexBuffer9 **pp) override;
 	HRESULT STDMETHODCALLTYPE CreatePixelShader(CONST DWORD *func, IDirect3DPixelShader9 **pp) override;

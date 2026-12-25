@@ -1083,6 +1083,8 @@ void D3D11Executor::ClearBoundTargets()
 void D3D11Executor::ResetOnDeviceReset()
 {
 	ClearBoundTargets();
+	for (auto &f : m_streamFreq) f = 0u; // dividers are device state too
+	m_cachedIlFreq = 0;
 	if (m_ctx) {
 		ID3D11ShaderResourceView *nullSrvs[kPixelSamplerCount] = {};
 		m_ctx->PSSetShaderResources(0, kPixelSamplerCount, nullSrvs);
