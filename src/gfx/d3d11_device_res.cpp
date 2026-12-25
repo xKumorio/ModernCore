@@ -1374,17 +1374,12 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 		if (detach && !replacement.allocate(out.CpuBuf().size(), false)) return false;
 	}
 	auto *pixels = detach ? replacement.data() : out.CpuBuf().data();
-	const uint32_t w = surf->Desc().Width;
-	const uint32_t h = surf->Desc().Height;
+	const uint32_t w = surf->Desc().Width, h = surf->Desc().Height;
 	const bool convertReadback = NeedsReadbackConversion(surf->Desc().Format, surf->NeedsCpuConv());
 	std::vector<uint8_t> convTmp;
 	uint8_t *rbDst = pixels;
 	uint32_t rbPitch = static_cast<uint32_t>(out.CpuPitch());
-	if (convertReadback) {
-		convTmp.resize(static_cast<size_t>(w) * h * 4u);
-		rbDst   = convTmp.data();
-		rbPitch = w * 4u;
-	}
+	if (convertReadback) { convTmp.resize(static_cast<size_t>(w) * h * 4u); rbDst = convTmp.data(); rbPitch = w * 4u; }
 
 	const bool isMain = (surf == m_mainColor);
 	const bool curFrameWritten = (surf->m_mainCmdWriteFrame == m_frameId.load(std::memory_order_relaxed));
@@ -1481,20 +1476,16 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 		if (g_cfg.logEnabled && s_qpcFreq.QuadPart > 0) {
 			const double ms = static_cast<double>(finish.QuadPart - start.QuadPart) * 1000.0 / static_cast<double>(s_qpcFreq.QuadPart);
 			if (s_slowReads.Take(ms, GetTickCount())) {
-				char caller[256];
+				char caller[256], phaseUs[96];
 				FormatExternalCaller(caller, sizeof(caller), _AddressOfReturnAddress());
-				char phaseUs[96];
 				FormatReadbackPhasesUs(phases, 1000000.0 / static_cast<double>(s_qpcFreq.QuadPart), phaseUs, sizeof(phaseUs));
-				LogInfo("SLOW_READBACK: %.1fms [%s] %ux%u fmt=0x%X pool=%u path=%u frame=%llu slow=%u phasesUs=%s caller=%s", ms, reason ? reason : "?", w, h,
-				        static_cast<unsigned>(surf->Desc().Format), static_cast<unsigned>(surf->Desc().Pool), static_cast<unsigned>(path),
-				        static_cast<unsigned long long>(frame), s_slowReads.Slow(), phaseUs[0] ? phaseUs : "n/a", caller);
+				LogInfo("SLOW_READBACK: %.1fms [%s] %ux%u fmt=0x%X pool=%u path=%u frame=%llu slow=%u phasesUs=%s caller=%s",
+				        ms, reason ? reason : "?", w, h, static_cast<unsigned>(surf->Desc().Format), static_cast<unsigned>(surf->Desc().Pool),
+				        static_cast<unsigned>(path), static_cast<unsigned long long>(frame), s_slowReads.Slow(), phaseUs[0] ? phaseUs : "n/a", caller);
 			}
 		}
 	}
-	if (ok && convertReadback) {
-		ConvertFromBgra8(surf->Desc().Format, convTmp.data(), static_cast<int>(w * 4u),
-		                 pixels, out.CpuPitch(), w, h);
-	}
+	if (ok && convertReadback) ConvertFromBgra8(surf->Desc().Format, convTmp.data(), static_cast<int>(w * 4u), pixels, out.CpuPitch(), w, h);
 	if (ok && detach) out.CpuBuf().swap(replacement);
 	return ok;
 }
