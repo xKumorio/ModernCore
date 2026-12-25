@@ -1222,24 +1222,30 @@ static bool RestoreFromCpu(ID3D11DeviceContext *ctx, ID3D11Texture2D *tex, UINT 
 	UINT pitch = static_cast<UINT>(s.CpuPitch());
 	if (!fi.isBlockCompressed && s.NeedsCpuConv()) {
 		const UINT w = s.Desc().Width, h = s.Desc().Height;
-		const UINT rowBytes = w * UploadTexelBytes(s.Desc().Format);
-		const size_t need = static_cast<size_t>(rowBytes) * h;
-		// The CPU mirror and this conversion copy exist at the same time, and since #395 the mirror may be as
-		// large as the caps allow: a legal 16384x16384 L8 surface is a 256 MB mirror plus a 1 GB BGRA copy. In
-		// a 32-bit process that pair does not fit, and the build has C++ exceptions disabled (/EHs-c-), so a
-		// std::vector growth that cannot be satisfied terminates the process instead of returning false.
-		const size_t freeVaBytes = static_cast<size_t>(SentinelQueryFreeVaMB()) * 1024u * 1024u;
-		// A failed query reports 0; keep the old unconditional behaviour there instead of refusing every upload.
-		if (freeVaBytes > 0u && need > freeVaBytes / 2u) {
+		const uint64_t rowBytes = static_cast<uint64_t>(w) * UploadTexelBytes(s.Desc().Format);
+		const uint64_t need = rowBytes * h;
+		// The CPU mirror and this conversion copy exist at the same time; use 64-bit arithmetic and nothrow
+		// allocation so neither 32-bit VA wrap nor address-space fragmentation can terminate under /EHs-c-.
+		const uint64_t freeVaBytes = static_cast<uint64_t>(SentinelQueryFreeVaMB()) << 20;
+		if (need == 0u || need > SIZE_MAX || (freeVaBytes > 0u && need > freeVaBytes / 2u)) {
 			if (ShouldLogAnomaly(Diag().texCreateFail, 256u))
-				LogWarn("upload of %ux%u fmt=0x%X needs a %zu MB conversion copy with %zu MB of address space left, refusing",
-				        w, h, static_cast<unsigned>(s.Desc().Format), need >> 20, freeVaBytes >> 20);
+				LogWarn("upload of %ux%u fmt=0x%X needs a %llu MB conversion copy with %llu MB of address space left, refusing",
+				        w, h, static_cast<unsigned>(s.Desc().Format),
+				        static_cast<unsigned long long>(need >> 20), static_cast<unsigned long long>(freeVaBytes >> 20));
 			return false;
 		}
-		convTmp.resize(need);
-		ConvertForUpload(s.Desc().Format, src, s.CpuPitch(), convTmp.data(), static_cast<int>(rowBytes), w, h);
-		src = convTmp.data();
-		pitch = rowBytes;
+		if (need <= convTmp.capacity()) {
+			convTmp.resize(static_cast<size_t>(need));
+			ConvertForUpload(s.Desc().Format, src, s.CpuPitch(), convTmp.data(), static_cast<int>(rowBytes), w, h);
+			src = convTmp.data();
+		} else {
+			RawByteBuf convBuf;
+			if (!convBuf.allocate(static_cast<size_t>(need), false)) return false;
+			ConvertForUpload(s.Desc().Format, src, s.CpuPitch(), convBuf.data(), static_cast<int>(rowBytes), w, h);
+			ctx->UpdateSubresource(tex, sub, nullptr, convBuf.data(), static_cast<UINT>(rowBytes), 0u);
+			return true;
+		}
+		pitch = static_cast<UINT>(rowBytes);
 	}
 	ctx->UpdateSubresource(tex, sub, nullptr, src, pitch, 0u);
 	return true;

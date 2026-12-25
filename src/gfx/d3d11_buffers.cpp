@@ -20,11 +20,11 @@ namespace {
 // terminates the process instead of returning the error both call sites already handle.
 bool CpuMirrorFits(size_t bytes, const char *what)
 {
-	const size_t freeVa = static_cast<size_t>(SentinelQueryFreeVaMB()) * 1024u * 1024u;
-	if (freeVa == 0u || bytes <= freeVa / 2u) return true;
+	const uint64_t freeVa = static_cast<uint64_t>(SentinelQueryFreeVaMB()) << 20;
+	if (freeVa == 0u || static_cast<uint64_t>(bytes) <= freeVa / 2u) return true;
 	if (ShouldLogAnomaly(Diag().texCreateFail, 512u))
-		LogWarn("%s: %zu MB CPU mirror with %zu MB of address space left, refusing", what, bytes >> 20,
-		        freeVa >> 20);
+		LogWarn("%s: %zu MB CPU mirror with %llu MB of address space left, refusing", what, bytes >> 20,
+		        static_cast<unsigned long long>(freeVa >> 20));
 	return false;
 }
 
