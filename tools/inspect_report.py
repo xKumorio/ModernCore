@@ -400,9 +400,9 @@ REFUSAL_KINDS = (
     ("address_space", "address space left"),
     ("cpu_size", "no representable CPU size"),
 )
-# A line only counts when it carries a size or a format, so a reporter's note ("textures kept refusing to load")
-# cannot end up in the summary that promises not to print notes.
-REFUSAL_DETAIL = re.compile(r"fmt=0x[0-9A-Fa-f]+|\b\d{1,5}x\d{1,5}\b")
+# A line only counts when it carries a size, format, or CPU mirror detail, so a reporter's note ("textures kept
+# refusing to load") cannot end up in the summary that promises not to print notes.
+REFUSAL_DETAIL = re.compile(r"fmt=0x[0-9A-Fa-f]+|\b\d{1,5}x\d{1,5}\b|\b\d+ MB CPU mirror\b")
 
 
 def refusals(text):
