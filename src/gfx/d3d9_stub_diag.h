@@ -19,6 +19,7 @@ enum class D3D9IgnoredCall : uint8_t {
 	kSetRenderTargetNull         = 6u,
 	kSetNPatchMode               = 7u,
 	kDrawPatch                   = 8u,
+	kSetClipStatus               = 9u,
 };
 
 inline const char *D3D9IgnoredCallNote(D3D9IgnoredCall call)
@@ -45,6 +46,9 @@ inline const char *D3D9IgnoredCallNote(D3D9IgnoredCall call)
 		return "SetNPatchMode(>0) is ignored - N-patch tessellation is not supported";
 	case D3D9IgnoredCall::kDrawPatch:
 		return "DrawRectPatch/DrawTriPatch is ignored - higher-order patches are not supported";
+	case D3D9IgnoredCall::kSetClipStatus:
+		return "SetClipStatus() is ignored - the clip union is a driver transform result the bridge never computes, "
+		       "so GetClipStatus() always reports an empty status";
 	}
 	return "unknown ignored D3D9 call";
 }
