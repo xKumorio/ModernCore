@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_device9.h"
 #include "d3d11_state_block.h"
+#include "d3d9_clip_plane.h"
 #include "d3d9_scissor_rect.h"
 #include "d3d9_shader_const_range.h"
 #include "d3d9_state_slot.h"
@@ -557,6 +558,25 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetLightEnable(DWORD idx, BOOL *ena
 	bool en = false;
 	if (!GetLightEnableImpl(idx, en)) return D3DERR_INVALIDCALL;
 	*enable = en ? TRUE : FALSE;
+	return D3D_OK;
+}
+
+HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetClipPlane(DWORD idx, CONST float *plane)
+{
+	if (!plane || !IsValidClipPlaneIndex(idx)) return D3DERR_INVALIDCALL;
+	ApiLockGuard lock(&m_apiLock);
+	memcpy(m_clipPlanes[idx], plane, sizeof(m_clipPlanes[idx]));
+	// The plane is kept so GetClipPlane can return it, but nothing clips against it: the D3D11 path has no
+	// user clip planes (the no-parent-adapter caps report MaxUserClipPlanes 0 to say so).
+	D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetClipPlane);
+	return D3D_OK;
+}
+
+HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetClipPlane(DWORD idx, float *plane)
+{
+	if (!plane || !IsValidClipPlaneIndex(idx)) return D3DERR_INVALIDCALL;
+	ApiLockGuard lock(&m_apiLock);
+	memcpy(plane, m_clipPlanes[idx], sizeof(m_clipPlanes[idx]));
 	return D3D_OK;
 }
 
