@@ -33,16 +33,28 @@ struct Access {
 		if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
 		                             D3D11_SDK_VERSION, &gpu, nullptr, nullptr))) return false;
 		for (auto &slot : p.*Slots) slot.store(true);
-		auto recycle = [&](UINT size, DXGI_FORMAT fmt) {
-			D3D11_TEXTURE2D_DESC td{size, size, 1, 1, fmt, {1, 0}, D3D11_USAGE_DEFAULT,
+		auto recycle = [&](UINT size, DXGI_FORMAT fmt, UINT levels = 1u) {
+			D3D11_TEXTURE2D_DESC td{size, size, levels, 1, fmt, {1, 0}, D3D11_USAGE_DEFAULT,
 			                         D3D11_BIND_SHADER_RESOURCE, 0, 0};
 			ID3D11Texture2D *tex = nullptr;
 			ID3D11ShaderResourceView *srv = nullptr;
 			if (FAILED(gpu->CreateTexture2D(&td, nullptr, &tex))) return false;
 			if (FAILED(gpu->CreateShaderResourceView(tex, nullptr, &srv))) { tex->Release(); return false; }
-			d.RecyclePooledTex({size, size, 1, fmt, fmt, td.BindFlags, 0, false}, tex, srv, nullptr);
+			d.RecyclePooledTex({size, size, levels, fmt, fmt, td.BindFlags, 0, false}, tex, srv, nullptr);
 			return true;
 		};
+		// 16 MB of RGBA32F must not enter the 4 MB per-entry pool.
+		if (!recycle(1024, DXGI_FORMAT_R32G32B32A32_FLOAT)) return false;
+		bool accurate = (d.*Pool).empty();
+		if (!recycle(256, DXGI_FORMAT_R16G16B16A16_FLOAT, 2)) return false;
+		accurate &= d.*PoolBytes == (256u * 256u + 128u * 128u) * 8u;
+		if (!recycle(8, DXGI_FORMAT_BC3_UNORM, 4)) return false;
+		accurate &= d.*PoolBytes == 655360u + (4u + 1u + 1u + 1u) * 16u;
+		printf("mixed-format pool bytes=%llu expected=655472\n", d.*PoolBytes);
+		if (!accurate) return false;
+		(d.*Frame).store(20);
+		d.*Cutoff = 20;
+		(d.*Trim)();
 		(d.*Frame).store(120);
 		if (!recycle(512, DXGI_FORMAT_BC1_UNORM)) return false;
 		(d.*Frame).store(127);
@@ -86,7 +98,18 @@ template struct Access<&Device::m_presenter, &D3D11Presenter::m_dev, &D3D11Prese
 int main()
 {
 	auto *d = new Device(nullptr, nullptr, {}, 0, D3DDEVTYPE_HAL, 0);
-	const bool ok = Test(Fixture{}, *d);
+	RawByteBufTrim();
+	UpdateRawPoolPressure(400u);
+	auto *reusable = RawByteBufAlloc(1u << 20);
+	auto *large = RawByteBufAlloc(9u << 20);
+	if (!reusable || !large) return 2;
+	RawByteBufRecycle(reusable, 1u << 20);
+	RawByteBufRecycle(large, 9u << 20);
+	const size_t retained = UpdateRawPoolPressure(400u);
+	printf("oversize return retained=%zu expected=1048576\n", retained);
+	RawByteBufTrim();
+	UpdateRawPoolPressure(2048u);
+	const bool ok = Test(Fixture{}, *d) && retained == (1u << 20);
 	d->Release();
 	return ok ? 0 : 1;
 }

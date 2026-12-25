@@ -81,13 +81,10 @@ void RawByteBufRecycle(uint8_t *p, size_t n) noexcept
 		AcquireSRWLockExclusive(&g_rawPoolLock);
 		// Respect dynamic VA-pressure limit; under critical VA (limit == 0), never hoard staging buffers.
 		const size_t limit = g_rawPoolLimitBytes;
-		while (g_rawPoolCnt > 0u && (g_rawPoolCnt >= kRawPoolCap || g_rawPoolBytes + n > limit)) {
-			evict[evictCnt++] = g_rawPool[0].ptr;
-			g_rawPoolBytes -= g_rawPool[0].sz;
-			for (size_t j = 1; j < g_rawPoolCnt; ++j) g_rawPool[j - 1] = g_rawPool[j];
-			--g_rawPoolCnt;
-		}
-		if (limit > 0u && g_rawPoolCnt < kRawPoolCap && g_rawPoolBytes + n <= limit) {
+		// An oversized return cannot enter the pool. Keep reusable buffers for the next UI upload.
+		while (n <= limit && g_rawPoolCnt > 0u && (g_rawPoolCnt >= kRawPoolCap || g_rawPoolBytes + n > limit))
+			evict[evictCnt++] = TakeRawSlot(0).ptr;
+		if (g_rawPoolCnt < kRawPoolCap && g_rawPoolBytes + n <= limit) {
 			g_rawPool[g_rawPoolCnt++] = { p, n };
 			g_rawPoolBytes += n;
 			p = nullptr;
@@ -500,22 +497,30 @@ namespace {
 
 uint32_t EstimateTex2DBytes(UINT w, UINT h, UINT mips, DXGI_FORMAT fmt)
 {
-	uint64_t base = 0;
-	if (fmt == DXGI_FORMAT_BC1_UNORM || fmt == DXGI_FORMAT_BC1_UNORM_SRGB) {
-		base = static_cast<uint64_t>((std::max)(1u, (w + 3u) / 4u)) * ((std::max)(1u, (h + 3u) / 4u)) * 8ull;
-	} else if (fmt == DXGI_FORMAT_BC2_UNORM || fmt == DXGI_FORMAT_BC3_UNORM ||
-	           fmt == DXGI_FORMAT_BC2_UNORM_SRGB || fmt == DXGI_FORMAT_BC3_UNORM_SRGB) {
-		base = static_cast<uint64_t>((std::max)(1u, (w + 3u) / 4u)) * ((std::max)(1u, (h + 3u) / 4u)) * 16ull;
-	} else if (fmt == DXGI_FORMAT_B5G6R5_UNORM || fmt == DXGI_FORMAT_B5G5R5A1_UNORM || fmt == DXGI_FORMAT_B4G4R4A4_UNORM ||
-	           fmt == DXGI_FORMAT_R8G8_UNORM || fmt == DXGI_FORMAT_R16_FLOAT || fmt == DXGI_FORMAT_R16_UNORM) {
-		base = static_cast<uint64_t>(w) * h * 2ull;
-	} else if (fmt == DXGI_FORMAT_R8_UNORM || fmt == DXGI_FORMAT_A8_UNORM) {
-		base = static_cast<uint64_t>(w) * h;
-	} else {
-		base = static_cast<uint64_t>(w) * h * 4ull;
+	const bool bc1 = fmt == DXGI_FORMAT_BC1_UNORM || fmt == DXGI_FORMAT_BC1_UNORM_SRGB;
+	const bool bc = bc1 || fmt == DXGI_FORMAT_BC2_UNORM || fmt == DXGI_FORMAT_BC2_UNORM_SRGB ||
+	                fmt == DXGI_FORMAT_BC3_UNORM || fmt == DXGI_FORMAT_BC3_UNORM_SRGB;
+	uint32_t unit = 4;
+	if (bc) unit = bc1 ? 8u : 16u;
+	else if (fmt == DXGI_FORMAT_R32G32B32A32_FLOAT) unit = 16;
+	else if (fmt == DXGI_FORMAT_R16G16B16A16_FLOAT || fmt == DXGI_FORMAT_R16G16B16A16_UNORM ||
+	         fmt == DXGI_FORMAT_R32G32_FLOAT) unit = 8;
+	else if (fmt == DXGI_FORMAT_B5G6R5_UNORM || fmt == DXGI_FORMAT_B5G5R5A1_UNORM ||
+	         fmt == DXGI_FORMAT_B4G4R4A4_UNORM || fmt == DXGI_FORMAT_R8G8_UNORM ||
+	         fmt == DXGI_FORMAT_R8G8_SNORM || fmt == DXGI_FORMAT_R16_FLOAT || fmt == DXGI_FORMAT_R16_UNORM) unit = 2;
+	else if (fmt == DXGI_FORMAT_R8_UNORM || fmt == DXGI_FORMAT_A8_UNORM) unit = 1;
+
+	// Partial chains and narrow mips do not follow the 4/3 rule. Each BC tail level owns at least one block.
+	uint64_t bytes = 0;
+	for (UINT level = 0; level < mips; ++level) {
+		const uint64_t cols = bc ? (w + 3u) / 4u : w;
+		const UINT rows = bc ? (h + 3u) / 4u : h;
+		bytes += cols * rows * unit;
+		if (w <= 1u && h <= 1u) break;
+		w = (std::max)(1u, w >> 1u);
+		h = (std::max)(1u, h >> 1u);
 	}
-	if (mips > 1u) base += base / 3ull;
-	return (base > 0x7FFFFFFFull) ? 0x7FFFFFFFu : static_cast<uint32_t>((std::max)(base, 64ull));
+	return static_cast<uint32_t>((std::clamp)(bytes, 64ull, 0x7FFFFFFFull));
 }
 
 bool SameTex2DKey(const ProxyD3D11Device9::Tex2DPoolKey &a, const ProxyD3D11Device9::Tex2DPoolKey &b)
@@ -587,8 +592,7 @@ void ProxyD3D11Device9::RecyclePooledTex(const Tex2DPoolKey &key, ID3D11Texture2
                                          ID3D11ShaderResourceView *srv, ID3D11ShaderResourceView *srvMip0)
 {
 	const uint32_t est = EstimateTex2DBytes(key.w, key.h, key.mips, key.texFmt);
-	const uint64_t maxBytes = m_texPoolBudgetBytes.load(std::memory_order_relaxed);
-	if (!tex || !srv || !m_presenter.Device() || maxBytes == 0ull || est > maxBytes || est > 4u * 1024u * 1024u) {
+	if (!tex || !srv || !m_presenter.Device() || est > 4u * 1024u * 1024u) {
 		DeferRelease(srvMip0);
 		DeferRelease(srv);
 		DeferRelease(tex);
@@ -601,6 +605,15 @@ void ProxyD3D11Device9::RecyclePooledTex(const Tex2DPoolKey &key, ID3D11Texture2
 		evictCount = 0;
 		bool inserted = false;
 		AcquireSRWLockExclusive(&m_texPoolLock);
+		// Trimming may lower the budget while a producer waits or releases an eviction batch.
+		const uint64_t maxBytes = m_texPoolBudgetBytes.load(std::memory_order_relaxed);
+		if (est > maxBytes) {
+			ReleaseSRWLockExclusive(&m_texPoolLock);
+			DeferRelease(srvMip0);
+			DeferRelease(srv);
+			DeferRelease(tex);
+			return;
+		}
 		while (!m_tex2dPool.empty() && evictCount < _countof(evicted) &&
 		       (m_tex2dPool.size() >= kTex2DPoolMaxEntries || m_texPoolBytes + est > maxBytes)) {
 			// Evict oldest-retire entry (lowest retireFrame).
