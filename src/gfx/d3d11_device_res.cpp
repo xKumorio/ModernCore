@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_device9.h"
+#include "d3d9_index_format.h"
 #include "d3d11_formats.h"
 #include "d3d11_shaders.h"
 #include "front_buffer.h"
@@ -333,6 +334,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateIndexBuffer(UINT len, DWORD u
 {
 	if (!pp) return D3DERR_INVALIDCALL;
 	*pp = nullptr;
+	// Only INDEX16/INDEX32 exist; DxgiFormat() maps everything else to R16_UINT, so a bogus format
+	// silently became a 16-bit buffer that GetDesc() still reported verbatim.
+	if (!IsD3D9IndexFormat(static_cast<uint32_t>(fmt))) return D3DERR_INVALIDCALL;
 	if (pShared && !*pShared) return D3DERR_INVALIDCALL;
 	ID3D11Device *dev = m_presenter.Device();
 	if (!dev && !m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
