@@ -47,6 +47,7 @@ int main()
 		D3D9IgnoredCall::kSetRenderTargetNull,
 		D3D9IgnoredCall::kSetNPatchMode,
 		D3D9IgnoredCall::kDrawPatch,
+		D3D9IgnoredCall::kSetClipStatus,
 	};
 
 	for (const D3D9IgnoredCall a : all) {
@@ -72,6 +73,7 @@ int main()
 		Check(log.Claim(D3D9IgnoredCall::kSetRenderTargetNull), "SetRenderTargetNull reports once");
 		Check(log.Claim(D3D9IgnoredCall::kSetNPatchMode), "SetNPatchMode reports once");
 		Check(log.Claim(D3D9IgnoredCall::kDrawPatch), "DrawPatch reports once");
+		Check(log.Claim(D3D9IgnoredCall::kSetClipStatus), "SetClipStatus reports once");
 		for (const D3D9IgnoredCall a : all) {
 			Check(!log.Claim(a), "every entry point is claimed exactly once");
 		}
