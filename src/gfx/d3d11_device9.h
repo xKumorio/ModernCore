@@ -127,7 +127,12 @@ public:
 	HRESULT STDMETHODCALLTYPE CreateStateBlock(D3DSTATEBLOCKTYPE type, IDirect3DStateBlock9 **pp) override;
 	HRESULT STDMETHODCALLTYPE BeginStateBlock() override;
 	HRESULT STDMETHODCALLTYPE EndStateBlock(IDirect3DStateBlock9 **pp) override;
-	HRESULT STDMETHODCALLTYPE SetClipStatus(CONST D3DCLIPSTATUS9 *) override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE SetClipStatus(CONST D3DCLIPSTATUS9 *p) override
+	{
+		if (!p) return D3DERR_INVALIDCALL; // D3D9 refuses a null status pointer; there is nothing to record.
+		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetClipStatus);
+		return D3D_OK;
+	}
 	HRESULT STDMETHODCALLTYPE GetClipStatus(D3DCLIPSTATUS9 *p) override
 	{
 		if (!p) return D3DERR_INVALIDCALL;
