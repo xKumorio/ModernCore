@@ -76,6 +76,50 @@ static bool CheckNegativeRevisions()
 	pool.TrimUnused(/*aggressive=*/true);
 	ok &= pool.BucketCount() == 0u && pool.EstimatedBytes() == 0ull;
 	pool.Shutdown();
+
+	// #251/#458155: Pre-allocation budget fit check must reject an oversized bucket without overshooting
+	// maxBytes and locking out smaller world buckets that still fit inside the remaining budget.
+	{
+		TexArrayPool tight;
+		tight.Init(dev, ctx, true, 6ull * 1024ull * 1024ull, 16u);
+		auto tdBig = Make(512, 512, 10, DXGI_FORMAT_B8G8R8A8_UNORM);
+		auto tdMed = Make(256, 256, 9, DXGI_FORMAT_BC3_UNORM);
+		auto tdSm  = Make(64, 64, 1, DXGI_FORMAT_B8G8R8A8_UNORM);
+		ID3D11Texture2D *tBig = nullptr, *tMed = nullptr, *tSm = nullptr;
+		ok &= SUCCEEDED(dev->CreateTexture2D(&tdBig, nullptr, &tBig));
+		ok &= SUCCEEDED(dev->CreateTexture2D(&tdMed, nullptr, &tMed));
+		ok &= SUCCEEDED(dev->CreateTexture2D(&tdSm, nullptr, &tSm));
+		// 512x512 BGRA8 mips=10 is ~1.33 MB/slice; 2 slices = ~2.67 MB > 2 MB bucket share on 6 MB pool -> unbucketed (cap=0).
+		ok &= !tight.ResolveOrUpload(tBig, 100, 1).Valid();
+		ok &= tight.EstimatedBytes() == 0ull;
+		// 256x256 BC3 mips=9 is ~85 KB/slice; capped to 16 slices (~1.33 MB <= 2 MB share) -> succeeds.
+		ok &= tight.ResolveOrUpload(tMed, 101, 1).Valid();
+		ok &= tight.EstimatedBytes() <= 6ull * 1024ull * 1024ull;
+		tight.BeginFrame();
+		// 64x64 BGRA8 mips=1 is 16 KB/slice * 16 = 256 KB -> still fits cleanly!
+		ok &= tight.ResolveOrUpload(tSm, 102, 1).Valid();
+		ok &= tight.EstimatedBytes() <= 6ull * 1024ull * 1024ull;
+		tight.Shutdown();
+		if (tBig) tBig->Release();
+		if (tMed) tMed->Release();
+		if (tSm)  tSm->Release();
+	}
+
+	// #251/#458155: Budget-aware slice caps prevent 1-2 large buckets from consuming a 64 MB low-VRAM pool.
+	{
+		constexpr uint64_t kLowPool = 64ull * 1024ull * 1024ull;
+		const uint32_t cap512Bc3  = ComputeTexPoolBucketCap(DXGI_FORMAT_BC3_UNORM, 512u, 512u, 10u, true, kLowPool);
+		const uint32_t cap1024Bc3 = ComputeTexPoolBucketCap(DXGI_FORMAT_BC3_UNORM, 1024u, 1024u, 11u, true, kLowPool);
+		const uint32_t cap512Bgra = ComputeTexPoolBucketCap(DXGI_FORMAT_B8G8R8A8_UNORM, 512u, 512u, 10u, true, kLowPool);
+		const uint32_t cap128Bc1  = ComputeTexPoolBucketCap(DXGI_FORMAT_BC1_UNORM, 128u, 128u, 8u, true, kLowPool);
+		const uint32_t capFullBc3 = ComputeTexPoolBucketCap(DXGI_FORMAT_BC3_UNORM, 512u, 512u, 10u, false, TexArrayPool::kMaxPoolBytesDefault);
+		ok &= (cap512Bc3 == 16u) && (EstimateTexPoolBucketBytes(DXGI_FORMAT_BC3_UNORM, 512u, 512u, 10u, cap512Bc3) <= 8ull * 1024ull * 1024ull);
+		ok &= (cap1024Bc3 == 4u) && (EstimateTexPoolBucketBytes(DXGI_FORMAT_BC3_UNORM, 1024u, 1024u, 11u, cap1024Bc3) <= 8ull * 1024ull * 1024ull);
+		ok &= (cap512Bgra == 4u) && (EstimateTexPoolBucketBytes(DXGI_FORMAT_B8G8R8A8_UNORM, 512u, 512u, 10u, cap512Bgra) <= 8ull * 1024ull * 1024ull);
+		ok &= (cap128Bc1 == 128u);
+		ok &= (capFullBc3 == 64u);
+	}
+
 	if (plain2) plain2->Release();
 	if (plain) plain->Release();
 	if (rt) rt->Release();

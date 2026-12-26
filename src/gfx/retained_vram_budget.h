@@ -20,10 +20,10 @@ struct RetainedVramBudget {
 	static constexpr uint32_t kCompactRingCount        = 4u;
 	static constexpr uint64_t kDefaultTexPoolBytes     = 512ull * 1024ull * 1024ull;
 	static constexpr uint64_t kCompactTexPoolBytes     = 128ull * 1024ull * 1024ull;
-	static constexpr uint64_t kLowVramTexPoolBytes     = 32ull * 1024ull * 1024ull;
+	static constexpr uint64_t kLowVramTexPoolBytes     = 64ull * 1024ull * 1024ull;
 	static constexpr uint32_t kDefaultTexPoolBuckets   = 256u;
 	static constexpr uint32_t kCompactTexPoolBuckets   = 128u;
-	static constexpr uint32_t kLowVramTexPoolBuckets   = 48u;
+	static constexpr uint32_t kLowVramTexPoolBuckets   = 64u;
 
 	uint32_t megaVbVerts       = kDefaultMegaVbVerts;
 	uint32_t megaIbIndices     = kDefaultMegaIbIndices;
@@ -69,8 +69,11 @@ inline RetainedVramBudget ComputeRetainedVramBudget(bool useDefaultSrvRing, bool
 	const bool lowVramDiscrete = (adapterVramMb > 512u && adapterVramMb <= 1280u) ||
 	                             (isDiscreteGpu && adapterVramMb > 0u && adapterVramMb <= 1280u);
 	if (lowVramDiscrete) {
-		b.megaVbVerts       = 768u * 1024u;        // 24 MB
-		b.megaIbIndices     = 3u * 1024u * 1024u;  // 12 MB
+		// Keep 1536K verts / 6M indices (48+24 MB) so crowded high-poly car hubs (Radmir #251/#458155)
+		// never overflow GeometryCache into FFP passthrough, while still saving ~195 MB static + ~64 MB
+		// TexArrayPool (~258 MB total vs 427 MB default) so <=1.25 GB cards stay under WDDM local VRAM.
+		b.megaVbVerts       = 1536u * 1024u;       // 48 MB
+		b.megaIbIndices     = 6u * 1024u * 1024u;  // 24 MB
 		b.skinVbVerts       = 192u * 1024u;        // 7.5 MB
 		b.skinIbIndices     = 512u * 1024u;        // 2 MB
 		b.maxBoneFloat4s    = 32768u;              // 2 MB (x4 ring)

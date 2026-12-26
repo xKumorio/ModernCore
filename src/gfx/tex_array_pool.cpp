@@ -105,24 +105,10 @@ void TexArrayPool::TrimUnused(bool aggressive)
 	++m_epoch;
 }
 
-bool TexArrayPool::AllocBucket(Bucket &b)
+bool TexArrayPool::AllocBucket(Bucket &b, uint32_t cap)
 {
-	if (!m_dev || !m_ctx)
+	if (!m_dev || !m_ctx || cap == 0u)
 		return false;
-	const bool isBC = (b.key.fmt == DXGI_FORMAT_BC1_UNORM || b.key.fmt == DXGI_FORMAT_BC2_UNORM ||
-	                   b.key.fmt == DXGI_FORMAT_BC3_UNORM);
-	// Fixed-capacity sibling buckets: NEVER reallocate or copy 512-1024 slices mid-frame (eliminates 60-3100ms
-	// AMD/iGPU WDDM VRAM defrag stalls caused by 2048..8192 CopySubresourceRegion calls in a single frame).
-	uint32_t cap = 16u;
-	if (isBC) {
-		const bool isBc1 = (b.key.fmt == DXGI_FORMAT_BC1_UNORM);
-		if (b.key.w <= 128u && b.key.h <= 128u)      cap = m_compact ? 128u : 512u;
-		else if (b.key.w <= 256u && b.key.h <= 256u) cap = m_compact ? 64u  : 256u;
-		else if (b.key.w <= 512u && b.key.h <= 512u) cap = m_compact ? 32u  : (isBc1 ? 128u : 64u);
-		else                                         cap = (!m_compact && isBc1) ? 32u : 16u;
-	} else {
-		cap = (b.key.w <= 256u && b.key.h <= 256u) ? (m_compact ? 16u : 64u) : 16u;
-	}
 
 	LARGE_INTEGER t0{}, t1{}, fq{};
 	QueryPerformanceCounter(&t0);
@@ -479,6 +465,17 @@ TexArrayHandle TexArrayPool::ResolveOrUpload(ID3D11Texture2D *srcTex, uint64_t u
 		const uint64_t defBytes   = m_compact ? kMaxPoolBytesCompact : kMaxPoolBytesDefault;
 		const uint32_t maxBuckets = (m_maxBucketsOverride > 0u) ? (std::min)(defBuckets, m_maxBucketsOverride) : defBuckets;
 		const uint64_t maxBytes   = (m_maxBytesOverride > 0ull) ? (std::min)(defBytes, m_maxBytesOverride) : defBytes;
+		const uint32_t wantCap    = ComputeTexPoolBucketCap(bk.fmt, bk.w, bk.h, bk.mips, m_compact, maxBytes);
+		if (wantCap == 0u) {
+			if (negative) {
+				negative->rev = contentRev;
+				return {};
+			}
+			InsertEntry(uniqueKey, { {}, contentRev, texMips, 0 });
+			mc::DebugSessionRecordTexPoolEvent(6u);
+			return {};
+		}
+		const uint64_t needBytes = EstimateBucketBytes(bk.fmt, bk.w, bk.h, bk.mips, wantCap);
 		if (enforceBudget && m_frameGrows >= kMaxGrowsPerFrame) {
 			mc::DebugSessionRecordTexPoolEvent(5u);
 			return {};
@@ -494,7 +491,7 @@ TexArrayHandle TexArrayPool::ResolveOrUpload(ID3D11Texture2D *srcTex, uint64_t u
 			}
 		}
 		// When approaching the VRAM budget, reclaim any other idle empty buckets first (#256).
-		if (m_totalBytes >= maxBytes) {
+		if (m_totalBytes + needBytes > maxBytes) {
 			bool reclaimedAny = false;
 			for (size_t i = 0; i < m_buckets.size(); ++i) {
 				if (i == recycleIdx) continue;
@@ -512,7 +509,7 @@ TexArrayHandle TexArrayPool::ResolveOrUpload(ID3D11Texture2D *srcTex, uint64_t u
 			if (reclaimedAny) ++m_epoch;
 		}
 		const uint64_t recycleBytes = (recycleIdx != TexArrayHandle::kInvalidBucket) ? m_buckets[recycleIdx].bytes : 0ull;
-		if (m_totalBytes >= maxBytes + recycleBytes) {
+		if (m_totalBytes + needBytes > maxBytes + recycleBytes) {
 			mc::DebugSessionRecordTexPoolEvent(5u);
 			return {};
 		}
@@ -521,7 +518,7 @@ TexArrayHandle TexArrayPool::ResolveOrUpload(ID3D11Texture2D *srcTex, uint64_t u
 			Bucket fresh{};
 			fresh.key = bk;
 			fresh.isMipGen = wantMipGen;
-			if (!AllocBucket(fresh)) {
+			if (!AllocBucket(fresh, wantCap)) {
 				mc::DebugSessionRecordTexPoolEvent(7u);
 				return {};
 			}
@@ -542,7 +539,7 @@ TexArrayHandle TexArrayPool::ResolveOrUpload(ID3D11Texture2D *srcTex, uint64_t u
 			Bucket nb{};
 			nb.key = bk;
 			nb.isMipGen = wantMipGen;
-			if (!AllocBucket(nb)) {
+			if (!AllocBucket(nb, wantCap)) {
 				mc::DebugSessionRecordTexPoolEvent(7u);
 				return {};
 			}
