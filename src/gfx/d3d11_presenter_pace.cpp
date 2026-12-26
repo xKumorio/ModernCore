@@ -37,7 +37,7 @@ uint32_t D3D11Presenter::ComputeGpuPaceDepth(uint32_t cap, float fps) const
 	// runs 10x less often than 0.7 ms Replay frames and must NOT crush Replay into 1-in-flight lockstep!
 	const float rGpu = m_gpuBoundState.active ? 0.0f : m_repGpuMs.load(std::memory_order_relaxed);
 	const float effGpu = (rGpu > 0.0f) ? rGpu : m_lastGpuMs;
-	const bool hasCef = SentinelEnv().hasAmazing || SentinelEnv().hasArizona;
+	const bool hasCef = SentinelEnv().hasAmazing || SentinelEnv().hasArizona || SentinelEnv().hasEvolve;
 	const bool effDirectBb = m_exec.LastSimDirectBb() || NeedsShaderGamma();
 	return GpuPaceDepthPolicy::Step(cap, fps, effGpu, hasCef, effDirectBb, IsVirtualGpu(),
 	                                m_paceDepthState, m_paceHoldFrames, m_wsdCooldownFrames);
@@ -48,7 +48,7 @@ void D3D11Presenter::UpdateDynamicMaxFrameLatency(uint32_t cap, float fps)
 	if (!m_dxgiDev) return;
 	const float rGpu = m_gpuBoundState.active ? 0.0f : m_repGpuMs.load(std::memory_order_relaxed);
 	const float effGpu = (rGpu > 0.0f) ? rGpu : m_lastGpuMs;
-	const bool hasCef = SentinelEnv().hasAmazing || SentinelEnv().hasArizona;
+	const bool hasCef = SentinelEnv().hasAmazing || SentinelEnv().hasArizona || SentinelEnv().hasEvolve;
 	const bool directBb = m_exec.LastSimDirectBb();
 	UINT want = 2u;
 	if ((m_replaySlot < 0 && !m_lastCanPinReplay) || IsAppleMetal()) want = 2u;
@@ -97,7 +97,7 @@ bool D3D11Presenter::WaitForGpuPaceSlot(uint32_t maxInFlight, bool yieldOnWork)
 	QueryPerformanceCounter(&t0);
 	const float rGpu        = m_gpuBoundState.active ? 0.0f : m_repGpuMs.load(std::memory_order_relaxed);
 	const float effGpu      = (rGpu > 0.0f) ? rGpu : m_lastGpuMs;
-	const bool hasCefGpu    = SentinelEnv().hasAmazing || SentinelEnv().hasArizona;
+	const bool hasCefGpu    = SentinelEnv().hasAmazing || SentinelEnv().hasArizona || SentinelEnv().hasEvolve;
 	const int64_t safetyLimit = GpuPaceDepthPolicy::WaitBudgetQpc(
 		yieldOnWork, effGpu, SwapBufferCount(), m_qpcFreq, m_framePaceWaitQpc);
 	if (safetyLimit == 0) return false;
@@ -407,7 +407,7 @@ HRESULT D3D11Presenter::PresentSwapChain(UINT flags, bool fromReplay, bool recor
 		DebugSessionRecordPresentDetail(syncInt, flags, outPresMs, m_paceDepthState, gAct,
 		                                m_gammaState.MidRed8Relaxed(), isFsPres, m_displayRefreshHz);
 	}
-	const bool hasCefPres = SentinelEnv().hasAmazing || SentinelEnv().hasArizona;
+	const bool hasCefPres = SentinelEnv().hasAmazing || SentinelEnv().hasArizona || SentinelEnv().hasEvolve;
 	const float rGpuPres = m_gpuBoundState.active ? 0.0f : m_repGpuMs.load(std::memory_order_relaxed);
 	const float effGpuPres = (rGpuPres > 0.0f) ? rGpuPres : m_lastGpuMs;
 	if (hasCefPres && fromReplay) {

@@ -19,6 +19,7 @@
 #include "gfx/d3d11_presenter.h"
 #include "gfx/d3d11_resources.h"
 #include "gfx/world2d_reproj.h"
+#include "retained/car_envmap.h"
 #include <algorithm>
 #include <new>
 #include <cstdio>
@@ -271,6 +272,34 @@ int main(int argc, char **argv)
 	auto &reserve = dev->*Reserve::value;
 	const auto startReserve = [&] { return (dev->*StartReserve::value)(); };
 	bool ok = !startReserve();
+	// #439: Verify Evolve RP car-tint material predicate, module classifier, and live IsCarMaterialRetainedSupported.
+	{
+		using mc::retained::IsCarMaterialRetainedSupported;
+		using mc::retained::IsEvolveClientCarModule;
+		using mc::retained::IsEvolveTintedMaterialPad;
+		ok &= IsEvolveClientCarModule("__EvolveClient.asi");
+		ok &= IsEvolveClientCarModule("__evolveclient.ASI");
+		ok &= !IsEvolveClientCarModule("skygfx.asi");
+		ok &= !IsEvolveClientCarModule("ImVehFt.asi");
+		ok &= !IsEvolveClientCarModule("vorbisfile.dll");
+		ok &= !IsEvolveClientCarModule(nullptr);
+		ok &= !IsEvolveTintedMaterialPad(0);
+		ok &= !IsEvolveTintedMaterialPad(static_cast<int16_t>(0x5400)); // Evolve marker without tint bit 0x80
+		ok &= IsEvolveTintedMaterialPad(static_cast<int16_t>(0x0080));  // VEHICLETINT bit 0x80
+		ok &= IsEvolveTintedMaterialPad(static_cast<int16_t>(0x5483));  // VEHICLETINT + mode flags
+		auto &env = const_cast<mc::EnvInfo &>(mc::SentinelEnv());
+		mc::rw::RpMaterial mat{};
+		mat.pad = static_cast<int16_t>(0x5483);
+		env.hasEvolve = false;
+		ok &= IsCarMaterialRetainedSupported(&mat, 0u);  // non-Evolve ignores pad bits
+		env.hasEvolve = true;
+		ok &= !IsCarMaterialRetainedSupported(&mat, 0u); // Evolve tinted window routes to native shader
+		mat.pad = static_cast<int16_t>(0x5400);
+		ok &= IsCarMaterialRetainedSupported(&mat, 0u);  // Evolve untinted car body stays in Retained GPU
+		// #439: hasEvolve alone unlocks MapTextureReserve on 3GB+ GPUs without hasArizona.
+		ok &= MapTextureReserve::Supported(warp, env.hasArizona || env.hasEvolve, false, 3072u);
+		env.hasEvolve = false;
+	}
 	const_cast<mc::EnvInfo &>(mc::SentinelEnv()).hasArizona = true;
 	exec.*Virtual::value = true;
 	ok &= !startReserve();

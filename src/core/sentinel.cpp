@@ -138,6 +138,8 @@ void SentinelBootBegin()
 	g_env.hasAmazing    = GetModuleHandleA("aggmain.asi") != nullptr || GetModuleHandleA("azmp.dll") != nullptr ||
 	                      GetModuleHandleA("_agghandling.asi") != nullptr || FileExistsInExeDir("aggmain.asi") ||
 	                      FileExistsInExeDir("azmp.dll");
+	g_env.hasEvolve     = GetModuleHandleA("__EvolveClient.asi") != nullptr || FileExistsInExeDir("__EvolveClient.asi") ||
+	                      GetModuleHandleA("!EvolveLimits.asi") != nullptr || FileExistsInExeDir("!EvolveLimits.asi");
 	g_env.hasCoherentUi = GetModuleHandleA("cohtml.WindowsDesktop.dll") != nullptr ||
 	                      GetModuleHandleA("radmir-hudloader.asi") != nullptr ||
 	                      FileExistsInExeDir("cohtml.WindowsDesktop.dll") || FileExistsInExeDir("radmir-hudloader.asi");
@@ -257,9 +259,9 @@ void SentinelBootBegin()
 	if (prevBoot != 0)
 		WriteStateFile(false);
 
-	LogInfo("Env: 1.0US=%d LAA=%d FreeVA=%uMB LocalD3D9=%d Arizona=%d Amazing=%d FLA=%d ModLoader=%d SF=%d Moon=%d OBS=%d -> Level=L%u",
+	LogInfo("Env: 1.0US=%d LAA=%d FreeVA=%uMB LocalD3D9=%d Arizona=%d Amazing=%d Evolve=%d FLA=%d ModLoader=%d SF=%d Moon=%d OBS=%d -> Level=L%u",
 	        g_env.isGta10US, g_env.isLAA, g_env.initFreeVaMB, g_env.hasLocalD3D9,
-	        g_env.hasArizona, g_env.hasAmazing, g_env.hasFLA, g_env.hasModLoader, g_env.hasSAMPFUNCS,
+	        g_env.hasArizona, g_env.hasAmazing, g_env.hasEvolve, g_env.hasFLA, g_env.hasModLoader, g_env.hasSAMPFUNCS,
 	        g_env.hasMoonLoader, g_env.hasOBS, target);
 	if (GetModuleHandleA("FramerateVigilante.SA.dll") != nullptr || FileExistsInExeDir("FramerateVigilante.SA.dll") ||
 	    GetModuleHandleA("FramerateVigilante.SA.asi") != nullptr || FileExistsInExeDir("FramerateVigilante.SA.asi"))

@@ -146,6 +146,16 @@ struct GpuBoundNoReplayState {
 		return 2u;
 	}
 
+	// Non-replay GPU queue pacing (#429/#460120/#460156): when CameraInterp=0 (or cap<=SimHz) with GpuPace=1
+	// on a >=2 ms GPU under CEF or blocking DXGI Present, keep 2 frames in flight so Present(0,0) does not
+	// fill the swapchain and stall SimThread in WaitSlot for 6-10 ms every ~40 ms; fast GPUs (<2 ms) stay at 0.
+	static uint32_t NonReplayQueuePaceDepth(bool gpuBoundActive, bool hasCef, float lastGpuMs,
+	                                        float emaSimExecMs, float emaPresMs, float curFps) noexcept {
+		if (gpuBoundActive) return NonReplayPaceDepth(true, lastGpuMs, emaSimExecMs, curFps);
+		if (lastGpuMs >= 2.0f && (hasCef || emaPresMs >= 0.8f)) return 2u;
+		return 0u;
+	}
+
 	bool Update(uint32_t effCfgSimHz, uint32_t cap, float curFps, uint32_t replayExecForSim,
 	            float emaSimExecMs, float emaPresMs, float lastGpuMs, bool &outJustEntered,
 	            float emaPaceWaitMs = 0.0f) {

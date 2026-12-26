@@ -210,6 +210,9 @@ bool IsCarMaterialRetainedSupported(const rw::RpMaterial *mat, uint32_t /*geomFl
 {
 	if (!mat) return true;
 	if (reinterpret_cast<uintptr_t>(mat) < 0x10000u || mat->pipeline != nullptr) return false;
+	// Evolve RP VEHICLETINT / chameleon glass sets bit 0x80 on RpMaterial::pad (+0x1A); route only tinted
+	// materials to __EvolveClient.asi's native shader pass so untinted vehicles merge into Retained GPU (#439).
+	if (SentinelEnv().hasEvolve && IsEvolveTintedMaterialPad(mat->pad)) return false;
 	return true;
 }
 
@@ -457,13 +460,28 @@ bool CheckPrologueHooked(uintptr_t fnAddr, uintptr_t selfBase, uintptr_t selfEnd
 	return false;
 }
 
-enum class ExtCarHookKind : uint8_t { None = 0, DirectCarPipe = 1, GenericDevice = 2 };
+enum class ExtCarHookKind : uint8_t { None = 0, DirectCarPipe = 1, GenericDevice = 2, EvolveTintPipe = 3 };
 
 ExtCarHookKind ProbeExternalCarPipeSeh(uintptr_t expectedCarCbTarget, uintptr_t selfBase, uintptr_t selfEnd,
                                        uintptr_t &outSite, char (&modBuf)[64], uintptr_t &modOff)
 {
 	__try {
-		uintptr_t tgt = 0u;
+		uintptr_t tgt = 0u, evSite = 0u, evOff = 0u;
+		char evMod[64]{};
+		bool foundEvolve = false;
+		auto noteDirect = [&](uintptr_t site) -> bool {
+			if (IsEvolveClientCarModule(modBuf)) {
+				if (!foundEvolve) {
+					foundEvolve = true;
+					evSite = site;
+					evOff = modOff;
+					strncpy_s(evMod, modBuf, _TRUNCATE);
+				}
+				return false;
+			}
+			outSite = site;
+			return true;
+		};
 		// 1) Direct hook on CustomPipeRenderCB (0x005D9900) entry trampoline.
 		if (expectedCarCbTarget != 0u) {
 			const auto *p = reinterpret_cast<const uint8_t *>(gta::kCarEnvMapRenderCB);
@@ -471,13 +489,13 @@ ExtCarHookKind ProbeExternalCarPipeSeh(uintptr_t expectedCarCbTarget, uintptr_t 
 				int32_t rel = 0; memcpy(&rel, p + 1, 4);
 				tgt = static_cast<uintptr_t>(static_cast<intptr_t>(gta::kCarEnvMapRenderCB + 5u) + rel);
 				if (tgt != expectedCarCbTarget && IsExternalCarHookTarget(tgt, selfBase, selfEnd, modBuf, modOff)) {
-					outSite = gta::kCarEnvMapRenderCB; return ExtCarHookKind::DirectCarPipe;
+					if (noteDirect(gta::kCarEnvMapRenderCB)) return ExtCarHookKind::DirectCarPipe;
 				}
 			} else if (CheckPrologueHooked(gta::kCarEnvMapRenderCB, selfBase, selfEnd, tgt, modBuf, modOff)) {
-				outSite = gta::kCarEnvMapRenderCB; return ExtCarHookKind::DirectCarPipe;
+				if (noteDirect(gta::kCarEnvMapRenderCB)) return ExtCarHookKind::DirectCarPipe;
 			}
 		}
-		// 2) Direct car-only CustomPipeRenderCB callees (e.g. SkyGfx, VehFuncs, ImVehFt).
+		// 2) Direct car-only CustomPipeRenderCB callees (e.g. SkyGfx, VehFuncs, ImVehFt, Evolve VEHICLETINT).
 		// Note: Do NOT scan mid-body bytes of CustomPipeRenderCB (e.g. aggmain.asi's 12-byte specMapData null-check at 0x005D9A6E
 		// is a crash-fix, not a custom shader; actual custom-shader cars are detected per-clump by ScopedExternalCarPipeProbe).
 		static constexpr uintptr_t kCarWatchFns[] = {
@@ -486,7 +504,7 @@ ExtCarHookKind ProbeExternalCarPipeSeh(uintptr_t expectedCarCbTarget, uintptr_t 
 		};
 		for (uintptr_t fn : kCarWatchFns) {
 			if (CheckPrologueHooked(fn, selfBase, selfEnd, tgt, modBuf, modOff)) {
-				outSite = fn; return ExtCarHookKind::DirectCarPipe;
+				if (noteDirect(fn)) return ExtCarHookKind::DirectCarPipe;
 			}
 		}
 		// 4) Generic RW D3D9 material/texture/draw helpers and D3D9 device vtable slots.
@@ -511,6 +529,12 @@ ExtCarHookKind ProbeExternalCarPipeSeh(uintptr_t expectedCarCbTarget, uintptr_t 
 					}
 				}
 			}
+		}
+		if (foundEvolve) {
+			outSite = evSite;
+			modOff  = evOff;
+			strncpy_s(modBuf, evMod, _TRUNCATE);
+			return ExtCarHookKind::EvolveTintPipe;
 		}
 	} __except (EXCEPTION_EXECUTE_HANDLER) {}
 	return ExtCarHookKind::None;
@@ -539,10 +563,13 @@ ExtCarHookKind DetectExternalCarPipeHook(uint64_t frameId, uintptr_t expectedCar
 	const ExtCarHookKind k = ProbeExternalCarPipeSeh(expectedCarCbTarget, s_selfBase, s_selfEnd, site, modBuf, modOff);
 	if (k != ExtCarHookKind::None && k != s_kind) {
 		s_kind = k;
+		const char *kindStr = (k == ExtCarHookKind::DirectCarPipe) ? "direct" :
+		                      (k == ExtCarHookKind::EvolveTintPipe) ? "evolve-tint" : "device";
+		const char *modeStr = (k == ExtCarHookKind::DirectCarPipe) ? "full car passthrough active" :
+		                      (k == ExtCarHookKind::EvolveTintPipe) ? "per-material Retained car capture active" :
+		                                                              "per-vehicle shader probe active";
 		LogInfo("LeafCapture: external %s car-pipe hook at 0x%08X -> %s+0x%X -> %s",
-		        (k == ExtCarHookKind::DirectCarPipe) ? "direct" : "device",
-		        static_cast<unsigned>(site), modBuf, static_cast<unsigned>(modOff),
-		        (k == ExtCarHookKind::DirectCarPipe) ? "full car passthrough active" : "per-vehicle shader probe active");
+		        kindStr, static_cast<unsigned>(site), modBuf, static_cast<unsigned>(modOff), modeStr);
 	}
 	return s_kind;
 }
@@ -551,7 +578,8 @@ ExtCarHookKind DetectExternalCarPipeHook(uint64_t frameId, uintptr_t expectedCar
 
 bool HasExternalCarPipeHook(uint64_t frameId, uintptr_t expectedCarCbTarget)
 {
-	return DetectExternalCarPipeHook(frameId, expectedCarCbTarget) != ExtCarHookKind::None;
+	const ExtCarHookKind k = DetectExternalCarPipeHook(frameId, expectedCarCbTarget);
+	return k == ExtCarHookKind::DirectCarPipe || k == ExtCarHookKind::GenericDevice;
 }
 
 namespace {
@@ -597,7 +625,7 @@ uint32_t g_carZeroProbeCnt = 0u;
 bool ShouldRouteCurCarToPassthrough(uint64_t frameId, uintptr_t expectedCarCbTarget, const rw::RpAtomic *atomic)
 {
 	const ExtCarHookKind kind = DetectExternalCarPipeHook(frameId, expectedCarCbTarget);
-	if (kind == ExtCarHookKind::None) return false;
+	if (kind == ExtCarHookKind::None || kind == ExtCarHookKind::EvolveTintPipe) return false;
 	if (kind == ExtCarHookKind::DirectCarPipe) return true;
 	if (g_carHookFfpOnly) return false;
 	if (g_vehCarScopeDepth > 0) return g_curCarPassthrough;

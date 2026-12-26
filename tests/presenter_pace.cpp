@@ -110,6 +110,20 @@ static void TestGpuBoundEntry()
 	      "heavy GPU saturation uses 1-in-flight GPU pace depth");
 	Check(GpuBoundNoReplayState::NonReplayPaceDepth(capped.active, 11.0f, 8.0f, 58.0f) == 2u,
 	      "moderate GPU-bound state uses 2-in-flight GPU pace depth");
+	// #429/#460120/#460156: NonReplayQueuePaceDepth keeps fast GPUs (<2 ms) unpaced (0), while engaging
+	// 2-in-flight pacing on >=2 ms GPUs under CEF (Evolve/Arizona/Amazing) or blocking DXGI Present (>=0.8 ms).
+	Check(GpuBoundNoReplayState::NonReplayQueuePaceDepth(false, false, 0.81f, 1.0f, 0.30f, 400.0f) == 0u,
+	      "fast GPU (<2 ms) stays unpaced in non-replay mode");
+	Check(GpuBoundNoReplayState::NonReplayQueuePaceDepth(false, true,  0.81f, 1.0f, 1.50f, 400.0f) == 0u,
+	      "fast GPU (<2 ms) even with CEF stays unpaced in non-replay mode");
+	Check(GpuBoundNoReplayState::NonReplayQueuePaceDepth(false, true,  2.87f, 1.16f, 0.20f, 210.0f) == 2u,
+	      "Evolve/CEF >=2 ms GPU uses 2-in-flight non-replay pacing to prevent Present/WaitSlot stalls");
+	Check(GpuBoundNoReplayState::NonReplayQueuePaceDepth(false, false, 2.90f, 1.12f, 1.22f, 215.0f) == 2u,
+	      "non-CEF >=2 ms GPU with blocking Present uses 2-in-flight non-replay pacing");
+	Check(GpuBoundNoReplayState::NonReplayQueuePaceDepth(false, false, 2.90f, 1.12f, 0.25f, 215.0f) == 0u,
+	      "non-CEF >=2 ms GPU with fast non-blocking Present stays unpaced");
+	Check(GpuBoundNoReplayState::NonReplayQueuePaceDepth(true,  false, 26.36f, 3.0f, 0.10f, 32.3f) == 1u,
+	      "gpuBoundActive delegates to 1-in-flight pace depth");
 	// Broken GPU timer (lastGpuMs=0) while WaitForGpuPaceSlot absorbs the GPU stall must stay locked without oscillation.
 	int oscFlips = 0;
 	bool oscPrev = capped.active;

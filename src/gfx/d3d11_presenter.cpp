@@ -121,7 +121,7 @@ bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 	if (SUCCEEDED(m_dev->QueryInterface(IID_PPV_ARGS(&m_dxgiDev))) && m_dxgiDev) {
 		m_curMaxLatency = SwapBufferCount();
 		m_dxgiDev->SetMaximumFrameLatency(m_curMaxLatency);
-		if (m_exec.IsDiscreteGpu() && (SentinelEnv().hasAmazing || SentinelEnv().hasArizona))
+		if (m_exec.IsDiscreteGpu() && (SentinelEnv().hasAmazing || SentinelEnv().hasArizona || SentinelEnv().hasEvolve))
 			m_dxgiDev->SetGPUThreadPriority(-1); // Let out-of-process Chromium CEF GPU process preempt cleanly under WDDM.
 	}
 
@@ -1101,13 +1101,16 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	const bool visible = work == PresentWork::Visible;
 	const bool paceWithCap = visible &&
 	                         wantInterp && wi.allowReplay && (cap > 0u) && (effCfgSimHz == 0u || cap != effCfgSimHz);
+	const bool hasCefNonRep = SentinelEnv().hasAmazing || SentinelEnv().hasArizona || SentinelEnv().hasEvolve;
+	const uint32_t nonRepDepth = wantInterp ? 0u : GpuBoundNoReplayState::NonReplayQueuePaceDepth(
+		m_gpuBoundState.active, hasCefNonRep, m_lastGpuMs, m_emaSimExecMs.load(std::memory_order_relaxed),
+		m_localEmaPresMs, curFps);
 	if (!visible) {
 		WaitForGpuPaceSlot(1u, false);
 		if (work == PresentWork::Minimized) Sleep(16);
-	} else if ((wantInterp ? (wi.allowReplay || m_gpuPaceIssuedSeq > m_gpuPaceCompletedSeq) : m_gpuBoundState.active) &&
-	         (g_cfg.decoupledTick || m_gpuBoundState.active) && !ShouldBypassGpuPaceQuery(cap, curFps)) {
-		const uint32_t depth = wantInterp ? (wi.allowReplay ? ComputeGpuPaceDepth(cap, curFps) : 1u)
-			: GpuBoundNoReplayState::NonReplayPaceDepth(m_gpuBoundState.active, m_lastGpuMs, m_emaSimExecMs.load(std::memory_order_relaxed), curFps);
+	} else if ((wantInterp ? (wi.allowReplay || m_gpuPaceIssuedSeq > m_gpuPaceCompletedSeq) : (nonRepDepth > 0u)) &&
+	         (g_cfg.decoupledTick || nonRepDepth > 0u) && !ShouldBypassGpuPaceQuery(cap, curFps)) {
+		const uint32_t depth = wantInterp ? (wi.allowReplay ? ComputeGpuPaceDepth(cap, curFps) : 1u) : nonRepDepth;
 		if (!wantInterp) m_paceDepthState = depth;
 		if (depth > 0u) WaitForGpuPaceSlot(depth, false);
 	} else if (!wantInterp) { m_paceDepthState = 0u; }
