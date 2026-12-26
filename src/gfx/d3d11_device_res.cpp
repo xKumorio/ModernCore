@@ -1131,6 +1131,14 @@ HRESULT STDMETHODCALLTYPE D11SwapChain9::GetPresentParameters(D3DPRESENT_PARAMET
 	return D3D_OK;
 }
 
+void ProxyD3D11Device9::UpdatePendingCpuTrimBudget(uint32_t freeVaMb)
+{
+	const uint64_t next = ComputePendingCpuTrimMaxBytes(freeVaMb, kLowVaCritThresholdMB, kLowVaSoftThresholdMB);
+	m_pendingCpuTrimBudgetBytes.store(next, std::memory_order_relaxed);
+	if (m_pendingCpuTrimBytes > next)
+		FlushPendingCpuTrims(next == 0ull ? 0u : 1u);
+}
+
 void ProxyD3D11Device9::DeferTrimCpuBuf(D11Surface9 *surf, uint32_t bytes)
 {
 	if (!surf) return;
@@ -1141,16 +1149,18 @@ void ProxyD3D11Device9::DeferTrimCpuBuf(D11Surface9 *surf, uint32_t bytes)
 		return;
 	}
 	ApiLockGuard lock(&m_apiLock);
-	// Keep transient CPU staging buffers alive across streaming bursts (so CPU mipmap generation /
-	// Arizona LockRect(RO) checks never stall via ReadbackSurfaceToCpu), while capping total queued
-	// transient RAM at 96 MB (evicting only the oldest FIFO entries needed to fit).
-	constexpr uint64_t kMaxTransientBytes = 96ull * 1024ull * 1024ull;
-	if (m_pendingCpuTrimBytes + bytes > kMaxTransientBytes && !m_pendingCpuTrims.empty()) {
+	// Keep transient CPU staging buffers alive across streaming bursts on healthy VA (96 MB),
+	// shrinking dynamically to 16 MB under soft VA pressure and 0 MB under critical VA (#349).
+	const uint64_t maxTransientBytes = m_pendingCpuTrimBudgetBytes.load(std::memory_order_relaxed);
+	const bool forceDrop = (maxTransientBytes == 0ull);
+	if (forceDrop && surf->TryTrimCpuBufIfTransient(true))
+		return;
+	if (m_pendingCpuTrimBytes + bytes > maxTransientBytes && !m_pendingCpuTrims.empty()) {
 		size_t write = 0;
 		for (size_t i = 0; i < m_pendingCpuTrims.size(); ++i) {
 			const PendingCpuTrim e = m_pendingCpuTrims[i];
-			const bool wantDrop = (m_pendingCpuTrimBytes + bytes > kMaxTransientBytes);
-			if (wantDrop && (!e.surf || e.surf->TryTrimCpuBufIfTransient(false))) {
+			const bool wantDrop = forceDrop || (m_pendingCpuTrimBytes + bytes > maxTransientBytes);
+			if (wantDrop && (!e.surf || e.surf->TryTrimCpuBufIfTransient(forceDrop))) {
 				if (e.surf) e.surf->ReleasePrivate();
 				m_pendingCpuTrimBytes = (m_pendingCpuTrimBytes >= e.bytes) ? (m_pendingCpuTrimBytes - e.bytes) : 0;
 			} else {
@@ -1169,18 +1179,23 @@ void ProxyD3D11Device9::FlushPendingCpuTrims(uint64_t minAgeFrames)
 {
 	if (m_pendingCpuTrims.empty()) return;
 	const uint64_t now = m_frameId.load(std::memory_order_relaxed);
-	// Budget per-frame deallocations during normal play so leaving a dense area never spikes heap/VirtualFree.
-	const bool budgeted = (minAgeFrames > 0u);
-	constexpr uint32_t kMaxFreesPerFrame = 16u;
-	constexpr uint64_t kMaxFreeBytesPerFrame = 8ull * 1024ull * 1024ull;
+	const uint64_t budgetBytes = m_pendingCpuTrimBudgetBytes.load(std::memory_order_relaxed);
+	const bool critical = (budgetBytes == 0ull);
+	const bool overBudget = (m_pendingCpuTrimBytes > budgetBytes);
+	// Budget per-frame deallocations during healthy play so leaving a dense area never spikes heap/VirtualFree,
+	// while draining rapidly when transient bytes exceed the VA-pressure budget (#349).
+	const bool budgeted = (minAgeFrames > 0u) && !critical;
+	const uint64_t effMinAge = overBudget ? (std::min)(minAgeFrames, 1ull) : minAgeFrames;
+	const uint32_t maxFreesPerFrame = overBudget ? 128u : 16u;
+	const uint64_t maxFreeBytesPerFrame = overBudget ? (32ull * 1024ull * 1024ull) : (8ull * 1024ull * 1024ull);
 	uint32_t freedCount = 0u;
 	uint64_t freedBytes = 0u;
 	size_t write = 0;
 	for (size_t i = 0; i < m_pendingCpuTrims.size(); ++i) {
 		const PendingCpuTrim e = m_pendingCpuTrims[i];
-		const bool canFree = !budgeted || (now >= e.frame + minAgeFrames &&
-		                                   freedCount < kMaxFreesPerFrame &&
-		                                   freedBytes < kMaxFreeBytesPerFrame);
+		const bool canFree = !budgeted || (now >= e.frame + effMinAge &&
+		                                   freedCount < maxFreesPerFrame &&
+		                                   freedBytes < maxFreeBytesPerFrame);
 		if (canFree && (!e.surf || e.surf->TryTrimCpuBufIfTransient(!budgeted))) {
 			if (e.surf) e.surf->ReleasePrivate();
 			m_pendingCpuTrimBytes = (m_pendingCpuTrimBytes >= e.bytes) ? (m_pendingCpuTrimBytes - e.bytes) : 0;

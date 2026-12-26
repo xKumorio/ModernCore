@@ -158,6 +158,17 @@ void TestTex2DPoolBudgetPolicy()
 	Check(ComputeRawPoolMaxBytes(517u) == (8u << 20), "Soft VA pressure (<550 MB) caps RawByteBuf pool at 8 MB");
 	Check(ComputeRawPoolMaxBytes(216u) == 0u, "Critical VA (<260 MB) disables RawByteBuf caching");
 
+	Check(ComputePendingCpuTrimMaxBytes(2000u) == (96ull << 20), "Healthy VA keeps 96 MB pending CPU trim budget");
+	Check(ComputePendingCpuTrimMaxBytes(0u) == (96ull << 20), "Unknown VA defaults to 96 MB pending CPU trim budget");
+	Check(ComputePendingCpuTrimMaxBytes(493u) == (16ull << 20), "Soft VA (<550 MB) caps pending CPU trims at 16 MB");
+	Check(ComputePendingCpuTrimMaxBytes(152u) == 0ull, "Critical VA (<260 MB) drops pending CPU trim budget to 0");
+
+	Check(ComputeDeferredReleaseBatchLimit(100u, 2000u) == 64u, "Healthy VA small backlog releases 64/frame");
+	Check(ComputeDeferredReleaseBatchLimit(800u, 2000u) == 256u, "Healthy VA burst backlog scales release to 256/frame");
+	Check(ComputeDeferredReleaseBatchLimit(100u, 450u) == 256u, "Soft VA (<550 MB) scales release to 256/frame");
+	Check(ComputeDeferredReleaseBatchLimit(600u, 450u) == 0u, "Soft VA burst backlog drains unlimited");
+	Check(ComputeDeferredReleaseBatchLimit(10u, 152u) == 0u, "Critical VA (<260 MB) drains deferred releases unlimited");
+
 	Check(ComputeTdrDemoteLevel(5u) == 3u, "2 TDRs at L5 skips no-op L4 and demotes to L3 (no Replay)");
 	Check(ComputeTdrDemoteLevel(4u) == 3u, "2 TDRs at L4 demotes to L3");
 	Check(ComputeTdrDemoteLevel(3u) == 2u, "2 TDRs at L3 demotes to L2 (passthrough)");

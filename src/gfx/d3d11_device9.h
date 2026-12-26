@@ -838,6 +838,8 @@ private:
 	};
 	std::vector<PendingCpuTrim> m_pendingCpuTrims;
 	uint64_t                    m_pendingCpuTrimBytes = 0;
+	std::atomic<uint64_t>       m_pendingCpuTrimBudgetBytes{ 96ull * 1024ull * 1024ull };
+	void                        UpdatePendingCpuTrimBudget(uint32_t freeVaMb);
 	struct ShadowTexEntry {
 		ID3D11Texture2D          *tex = nullptr;
 		ID3D11ShaderResourceView *srv = nullptr;

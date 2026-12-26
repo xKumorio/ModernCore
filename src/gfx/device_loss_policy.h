@@ -143,6 +143,35 @@ inline constexpr size_t ComputeRawPoolMaxBytes(uint32_t freeVaMb,
 	return 64u * 1024u * 1024u;
 }
 
+// Dynamic transient CPU staging budget (m_pendingCpuTrims) under 32-bit VA pressure.
+// Keeps 96 MB across streaming bursts on healthy desktops while shedding transient texture
+// CPU copies aggressively below soft/critical VA thresholds (#349).
+inline constexpr uint64_t ComputePendingCpuTrimMaxBytes(uint32_t freeVaMb,
+                                                        uint32_t critVaMb = 260u,
+                                                        uint32_t softVaMb = 550u) noexcept
+{
+	if (freeVaMb > 0u && freeVaMb < critVaMb)
+		return 0ull;
+	if (freeVaMb > 0u && freeVaMb < softVaMb)
+		return 16ull * 1024ull * 1024ull;
+	return 96ull * 1024ull * 1024ull;
+}
+
+// Adaptive DeferredReleaseQueue per-frame COM release cap (0 = unlimited).
+// Keeps steady 64/frame cost on healthy systems while preventing heavy texture-streaming bursts
+// or low-VA iGPU sessions from accumulating thousands of dead D3D11 textures (#349).
+inline constexpr size_t ComputeDeferredReleaseBatchLimit(size_t pendingCount,
+                                                         uint32_t freeVaMb,
+                                                         uint32_t critVaMb = 260u,
+                                                         uint32_t softVaMb = 550u) noexcept
+{
+	if (freeVaMb > 0u && freeVaMb < critVaMb)
+		return 0u;
+	if (freeVaMb > 0u && freeVaMb < softVaMb)
+		return (pendingCount > 512u) ? 0u : 256u;
+	return (pendingCount > 512u) ? 256u : 64u;
+}
+
 // Target degrade level after >=2 GPU TDRs within 60s.
 // Stepping L5 -> L4 only disables WorldTextGpu (leaving Replay + RetainedGpu at 100% load),
 // so skip directly to L3 (Coupled Retained, no GPU Replay) from L4/L5.

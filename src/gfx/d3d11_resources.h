@@ -9,6 +9,7 @@
 #include <string.h>
 #include <vector>
 
+#include "device_loss_policy.h"
 #include "texture_backup.h"
 #include "tex_array_pool.h"
 
@@ -158,6 +159,13 @@ class DeferredReleaseQueue {
 public:
 	void Enqueue(IUnknown *obj, uint64_t retireFrame);
 	void FlushUpTo(uint64_t completedFrame, size_t maxRelease = 64u);
+	void FlushUpToAdaptive(uint64_t completedFrame)
+	{
+		const size_t approx = m_pendingCount.load(std::memory_order_relaxed);
+		const uint32_t va   = m_freeVaMb.load(std::memory_order_relaxed);
+		FlushUpTo(completedFrame, ComputeDeferredReleaseBatchLimit(approx, va));
+	}
+	void SetFreeVaMb(uint32_t freeVaMb) noexcept { m_freeVaMb.store(freeVaMb, std::memory_order_relaxed); }
 	void FlushAll();
 
 private:
@@ -165,8 +173,10 @@ private:
 		IUnknown *obj;
 		uint64_t  retireFrame;
 	};
-	SRWLOCK            m_lock = SRWLOCK_INIT;
-	std::vector<Entry> m_entries;
+	SRWLOCK               m_lock = SRWLOCK_INIT;
+	std::vector<Entry>    m_entries;
+	std::atomic<size_t>   m_pendingCount{ 0u };
+	std::atomic<uint32_t> m_freeVaMb{ 0u };
 };
 
 struct D3D9InlineConst {

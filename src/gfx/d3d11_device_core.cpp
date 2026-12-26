@@ -800,6 +800,7 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 		const uint32_t recoverVa = SentinelQueryFreeVaMB();
 		UpdateRawPoolPressure(recoverVa);
 		UpdateTex2DPoolBudget(recoverVa);
+		UpdatePendingCpuTrimBudget(recoverVa); m_deferQueue.SetFreeVaMb(recoverVa);
 		if (recoverVa > 0u && recoverVa < kLowVaSoftThresholdMB) m_presenter.RequestDxgiTrim();
 		RecordLifecycle(LifecycleEvent::TdrRecovered, 1, 0);
 	} else {
@@ -1038,6 +1039,7 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 		const bool trim = SentinelTakeVaTrimRequest(freeVa);
 		const size_t staging = UpdateRawPoolPressure(freeVa);
 		UpdateTex2DPoolBudget(freeVa);
+		UpdatePendingCpuTrimBudget(freeVa); m_deferQueue.SetFreeVaMb(freeVa);
 		if (trim) {
 			RecordLifecycle(LifecycleEvent::VaTrim, freeVa, 0);
 			AcquireSRWLockShared(&m_texPoolLock);

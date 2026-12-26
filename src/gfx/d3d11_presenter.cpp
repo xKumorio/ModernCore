@@ -1036,7 +1036,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	};
 	auto cancel = [&] {
 		if (!wi.preserveReplay && wi.releaseQueue && wi.frameId >= 3u)
-			wi.releaseQueue->FlushUpTo(wi.frameId - 3u);
+			wi.releaseQueue->FlushUpToAdaptive(wi.frameId - 3u);
 		retire();
 	};
 	if (IsDeviceRemoved()) return cancel();
@@ -1208,7 +1208,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	const float leadSample = (std::clamp)(m_lastRenderMs, 0.2f, 5.0f);
 	m_localEmaSimLeadMs = (leadSample < m_localEmaSimLeadMs) ? (m_localEmaSimLeadMs * 0.75f + leadSample * 0.25f) : (m_localEmaSimLeadMs * 0.9f + leadSample * 0.1f);
 	if (wi.releaseQueue && wi.frameId >= 3u)
-		wi.releaseQueue->FlushUpTo(wi.frameId - 3u);
+		wi.releaseQueue->FlushUpToAdaptive(wi.frameId - 3u);
 	bool gpuQEnded = !(doGpuQ && prepSkipped);
 	if (visible) {
 		bool allowPresent = true;
@@ -1238,6 +1238,15 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 				PresentBackbuffer(fbDirect ? nullptr : wi.colorSrv, false, false, slotReleased ? wi.slot : -1);
 			}
 		}
+	} else if (m_ctx) {
+		// Hidden/minimized frames skip Present(), so signal a GPU pace event and Flush()
+		// to submit the command buffer and retire renamed WRITE_DISCARD allocations (#239).
+		const uint32_t paceSlot = static_cast<uint32_t>(m_gpuPaceIssuedSeq % static_cast<uint64_t>(kGpuPaceSlots));
+		if (m_gpuPaceEv[paceSlot]) {
+			m_ctx->End(m_gpuPaceEv[paceSlot]);
+			++m_gpuPaceIssuedSeq;
+		}
+		m_ctx->Flush();
 	}
 	if (!gpuQEnded) {
 		m_ctx->End(m_tsEnd[m_tsWriteIdx]); m_ctx->End(m_tsDisjoint[m_tsWriteIdx]);

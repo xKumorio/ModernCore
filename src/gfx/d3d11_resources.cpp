@@ -138,6 +138,7 @@ void DeferredReleaseQueue::Enqueue(IUnknown *obj, uint64_t retireFrame)
 		return;
 	AcquireSRWLockExclusive(&m_lock);
 	m_entries.push_back({ obj, retireFrame });
+	m_pendingCount.store(m_entries.size(), std::memory_order_relaxed);
 	ReleaseSRWLockExclusive(&m_lock);
 }
 
@@ -166,6 +167,7 @@ void DeferredReleaseQueue::FlushUpTo(uint64_t completedFrame, size_t maxRelease)
 			}
 		}
 		m_entries.resize(write);
+		m_pendingCount.store(write, std::memory_order_relaxed);
 		ReleaseSRWLockExclusive(&m_lock);
 		for (size_t i = 0; i < batchCount; ++i)
 			ready[i]->Release();
@@ -183,6 +185,7 @@ void DeferredReleaseQueue::FlushAll()
 	for (const auto &e : m_entries)
 		all.push_back(e.obj);
 	m_entries.clear();
+	m_pendingCount.store(0u, std::memory_order_relaxed);
 	ReleaseSRWLockExclusive(&m_lock);
 
 	for (IUnknown *o : all)
