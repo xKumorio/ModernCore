@@ -894,6 +894,58 @@ float4 PsResolveMsaa(float4 pos : SV_POSITION) : SV_TARGET
 }
 )";
 
+// Final-blit sharpening. Deliberately a separate, small source: it declares only the four bindings the blit
+// already sets (t0/s0 frame, t1/s1 gamma LUT), so it neither touches the fixed-function shader nor its
+// compile time, and three entry points give the strength without a constant buffer.
+static constexpr char kBlitSharpenHlsl[] = R"HLSL(
+Texture2D    g_tex0 : register(t0);
+SamplerState g_smp0 : register(s0);
+Texture2D    g_tex1 : register(t1);
+SamplerState g_smp1 : register(s1);
+
+struct SharpenOut {
+	float4 pos : SV_POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+// 4-tap unsharp mask. Alpha is the centre tap untouched: the blit blends the frame as it is, and
+// sharpening the alpha of a cutout-frame edge would ring the whole image.
+float4 SharpenTap(float2 uv, float strength)
+{
+	uint tw = 1u, th = 1u;
+	g_tex0.GetDimensions(tw, th);
+	const float2 texel = 1.0f / float2(tw, th);
+	const float4 c = g_tex0.Sample(g_smp0, uv);
+	const float3 l = g_tex0.Sample(g_smp0, uv + float2(-texel.x, 0.0f)).rgb;
+	const float3 r = g_tex0.Sample(g_smp0, uv + float2( texel.x, 0.0f)).rgb;
+	const float3 t = g_tex0.Sample(g_smp0, uv + float2(0.0f, -texel.y)).rgb;
+	const float3 b = g_tex0.Sample(g_smp0, uv + float2(0.0f,  texel.y)).rgb;
+	const float3 blur = (l + r + t + b) * 0.25f;
+	return float4(saturate(c.rgb + (c.rgb - blur) * strength), c.a);
+}
+
+// Same per-channel 256-entry lookup PsBlitGamma uses, so sharpening only changes what happens before it.
+float4 GammaLut(float3 rgb)
+{
+	const float3 u = saturate(rgb) * (255.0f / 256.0f) + (0.5f / 256.0f);
+	return float4(g_tex1.SampleLevel(g_smp1, float2(u.r, 0.5f), 0.0f).r,
+	              g_tex1.SampleLevel(g_smp1, float2(u.g, 0.5f), 0.0f).g,
+	              g_tex1.SampleLevel(g_smp1, float2(u.b, 0.5f), 0.0f).b,
+	              1.0f);
+}
+
+// Gamma-ramp variants: only valid while the LUT is bound (t1/s1).
+float4 PsBlitSharpenLow(SharpenOut inp)  : SV_TARGET { return GammaLut(SharpenTap(inp.uv, 0.25f).rgb); }
+float4 PsBlitSharpenMed(SharpenOut inp)  : SV_TARGET { return GammaLut(SharpenTap(inp.uv, 0.50f).rgb); }
+float4 PsBlitSharpenHigh(SharpenOut inp) : SV_TARGET { return GammaLut(SharpenTap(inp.uv, 0.80f).rgb); }
+
+// Plain variants: the game never changed its gamma ramp, so there is no LUT to sample. Using the
+// gamma shaders here would sample an unbound t1 and return black, which is why these exist.
+float4 PsBlitSharpenPlainLow(SharpenOut inp)  : SV_TARGET { return SharpenTap(inp.uv, 0.25f); }
+float4 PsBlitSharpenPlainMed(SharpenOut inp)  : SV_TARGET { return SharpenTap(inp.uv, 0.50f); }
+float4 PsBlitSharpenPlainHigh(SharpenOut inp) : SV_TARGET { return SharpenTap(inp.uv, 0.80f); }
+)HLSL";
+
 bool FfpShaders::Init(ID3D11Device *dev)
 {
 	if (!dev) return false;
@@ -991,9 +1043,36 @@ void FfpShaders::Shutdown()
 	if (psBlit)             { psBlit->Release();             psBlit              = nullptr; }
 	if (psBlitOpaque)       { psBlitOpaque->Release();       psBlitOpaque        = nullptr; }
 	if (psBlitGamma)        { psBlitGamma->Release();        psBlitGamma         = nullptr; }
+	for (auto *&ps : psBlitSharpen) if (ps) { ps->Release(); ps = nullptr; }
+	for (auto *&ps : psBlitSharpenPlain) if (ps) { ps->Release(); ps = nullptr; }
 	if (psResolveMsaa)      { psResolveMsaa->Release();      psResolveMsaa       = nullptr; }
 	if (psSolid)            { psSolid->Release();            psSolid             = nullptr; }
 	if (psHudComp)          { psHudComp->Release();          psHudComp           = nullptr; }
+}
+
+bool EnsureBlitSharpen(ID3D11Device *dev, FfpShaders &sh)
+{
+	if (!dev) return false;
+	// Two variants of the same source: with the gamma LUT bound (t1/s1) and without it. A device that
+	// never gets a gamma ramp has no LUT to sample, and the gamma variants would return black.
+	static const char *const kEntries[2][3] = {
+		{ "PsBlitSharpenLow", "PsBlitSharpenMed", "PsBlitSharpenHigh" },
+		{ "PsBlitSharpenPlainLow", "PsBlitSharpenPlainMed", "PsBlitSharpenPlainHigh" },
+	};
+	const size_t len = sizeof(kBlitSharpenHlsl) - 1;
+	for (uint32_t v = 0u; v < 2u; ++v) {
+		ID3D11PixelShader **dst = v ? sh.psBlitSharpenPlain : sh.psBlitSharpen;
+		for (uint32_t i = 0u; i < 3u; ++i) {
+			if (dst[i]) continue;
+			std::vector<uint8_t> dxbc;
+			if (!CompileHlsl(kBlitSharpenHlsl, len, kEntries[v][i], "ps_5_0", dxbc)) return false;
+			if (FAILED(dev->CreatePixelShader(dxbc.data(), dxbc.size(), nullptr, &dst[i]))) {
+				dst[i] = nullptr;
+				return false;
+			}
+		}
+	}
+	return true;
 }
 
 ID3D11PixelShader *SelectFastFfpPs(const FfpShaders &sh, uint32_t ffpStageCnt, bool hasTex0,
