@@ -123,6 +123,7 @@ bool ProxyD3D11Device9::Initialize(D3DPRESENT_PARAMETERS &startupParams)
 	// 1280x720 in ResetInternal. When CDS_FULLSCREEN succeeded, swapW/H == baseW/H.
 	m_pp.BackBufferWidth  = (m_pp.BackBufferWidth  >= 64u) ? baseW : swapW;
 	m_pp.BackBufferHeight = (m_pp.BackBufferHeight >= 64u) ? baseH : swapH;
+	if (startupParams.BackBufferWidth == 0u) startupParams.BackBufferWidth = m_pp.BackBufferWidth; if (startupParams.BackBufferHeight == 0u) startupParams.BackBufferHeight = m_pp.BackBufferHeight;
 
 	if (!m_presenter.Init(m_hwnd, swapW, swapH))
 		return false;
@@ -880,7 +881,7 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 		m_postFxRasterPending = true;
 		m_postFxRasterStretchTried = false;
 	}
-	if (pPP) m_pp.BackBufferCount = pPP->BackBufferCount; // Only now: a failed Reset keeps the old buffers.
+	if (pPP) { m_pp.BackBufferCount = pPP->BackBufferCount; if (pPP->BackBufferWidth == 0u) pPP->BackBufferWidth = m_pp.BackBufferWidth; if (pPP->BackBufferHeight == 0u) pPP->BackBufferHeight = m_pp.BackBufferHeight; }
 	LogInfo("Device Reset completed (%ux%u)", m_pp.BackBufferWidth, m_pp.BackBufferHeight);
 	return D3D_OK;
 }
