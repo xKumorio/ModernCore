@@ -59,6 +59,8 @@ struct MotionReg {
 	bool hasCapVeh = false; RigidPose capVeh{};
 	uint32_t attachIds[kMaxLocalMotionSlots]{}, vehIds[kMaxLocalMotionSlots]{};
 	uint8_t attachBone[kMaxLocalMotionSlots]{};
+	bool attachHasCapBone[kMaxLocalMotionSlots]{};
+	RigidPose attachCapBone[kMaxLocalMotionSlots]{};
 };
 
 struct FrameAnchor {
@@ -626,13 +628,25 @@ bool SampleLocalPedBonesForFrame(LocalBonePose *outBones, uint32_t &outCount, in
 	return true;
 }
 
-void RecordLocalAttachMotionId(uint32_t motionId, uint32_t boneIdx)
+void RecordLocalAttachMotionId(uint32_t motionId, uint32_t boneIdx, const LocalBonePose *matchedBone)
 {
 	if (motionId == 0u || boneIdx >= kMaxLocalLiveBones || g_mreg.attachCount >= kMaxLocalMotionSlots) return;
 	for (uint32_t i = 0; i < g_mreg.attachCount; ++i)
 		if (g_mreg.attachIds[i] == motionId) return;
-	g_mreg.attachIds[g_mreg.attachCount] = motionId;
-	g_mreg.attachBone[g_mreg.attachCount++] = static_cast<uint8_t>(boneIdx);
+	const uint32_t slot = g_mreg.attachCount++;
+	g_mreg.attachIds[slot] = motionId;
+	g_mreg.attachBone[slot] = static_cast<uint8_t>(boneIdx);
+	if (matchedBone) {
+		RigidPose bp{};
+		memcpy(bp.pos, matchedBone->pos, 12u);
+		memcpy(bp.quat, matchedBone->quat, 16u);
+		bp.scale[0] = bp.scale[1] = bp.scale[2] = 1.0f;
+		bp.flipped = false;
+		g_mreg.attachCapBone[slot] = bp;
+		g_mreg.attachHasCapBone[slot] = true;
+	} else {
+		g_mreg.attachHasCapBone[slot] = false;
+	}
 }
 
 void RecordLocalWeaponMotionId(uint32_t motionId)
@@ -714,11 +728,20 @@ void SyncLocalLivePoseFrameSeq(uint32_t frameSeq, int64_t overridePubQpc, int64_
 		for (uint32_t i = 0; i < g_mreg.attachCount; ++i) {
 			const uint8_t b = g_mreg.attachBone[i];
 			if (b >= capBoneCnt) continue;
+			const RigidPose &capPose = g_mreg.attachHasCapBone[i] ? g_mreg.attachCapBone[i] : capBonesPtr[b];
 			uint32_t gIdx = anc.attachBoneCount;
-			for (uint32_t g = 0; g < anc.attachBoneCount; ++g) if (anc.attachBoneIdx[g] == b) { gIdx = g; break; }
+			for (uint32_t g = 0; g < anc.attachBoneCount; ++g) {
+				if (anc.attachBoneIdx[g] != b) continue;
+				const float dx = capPose.pos[0] - anc.capAttachBone[g].pos[0];
+				const float dy = capPose.pos[1] - anc.capAttachBone[g].pos[1];
+				const float dz = capPose.pos[2] - anc.capAttachBone[g].pos[2];
+				const float qd = fabsf(capPose.quat[0] * anc.capAttachBone[g].quat[0] + capPose.quat[1] * anc.capAttachBone[g].quat[1] +
+				                       capPose.quat[2] * anc.capAttachBone[g].quat[2] + capPose.quat[3] * anc.capAttachBone[g].quat[3]);
+				if (dx * dx + dy * dy + dz * dz <= 1e-4f && qd >= 0.9999f) { gIdx = g; break; }
+			}
 			if (gIdx == anc.attachBoneCount) {
 				if (anc.attachBoneCount >= kMaxLocalAttachBones) continue;
-				anc.attachBoneIdx[gIdx] = b; anc.capAttachBone[gIdx] = capBonesPtr[b]; ++anc.attachBoneCount;
+				anc.attachBoneIdx[gIdx] = b; anc.capAttachBone[gIdx] = capPose; ++anc.attachBoneCount;
 			}
 			anc.attachIds[anc.attachCount] = g_mreg.attachIds[i]; anc.attachGroup[anc.attachCount++] = static_cast<uint8_t>(gIdx);
 		}
@@ -927,8 +950,9 @@ void HandoffLocalLivePoseOnExit(int64_t evalQpc, uint32_t exitFrameSeq)
 				RigidPose disp{};
 				if (g_snap.hasPrev) InterpRigidPose(g_snap.prevNode[bi], g_snap.currNode[bi], alpha, disp);
 				else disp = g_snap.currNode[bi];
-				const float negD[3] = { disp.pos[0] - capPtr[bi].pos[0], disp.pos[1] - capPtr[bi].pos[1], disp.pos[2] - capPtr[bi].pos[2] };
-				float bq[4]{}; QuatMulConjB(disp.quat, capPtr[bi].quat, bq);
+				const RigidPose &cap = g_mreg.attachHasCapBone[i] ? g_mreg.attachCapBone[i] : capPtr[bi];
+				const float negD[3] = { disp.pos[0] - cap.pos[0], disp.pos[1] - cap.pos[1], disp.pos[2] - cap.pos[2] };
+				float bq[4]{}; QuatMulConjB(disp.quat, cap.quat, bq);
 				mt.OverrideDeltaForExitHandoff(g_mreg.attachIds[i], negD, bq);
 			}
 		}

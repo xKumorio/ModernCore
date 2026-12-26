@@ -1175,6 +1175,11 @@ void __cdecl HookedIdle(void *param)
 	                   VehicleStreamingRate(simHz, effPedHz);
 	if (!modeDown && !modePedTick) {
 		const bool wasActive = g_subtickActive.load(std::memory_order_acquire);
+		const uint32_t prevRenderHz = g_lastRenderSubmitHz.load(std::memory_order_relaxed);
+		const int64_t exitWaitQpc = (prevRenderHz > 0u)
+			? ComputeSubtickExitWaitTargetQpc(now0, g_nextRenderQpc, g_qpcFreq / static_cast<int64_t>(prevRenderHz), g_qpcFreq, wasActive, streamGrace)
+			: 0LL;
+		if (exitWaitQpc > now0) PacerWaitUntil(exitWaitQpc);
 		if (wasActive) g_subtickExiting.store(true, std::memory_order_release);
 		g_subtickDownsample.store(false, std::memory_order_release); g_subtickClampDuck.store(false, std::memory_order_release);
 		g_lastActiveMode = 0; ResetClocks(/*keepLatchedKeys=*/wasActive);
@@ -1218,7 +1223,10 @@ void __cdecl HookedIdle(void *param)
 	const int64_t simInterval = (std::max)(minSafeTicks, g_qpcFreq / static_cast<int64_t>(targetSimHz));
 	const int64_t gridInterval = (std::min)(simInterval, renderInterval);
 
-	if (g_nextSimQpc == 0 || g_nextRenderQpc == 0) { g_nextSimQpc = now0; g_nextRenderQpc = now0; g_simTicksSinceRender = 0; }
+	if (g_nextSimQpc == 0 || g_nextRenderQpc == 0) {
+		ComputeSubtickEntryClocks(now0, DecoupledLoop::Instance().LastSimTickQpc(), simInterval, renderInterval, g_nextSimQpc, g_nextRenderQpc);
+		g_simTicksSinceRender = 0;
+	}
 	const int64_t lastTimerQpc = (g_lastTimerUpdateQpc > g_lastTickQpc) ? g_lastTimerUpdateQpc : g_lastTickQpc;
 	const int maxSubticks = (std::min)(64, (std::max)(2, static_cast<int>(targetSimHz / renderSubmitHz) + 2));
 	const SubtickStepDecision step = DecideSubtickStep(

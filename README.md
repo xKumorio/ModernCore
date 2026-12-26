@@ -41,7 +41,7 @@ Built for **GTA:SA 1.0 US & SA-MP** (<!-- AUTO:version -->`ModernCore v1.4`<!-- 
 
 GTA: San Andreas is a 2004 single-threaded DirectX 9 game. On a modern PC in crowded areas or big PvP fights, your GPU sits at 10-15% usage while one CPU core chokes on 2,000 draw calls per frame, old DX9 driver emulation, and PS2-era CPU occlusion. Even if you somehow push 300+ FPS, physics, swimming, and car braking break because game logic is hardcoded to 1 frame = 1 tick.
 
-**ModernCore** is a standalone x86 `.asi` plugin (<!-- AUTO:lines -->95,256 lines<!-- /AUTO:lines --> of C++20 and HLSL) for **GTA:SA 1.0 US and SA-MP** that moves the entire game onto Direct3D 11.1, splits simulation from rendering, and moves world batching and occlusion onto the GPU.
+**ModernCore** is a standalone x86 `.asi` plugin (<!-- AUTO:lines -->95,378 lines<!-- /AUTO:lines --> of C++20 and HLSL) for **GTA:SA 1.0 US and SA-MP** that moves the entire game onto Direct3D 11.1, splits simulation from rendering, and moves world batching and occlusion onto the GPU.
 
 No texture downscaling, no deleted map objects, and **no frame generation**. Every frame at 1500-3000+ FPS is a real 3D frame rendered with live 1000 Hz mouse input and GPU-interpolated vehicles, wheels, peds, and particles.
 
@@ -168,10 +168,10 @@ src/
   core/  config, logging, boot sentinel, auto-degrade (L0-L5), SA-MP hooks, profiler  (72 files, 16,703 lines)
   gfx/  D3D9Bridge, D3D11.1 executor, shader transpiler, Mega-Draw, Hi-Z, HBAO, HUD cache  (121 files, 47,466 lines)
   input/  1000 Hz RawInput thread, camera orbit & aim transition math  (9 files, 2,816 lines)
-  retained/  RenderWare leaf capture (buildings, cars, skinned peds, Im3D, World2D anchors)  (38 files, 12,704 lines)
-  sim/  decoupled loop, subtick engine, SSE2 math, O(1) model hash, CPU optimizations  (42 files, 11,002 lines)
+  retained/  RenderWare leaf capture (buildings, cars, skinned peds, Im3D, World2D anchors)  (38 files, 12,787 lines)
+  sim/  decoupled loop, subtick engine, SSE2 math, O(1) model hash, CPU optimizations  (42 files, 11,041 lines)
   ui/  in-game F12 menu & D3D11 telemetry HUD  (10 files, 3,932 lines)
-  Total: 293 files, 95,256 lines
+  Total: 293 files, 95,378 lines
   Tests: 248
 ```
 <!-- /AUTO:tree -->

@@ -567,6 +567,60 @@ bool CheckPassthroughNoSkeletonLivePose(Fixture f)
 	       skinRejected && exitArmed;
 }
 
+bool CheckAttachPreVsPostRenderCapturePose(Fixture fix)
+{
+	// #429/#444501: Two attachments bound to the same ped bone, one captured BEFORE CPed::Render at P_old
+	// (e.g. Evolve back-weapon positioned in PreRender) and one AFTER CPed::Render at P_fresh, must each keep
+	// their exact capture bone pose in FrameAnchor so GPU replay transforms both to the exact live bone pose.
+	ResetLocalLivePose();
+	mc::sim::g_subtickActive.store(true, std::memory_order_release);
+	g_active.store(true, std::memory_order_release);
+	const uint32_t seq = 41u;
+	g_reg.boneCount = 2u; g_reg.hasCapBones = true; g_reg.clump = reinterpret_cast<const void *>(0x1000u);
+	g_reg.hier = reinterpret_cast<const mc::rw::RpHAnimHierarchy *>(0x2000u);
+	for (uint32_t b = 0; b < 2u; ++b) {
+		g_reg.capBones[b] = {};
+		g_reg.capBones[b].pos[0] = 10.5f; // P_fresh (post-CPed::Render)
+		g_reg.capBones[b].quat[3] = 1.0f;
+		g_reg.capBones[b].scale[0] = g_reg.capBones[b].scale[1] = g_reg.capBones[b].scale[2] = 1.0f;
+	}
+	LocalBonePose preBone{}; preBone.pos[0] = 10.0f; preBone.quat[3] = 1.0f;   // P_old (50 cm behind P_fresh)
+	LocalBonePose postBone{}; postBone.pos[0] = 10.5f; postBone.quat[3] = 1.0f; // P_fresh
+	g_mreg.attachCount = 0u; g_mreg.vehCount = 0u; g_mreg.hasCapVeh = false;
+	RecordLocalAttachMotionId(11u, 1u, &preBone);
+	RecordLocalAttachMotionId(12u, 1u, &postBone);
+	g_preSyncedPed = true; g_preSyncedVeh = true;
+	SyncLocalLivePoseFrameSeq(seq, kPub, kPeriod, false);
+
+	// Live ped bone at mid-period (alpha=0.5 between 10.5 and 11.5 -> live=11.0).
+	g_snap.boneCount = 2u; g_snap.isRootOnly = false; g_snap.hasPrev = true;
+	g_snap.publishQpc = kPub; g_snap.periodQpc = kPeriod; g_snap.pedMaxD2 = 16.0f;
+	for (uint32_t b = 0; b < 2u; ++b) {
+		g_snap.prevNode[b] = {}; g_snap.prevNode[b].pos[0] = 10.5f; g_snap.prevNode[b].quat[3] = 1.0f;
+		g_snap.currNode[b] = {}; g_snap.currNode[b].pos[0] = 11.5f; g_snap.currNode[b].quat[3] = 1.0f;
+	}
+	Seed(fix, 18, kPub, 10.5f, 11.5f);
+	const int64_t mid = kPub + kPeriod / 2;
+	D3DMATRIX view{}; float alpha{}, scale{}, radar{};
+	Camera1000Hz::Instance().BuildLiveView(view, alpha, scale, radar, mid, 1);
+	BeginRtLocalLivePoseFrame(mid, seq);
+	LiveAttachBatch batch{};
+	const bool ok = ReadLocalAttachLiveDeltas(seq, batch, mid);
+	// Attachment 11 (captured at 10.0) must get deltaPos=+1.0 (10.0 + 1.0 = 11.0);
+	// Attachment 12 (captured at 10.5) must get deltaPos=+0.5 (10.5 + 0.5 = 11.0).
+	const bool splitOk = ok && batch.boneCount == 2u && batch.idCount == 2u &&
+	                     batch.ids[0] == 11u && batch.ids[1] == 12u &&
+	                     fabsf(batch.deltas[batch.groupOfId[0]].pivot[0] - 10.0f) < 0.001f &&
+	                     fabsf(batch.deltas[batch.groupOfId[0]].deltaPos[0] - 1.0f) < 0.001f &&
+	                     fabsf(batch.deltas[batch.groupOfId[1]].pivot[0] - 10.5f) < 0.001f &&
+	                     fabsf(batch.deltas[batch.groupOfId[1]].deltaPos[0] - 0.5f) < 0.001f;
+	ResetLocalLivePose();
+	mc::sim::g_subtickActive.store(true, std::memory_order_release);
+	g_active.store(true, std::memory_order_release);
+	g_rtFrameSeq = 0u;
+	return splitOk;
+}
+
 }
 
 int main()
@@ -605,6 +659,7 @@ int main()
 	errors += !CheckSingleFreezeKeepsPedTickOff();
 	errors += !CheckCpuBoundPedLatchNoSelfLockIssue308();
 	errors += !CheckPassthroughNoSkeletonLivePose(Fixture{});
+	errors += !CheckAttachPreVsPostRenderCapturePose(Fixture{});
 	std::printf("vehicle_stall errors=%d\n", errors);
 	return errors != 0;
 }

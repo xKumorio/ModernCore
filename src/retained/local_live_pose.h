@@ -16,7 +16,7 @@ bool RegisterLocalPedSkeleton(const void *clump, const rw::RpHAnimHierarchy *hie
 // Called by MotionTracker on SimThread during origIdle() to reset, sample ped bones & record local attachment / vehicle motionIds.
 void BeginLocalLiveMotionFrame(const rw::RwFrame *localVehRoot);
 bool SampleLocalPedBonesForFrame(LocalBonePose *outBones, uint32_t &outCount, int32_t &outRHandIdx);
-void RecordLocalAttachMotionId(uint32_t motionId, uint32_t boneIdx);
+void RecordLocalAttachMotionId(uint32_t motionId, uint32_t boneIdx, const LocalBonePose *matchedBone = nullptr);
 void RecordLocalWeaponMotionId(uint32_t motionId);
 void RecordLocalVehicleMotionId(uint32_t motionId);
 bool IsLocalVehicleMotionId(uint32_t motionId);

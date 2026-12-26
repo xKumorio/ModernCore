@@ -303,4 +303,35 @@ inline SubtickModePlan ResolveSubtickMode(const SubtickModeInput &in)
 	return p;
 }
 
+// When exiting SubtickEngine mid-period (e.g. opening chat/UI while driving), finish the remaining
+// renderInterval (capped at 25 ms so low-SimHz UI opens stay snappy) before running origIdle() so
+// RenderThread smoothly finishes interpolating the previous frame to alpha=1.0 without a subExit jump (#429).
+inline int64_t ComputeSubtickExitWaitTargetQpc(int64_t nowQpc, int64_t nextRenderQpc,
+                                               int64_t renderInterval, int64_t qpcFreq,
+                                               bool wasActive, bool streamGrace)
+{
+	if (!wasActive || streamGrace || nextRenderQpc <= nowQpc || renderInterval <= 0 || qpcFreq <= 0)
+		return 0;
+	const int64_t maxWait = (std::min)(renderInterval, (qpcFreq * 25LL) / 1000LL);
+	const int64_t capTarget = nowQpc + maxWait;
+	return (nextRenderQpc < capTarget) ? nextRenderQpc : capTarget;
+}
+
+// Seeds SubtickEngine entry clocks from DecoupledLoop's last tick timestamp so re-entering subticking
+// (e.g. closing chat while driving) never fires an immediate 2 ms zero-sleep origIdle() burst (#429).
+inline void ComputeSubtickEntryClocks(int64_t nowQpc, int64_t lastDecoupledTickQpc,
+                                      int64_t simInterval, int64_t renderInterval,
+                                      int64_t &outNextSimQpc, int64_t &outNextRenderQpc)
+{
+	if (lastDecoupledTickQpc > 0 && nowQpc >= lastDecoupledTickQpc &&
+	    renderInterval > 0 && (nowQpc - lastDecoupledTickQpc) < renderInterval) {
+		outNextRenderQpc = lastDecoupledTickQpc + renderInterval;
+		const int64_t targetSim = (simInterval > 0) ? (lastDecoupledTickQpc + simInterval) : nowQpc;
+		outNextSimQpc = (targetSim > nowQpc) ? targetSim : nowQpc;
+		return;
+	}
+	outNextSimQpc    = nowQpc;
+	outNextRenderQpc = nowQpc;
+}
+
 } // namespace mc::sim
