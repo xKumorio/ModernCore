@@ -3,7 +3,7 @@
 # ModernCore
 
 **Direct3D 11.1 GPU-driven рендер и развязка тикрейта для GTA: San Andreas**  
-Для **GTA:SA 1.0 US и SA-MP** (<!-- AUTO:version -->`ModernCore v1.4`<!-- /AUTO:version -->, автор: Softik Inquisitor)
+Для **GTA:SA 1.0 US и SA-MP** (<!-- AUTO:version -->`ModernCore v1.5`<!-- /AUTO:version -->, автор: Softik Inquisitor)
 
 [![Telegram](https://img.shields.io/badge/Telegram-@softik__inquisitor-26A5E4?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/softik_inquisitor)
 [![YouTube](https://img.shields.io/badge/YouTube-@softikq-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/@softikq)
@@ -41,7 +41,7 @@
 
 GTA: San Andreas вышла в 2004 году, работает в одном потоке процессора и на старом DirectX 9. В людных местах или на большом капте видеокарта простаивает на 10-15%, пока одно ядро захлёбывается от 2000 draw call'ов за кадр, костылей эмуляции DX9 в Windows 10/11 и софтовой PS2-окклюзии. А если каким-то чудом выжать 300+ FPS, начинает ломаться физика, плавание и тормоза машин, потому что логика игры намертво привязана к кадрам (1 кадр = 1 тик).
 
-**ModernCore** - это отдельный `.asi` плагин (<!-- AUTO:lines -->94,884 строки<!-- /AUTO:lines --> на C++20 и HLSL) для **GTA:SA 1.0 US и SA-MP**, который полностью пересаживает игру на Direct3D 11.1, разделяет симуляцию мира и рендер, а батчинг геометрии и отсечение невидимых объектов переносит на видеокарту.
+**ModernCore** - это отдельный `.asi` плагин (<!-- AUTO:lines -->94,908 строк<!-- /AUTO:lines --> на C++20 и HLSL) для **GTA:SA 1.0 US и SA-MP**, который полностью пересаживает игру на Direct3D 11.1, разделяет симуляцию мира и рендер, а батчинг геометрии и отсечение невидимых объектов переносит на видеокарту.
 
 Никакого сжатия текстур в мыло, никакого вырезания карты и **никакого фреймгена**. Каждый кадр из 1500-3000+ FPS - это честная 3D-картинка со свежим поворотом мыши на 1000 Гц и GPU-интерполяцией машин, колёс, скинов и частиц.
 
@@ -171,7 +171,7 @@ src/
   retained/  перехват RenderWare (здания, авто, скины, Im3D, World2D-якоря)  (38 файлов, 12,582 строки)
   sim/  decoupled loop, subtick, SSE2 математика, O(1) хеш моделей, CPU-оптимизации  (42 файла, 11,002 строки)
   ui/  внутриигровое меню F12 и D3D11 HUD-оверлей  (10 файлов, 3,932 строки)
-  Всего: 293 файла, 94,884 строки
+  Всего: 293 файла, 94,908 строк
   Тесты: 248
 ```
 <!-- /AUTO:tree -->
