@@ -279,6 +279,17 @@ int main()
 		check(draw(b.parent) == 1 && draw(b.text) == 1 && draw(b.icon) == 2,
 		      "a stale parent cannot grab a later icon");
 	}
+	// Evolve RP (#429/#445788): 25x25 icon strictly inside a 31px-tall Ortho nametag pill matched a neighbouring Ped
+	// anchor (anc=267) instead of inheriting the pill's anchor (anc=39) when sprinting straight toward the player.
+	{
+		const Badge ev{{786, 945, 364, 395, 306}, {789, 814, 367, 392, 2}, {820, 938, 370, 389, 40}, 865.0f, 380.0f, 801.0f};
+		init(ev, 0.0f);
+		r.m_anchors[2].flags = kW2DKindPed | 0x10u;
+		const auto pAnc = draw(ev.parent);
+		const auto iAnc = draw(ev.icon);
+		check(pAnc == 1 && iAnc == pAnc,
+		      "Evolve 25x25 embedded Ortho badge icon inherits parent anchor even against neighbouring Ped anchor");
+	}
 
 	for (const auto [dx, dy] : {std::pair{157, 115}, std::pair{-766, 547}, std::pair{840, -205}}) {
 		auto b = badges[0];

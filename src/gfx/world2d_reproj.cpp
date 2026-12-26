@@ -431,8 +431,10 @@ uint16_t World2DReproj::MatchClusterToAnchor(const Cluster2D &c, bool isRhw, boo
 		// An unchanged projected badge can still have a neighbouring anchor under its icon.
 		// Coalesce only after every independent HUD and motion veto has passed.
 		constexpr uint16_t kOrthoBadge = 2u;
+		const uint32_t ancKind = a.flags & 0xFu;
 		const bool stableOrtho = strictStaticHud && !isRhw && !isVertsOnly && !inRadarCorner &&
-		                        !inTopRightHud && !inCrosshair && (a.flags & 0xFu) == kW2DKindCalcScreen;
+		                        !inTopRightHud && !inCrosshair &&
+		                        (ancKind == kW2DKindCalcScreen || ancKind == kW2DKindPed);
 		if (stableOrtho && c.primCount == 2u && !m_matchedRects.empty() && !m_currClusters.empty()) {
 			const auto &parent = m_matchedRects.back();
 			const auto &last = m_currClusters.back();
@@ -441,7 +443,7 @@ uint16_t World2DReproj::MatchClusterToAnchor(const Cluster2D &c, bool isRhw, boo
 			if (parent.flags == kOrthoBadge && last.primCount > 12u && last.cx == px && last.cy == py &&
 			    last.w == parent.maxX - parent.minX && last.h == parent.maxY - parent.minY &&
 			    c.minX > parent.minX && c.maxX < px && c.minY > parent.minY && c.maxY < parent.maxY &&
-			    h * 2.0f <= last.h && fabsf(cy - py) <= 0.25f * h)
+			    h < last.h && w <= h * 1.35f && fabsf(cy - py) <= 0.25f * h)
 				bestId = parent.anchorId;
 		}
 		if (m_matchedRects.size() < 512u && (!isRhw || (c.primCount >= 2u && w >= 6.0f && h >= 6.0f && h <= 80.0f))) {
