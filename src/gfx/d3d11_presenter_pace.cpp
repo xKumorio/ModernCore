@@ -1463,11 +1463,15 @@ void D3D11Presenter::RestoreHwFseGamma()
 	ReleaseSRWLockExclusive(&m_hwGammaLock);
 }
 
-void D3D11Presenter::SetGammaRamp(const D3DGAMMARAMP &ramp)
+bool D3D11Presenter::SetGammaRamp(const D3DGAMMARAMP &ramp)
 {
-	m_gammaState.SetRamp(ramp);
-	if (m_isExclusiveFs.load(std::memory_order_acquire))
-		SyncHwFseGamma();
+	if (!m_gammaState.SetRamp(ramp)) {
+		static uint32_t s_badGammaWarn = 0u;
+		if (s_badGammaWarn++ < 4u) LogWarn("SetGammaRamp: rejected degenerate ramp (mid=%u/%u/%u end=%u/%u/%u)", ramp.red[128] >> 8u, ramp.green[128] >> 8u, ramp.blue[128] >> 8u, ramp.red[255] >> 8u, ramp.green[255] >> 8u, ramp.blue[255] >> 8u);
+		return false;
+	}
+	if (m_isExclusiveFs.load(std::memory_order_acquire)) SyncHwFseGamma();
+	return true;
 }
 
 void D3D11Presenter::SyncGammaLutOnRenderThread()

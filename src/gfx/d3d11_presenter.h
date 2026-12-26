@@ -129,7 +129,7 @@ public:
 	void            SetCursorImage(ID3D11ShaderResourceView *srv, UINT w, UINT h, int hotX, int hotY);
 	void            SetCursorPos(int x, int y);
 	void            SetCursorVisible(bool vis);
-	void            SetGammaRamp(const D3DGAMMARAMP &ramp);
+	bool            SetGammaRamp(const D3DGAMMARAMP &ramp);
 	bool            IsGammaActive() const { return m_gammaState.IsActive(); }
 	bool            NeedsShaderGamma() const { return m_gammaState.IsActive() && !m_hwFseGammaActive.load(std::memory_order_acquire); }
 	void            RestoreHwFseGamma();

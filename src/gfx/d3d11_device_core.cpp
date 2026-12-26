@@ -1426,11 +1426,10 @@ void ProxyD3D11Device9::OnWindowResized(UINT w, UINT h)
 
 void STDMETHODCALLTYPE ProxyD3D11Device9::SetGammaRamp(UINT, DWORD, CONST D3DGAMMARAMP *p)
 {
-	if (!p) return;
+	if (!p || !m_presenter.SetGammaRamp(*p)) return;
 	// PsBlitGamma shades only this swapchain (never the OS desktop LUT), so honour SetGammaRamp in fullscreen,
 	// borderless (-window / Radmir clientside.dll / crashes.asi) and windowed modes alike.
 	m_gamma = *p;
-	m_presenter.SetGammaRamp(*p);
 }
 
 uint32_t ProxyD3D11Device9::OnWindowActivated()

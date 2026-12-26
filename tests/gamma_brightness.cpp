@@ -115,6 +115,34 @@ void TestSwapchainGammaState()
 
 	st.SetRamp(ident);
 	Check(!st.IsActive() && st.MidRed8Relaxed() == 128u, "Returning to identity must deactivate gamma blit");
+
+	// Degenerate ramps (all-zero, near-black collapsed, flat constant, single-zeroed channel) must be
+	// rejected so uninitialized g_SavedGamma/g_CurrentGamma on Alt+Tab never blanks the swapchain (#437).
+	D3DGAMMARAMP allZero{};
+	Check(IsDegenerateGammaRamp(allZero), "All-zero D3DGAMMARAMP must classify as degenerate");
+	const uint32_t genIdent = st.gen.load(std::memory_order_acquire);
+	Check(!st.SetRamp(allZero), "SwapchainGammaState::SetRamp must reject all-zero ramp");
+	Check(!st.IsActive() && st.MidRed8Relaxed() == 128u && st.gen.load(std::memory_order_acquire) == genIdent,
+	      "Rejected all-zero ramp must keep identity inactive without bumping gen");
+
+	D3DGAMMARAMP flatMid{};
+	for (uint32_t i = 0u; i < 256u; ++i)
+		flatMid.red[i] = flatMid.green[i] = flatMid.blue[i] = 32768u;
+	Check(IsDegenerateGammaRamp(flatMid), "Flat constant ramp must classify as degenerate");
+	Check(!st.SetRamp(flatMid), "SwapchainGammaState::SetRamp must reject flat constant ramp");
+
+	D3DGAMMARAMP deadBlue = ident;
+	memset(deadBlue.blue, 0, sizeof(deadBlue.blue));
+	Check(IsDegenerateGammaRamp(deadBlue), "Single-zeroed-channel ramp must classify as degenerate");
+	Check(!st.SetRamp(deadBlue), "SwapchainGammaState::SetRamp must reject single-zeroed-channel ramp");
+
+	// Verify a valid custom ramp survives a rejected degenerate SetRamp call untouched.
+	Check(st.SetRamp(bright) && st.IsActive(), "Valid bright ramp must succeed");
+	const uint32_t genBright = st.gen.load(std::memory_order_acquire);
+	Check(!st.SetRamp(allZero), "Degenerate all-zero ramp must not overwrite active valid ramp");
+	Check(st.IsActive() && st.MidRed8Relaxed() > 165u && st.gen.load(std::memory_order_acquire) == genBright,
+	      "Active valid ramp must remain intact after rejected degenerate SetRamp");
+	st.SetRamp(ident);
 }
 
 void TestWarpGpuLut16Blit()
@@ -383,6 +411,16 @@ void TestProxyDeviceGammaPersistence()
 		Check(pres.IsGammaActive() && CapturePresenterRamp(PresTag{}, pres, presRamp) &&
 		      memcmp(&presRamp, &custom, sizeof(custom)) == 0,
 		      "ResetInternal must preserve presenter SwapchainGammaState (Issue #16)");
+
+		// Alt+Tab passing an all-zero ramp (uninitialized g_SavedGamma/g_CurrentGamma) must be rejected (#437).
+		D3DGAMMARAMP allZero{};
+		proxy->SetGammaRamp(0u, 0u, &allZero);
+		proxy->GetGammaRamp(0u, &got);
+		Check(memcmp(&got, &custom, sizeof(custom)) == 0,
+		      "ProxyD3D11Device9::SetGammaRamp must reject all-zero ramp and keep m_gamma (#437)");
+		Check(pres.IsGammaActive() && CapturePresenterRamp(PresTag{}, pres, presRamp) &&
+		      memcmp(&presRamp, &custom, sizeof(custom)) == 0,
+		      "ProxyD3D11Device9::SetGammaRamp must not clobber presenter gamma with all-zero ramp (#437)");
 
 		DetachStubSwapChain(PresTag{}, pres);
 		proxy->Release();
