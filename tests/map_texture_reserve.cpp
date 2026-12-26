@@ -114,9 +114,33 @@ static bool TestArizonaBurstAndLargeShape(ID3D11Device *gpu)
 	const D3D11_TEXTURE2D_DESC d71{ 64u + 4u * 71u, 64u, 1u, 1u, DXGI_FORMAT_BC1_UNORM, {1, 0},
 	                                D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
 	const bool shape72Hit = take(d71) == mc::MapReserveResult::Ready;
-	std::printf("Arizona expanded reserve: burst=%u/128 large1024=%d tiny2x2=%d shape72=%d\n",
-	            burstHits, largeHit, tinyHit, shape72Hit);
-	return burstHits == 128u && largeHit && tinyHit && shape72Hit;
+	// 5. Verify a 384-texture 512x512 BC3 m1 crowd burst (>256 legacy kBatch, #258/#462017) is fully served on repeat.
+	MapTextureReserve crowdReserve;
+	bool crowdOk = false;
+	if (crowdReserve.Start(gpu, 3072u, MapTextureReserve::kMaxBins, 1024u)) {
+		const D3D11_TEXTURE2D_DESC crowdDesc{ 512u, 512u, 1u, 1u, DXGI_FORMAT_BC3_UNORM, {1, 0},
+		                                      D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+		const auto cTake = [&]() {
+			ID3D11Texture2D *tex = nullptr;
+			ID3D11ShaderResourceView *srv = nullptr, *mip0 = nullptr;
+			const auto r = crowdReserve.Take(crowdDesc, tex, srv, mip0);
+			if (mip0) mip0->Release();
+			if (srv) srv->Release();
+			if (tex) tex->Release();
+			return r;
+		};
+		for (UINT i = 0; i < 384u; ++i) cTake();
+		crowdReserve.EndFrame(false);
+		WaitForThreadpoolWorkCallbacks(crowdReserve.*Work::value, FALSE);
+		unsigned cHits = 0u;
+		for (UINT i = 0; i < 384u; ++i)
+			if (cTake() == mc::MapReserveResult::Ready) ++cHits;
+		crowdOk = (cHits == 384u);
+		std::printf("Arizona 512x512 BC3 crowd burst: hits=%u/384\n", cHits);
+	}
+	std::printf("Arizona expanded reserve: burst=%u/128 large1024=%d tiny2x2=%d shape72=%d crowd384=%d\n",
+	            burstHits, largeHit, tinyHit, shape72Hit, crowdOk);
+	return burstHits == 128u && largeHit && tinyHit && shape72Hit && crowdOk;
 }
 
 static bool TestReserveReassignment(ID3D11Device *gpu, bool exhaustPages)

@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <atomic>
 #include <d3d11.h>
+#include <utility>
+#include <vector>
 
 namespace mc::gfx {
 
@@ -28,7 +30,7 @@ public:
 
 	static constexpr unsigned kMaxBins = 96u;
 	static constexpr unsigned kMaxOverflow = 32u;
-	static constexpr unsigned kBatch = 256u;
+	static constexpr unsigned kBatch = 512u;
 
 	bool Start(ID3D11Device *dev, unsigned budgetPages = 256u, unsigned maxBins = 16u, unsigned maxDim = 512u)
 	{
@@ -127,7 +129,7 @@ private:
 
 	struct Bin {
 		D3D11_TEXTURE2D_DESC desc{};
-		Entry entries[kBatch]{};
+		std::vector<Entry> entries;
 		unsigned ready = 0, demand = 0, goal = 0;
 		uint64_t lastUse = 0;
 	};
@@ -165,8 +167,11 @@ private:
 		const unsigned targetGoal = (std::min)(goal, maxForShape);
 		if (targetGoal <= bin.goal) return;
 		const unsigned added = (std::min)(targetGoal - bin.goal, m_freePages / pages);
+		if (!added) return;
+		const unsigned nextGoal = bin.goal + added;
+		if (bin.entries.size() < nextGoal) bin.entries.resize(nextGoal);
 		m_freePages -= added * pages;
-		bin.goal += added;
+		bin.goal = nextGoal;
 	}
 
 	MapReserveResult TakeLocked(const D3D11_TEXTURE2D_DESC &td, ID3D11Texture2D *&tex,
@@ -214,10 +219,10 @@ private:
 			auto &bin = m_bins[i];
 			if (&bin == m_replace.victim) continue;
 			if (bin.demand >= 2) {
-				// When a warm bin empties under a heavier burst (#258/#461245), add 50% headroom so the next
-				// crowd or CR burst does not chase 1:1 behind demand.
+				// When a warm bin empties under a heavier burst (#258/#462017: 500+ 512x512 DXT5 crowd bursts),
+				// scale 2x proactively so the next crowd/CR burst hits the reserve instead of chasing 1:1.
 				const unsigned desired = (!bin.ready && bin.goal && bin.demand > bin.goal)
-				                             ? (std::min)(kBatch, bin.demand + (bin.demand >> 1u))
+				                             ? (std::min)(kBatch, bin.demand * 2u)
 				                             : bin.demand;
 				Grow(bin, desired);
 				if (bin.goal < bin.demand && bin.demand > waiting.count) {
@@ -273,8 +278,10 @@ private:
 
 	void Clear()
 	{
-		for (unsigned i = 0; i < m_binCount; ++i)
+		for (unsigned i = 0; i < m_binCount; ++i) {
 			while (m_bins[i].ready) m_bins[i].entries[--m_bins[i].ready].Release();
+			m_bins[i].entries.clear();
+		}
 	}
 
 	static void CALLBACK Fill(PTP_CALLBACK_INSTANCE, void *context, PTP_WORK)
@@ -286,7 +293,7 @@ private:
 			if (self.m_replace.victim && !self.m_disabled.load(std::memory_order_acquire)) {
 				const auto replacement = self.m_replace;
 				auto &victim = *replacement.victim;
-				Bin retired = victim;
+				Bin retired = std::move(victim);
 				victim = {};
 				ReleaseSRWLockExclusive(&self.m_lock);
 				while (retired.ready) retired.entries[--retired.ready].Release();
