@@ -43,11 +43,13 @@ int main()
 		Check(b.texPoolMaxBytes == RetainedVramBudget::kDefaultTexPoolBytes, "discrete >=2GB keeps 512 MB texPool");
 	}
 
-	// 2. <=1.25 GB discrete GPUs (GT 730 984 MB, GT 710 1024 MB, GTX 650 1024 MB) slash static VRAM by >220 MB.
+	// 2. <=1.25 GB discrete GPUs (GT 730 984 MB where WDDM <1024 MB sets isDiscreteGpu=false, #456040,
+	//    plus GT 710 / GTX 650 1024 MB) slash static VRAM by >220 MB.
 	const uint32_t lowVrams[] = { 512u, 984u, 1024u, 1280u };
 	for (uint32_t vram : lowVrams) {
 		const auto full = ComputeRetainedVramBudget(false, true, false, false, 4096u);
-		const auto b    = ComputeRetainedVramBudget(false, true, false, true, vram);
+		const bool discFlag = (vram != 984u); // real D3D11Executor::Init passes isDiscreteGpu=false when adVramMb < 1024
+		const auto b    = ComputeRetainedVramBudget(false, discFlag, false, true, vram);
 		const uint64_t fullBytes = full.EstimateStaticVramBytes(false);
 		const uint64_t lowBytes  = b.EstimateStaticVramBytes(false);
 		Check(b.lowVram, "<=1280MB discrete enables lowVram tier");

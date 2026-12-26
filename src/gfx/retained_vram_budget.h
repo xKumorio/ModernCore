@@ -63,7 +63,11 @@ inline RetainedVramBudget ComputeRetainedVramBudget(bool useDefaultSrvRing, bool
                                                     uint32_t adapterVramMb) noexcept
 {
 	RetainedVramBudget b{};
-	const bool lowVramDiscrete = isDiscreteGpu && adapterVramMb > 0u && adapterVramMb <= 1280u;
+	// WDDM reports 1 GB discrete cards (GT 730 = 984 MB, GTX 650/750 = 977..1007 MB) below 1024 MB,
+	// where m_isDiscreteGpu (adVramMb >= 1024) is false (#251/#456040). Match all 513..1280 MB VRAM
+	// cards regardless of isDiscreteGpu, plus <=512 MB discrete cards.
+	const bool lowVramDiscrete = (adapterVramMb > 512u && adapterVramMb <= 1280u) ||
+	                             (isDiscreteGpu && adapterVramMb > 0u && adapterVramMb <= 1280u);
 	if (lowVramDiscrete) {
 		b.megaVbVerts       = 768u * 1024u;        // 24 MB
 		b.megaIbIndices     = 3u * 1024u * 1024u;  // 12 MB
