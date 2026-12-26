@@ -362,9 +362,10 @@ uint16_t World2DReproj::MatchClusterToAnchor(const Cluster2D &c, bool isRhw, boo
 		const float maxC = (kind == kW2DKindCalcScreen) ? (isRhw ? (ancMoving ? 180.0f : 140.0f) : (isVertsOnly ? 240.0f : 360.0f)) : 320.0f;
 		if (dxC * dxC + dyC * dyC > maxC * maxC)
 			continue;
-		// Strongly prefer exact CSprite::CalcScreenCoors anchors over generic Ped/Vehicle fallback anchors;
-		// for RHW, weight horizontal centering strongly since nametags/bars center on ax.
-		const float kindBias = (kind == kW2DKindCalcScreen) ? 0.0f : ((kind == kW2DKindPed) ? 10000.0f : 16000.0f);
+		// Strongly prefer exact CSprite::CalcScreenCoors anchors over generic Ped/Vehicle fallback anchors
+		// when both sit on the same nametag (~40px), without letting a distant unrelated CalcScreen anchor
+		// 100+ px away hijack an Evolve custom nametag from the exact Ped anchor directly underneath it (#429/#449299).
+		const float kindBias = (kind == kW2DKindCalcScreen) ? 0.0f : ((kind == kW2DKindPed) ? 1600.0f : 3200.0f);
 		const float cxW = (isRhw || !isVertsOnly) ? 0.25f : 0.05f;
 		const float cost = (isRhw ? 1.0f : 2.0f) * dxBox * dxBox + dyBox * dyBox + cxW * dxC * dxC + 0.05f * dyC * dyC + kindBias;
 		if (cost < bestCost) {
@@ -428,14 +429,15 @@ uint16_t World2DReproj::MatchClusterToAnchor(const Cluster2D &c, bool isRhw, boo
 				return 0u;
 			}
 		}
-		// An unchanged projected badge can still have a neighbouring anchor under its icon.
-		// Coalesce only after every independent HUD and motion veto has passed.
+		// Both stationary and moving projected Ortho badges (e.g. Evolve custom nametags during sprint/camera turn,
+		// #429/#449299) can have a neighbouring anchor under their embedded icon; coalesce after all HUD vetoes pass.
 		constexpr uint16_t kOrthoBadge = 2u;
 		const uint32_t ancKind = a.flags & 0xFu;
-		const bool stableOrtho = strictStaticHud && !isRhw && !isVertsOnly && !inRadarCorner &&
-		                        !inTopRightHud && !inCrosshair &&
-		                        (ancKind == kW2DKindCalcScreen || ancKind == kW2DKindPed);
-		if (stableOrtho && c.primCount == 2u && !m_matchedRects.empty() && !m_currClusters.empty()) {
+		const bool movingOrtho = !isStaticHud && m_hasPrevFrame && camMoved;
+		const bool orthoBadgeOk = !isRhw && !isVertsOnly && !inRadarCorner && !inCrosshair &&
+		                          (ancKind == kW2DKindCalcScreen || ancKind == kW2DKindPed) &&
+		                          (movingOrtho || (strictStaticHud && !inTopRightHud));
+		if (orthoBadgeOk && c.primCount == 2u && !m_matchedRects.empty() && !m_currClusters.empty()) {
 			const auto &parent = m_matchedRects.back();
 			const auto &last = m_currClusters.back();
 			const float px = 0.5f * (parent.minX + parent.maxX);
@@ -448,7 +450,7 @@ uint16_t World2DReproj::MatchClusterToAnchor(const Cluster2D &c, bool isRhw, boo
 		}
 		if (m_matchedRects.size() < 512u && (!isRhw || (c.primCount >= 2u && w >= 6.0f && h >= 6.0f && h <= 80.0f))) {
 			const uint16_t flags = isRhw ? static_cast<uint16_t>(1u | (c.primCount >= 8u ? 4u : 0u))
-			                             : ((stableOrtho && c.primCount > 12u && w > h) ? kOrthoBadge : 0u);
+			                             : ((orthoBadgeOk && c.primCount > 12u && w > h) ? kOrthoBadge : 0u);
 			m_matchedRects.push_back({ c.minX, c.minY, c.maxX, c.maxY, bestId, flags });
 		}
 		if (mc::IsDebugSessionActive())

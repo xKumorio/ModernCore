@@ -290,6 +290,33 @@ int main()
 		check(pAnc == 1 && iAnc == pAnc,
 		      "Evolve 25x25 embedded Ortho badge icon inherits parent anchor even against neighbouring Ped anchor");
 	}
+	// Evolve RP (#429/#449299): while running & rotating camera (movingOrtho, even panning across top-right),
+	// embedded 25x25 icon must still coalesce onto the parent badge, and an exact Ped anchor directly under the
+	// nametag must beat an unrelated CalcScreen anchor 100+ px away.
+	{
+		const Badge evMove{{1542, 1717, 158, 189, 346}, {1545, 1570, 161, 186, 2}, {1576, 1710, 164, 183, 40}, 1630.0f, 195.0f, 1558.0f};
+		init(evMove, 0.0f);
+		// Shift previous clusters so this badge is proven moving (!isStaticHud && camMoved).
+		for (auto &pc : r.m_prevClusters) { pc.cx -= 18.0f; pc.cy += 6.0f; }
+		r.m_anchors[1].flags = kW2DKindPed | 0x10u;
+		r.m_anchors[2].flags = kW2DKindPed | 0x10u;
+		const auto pAnc = draw(evMove.parent);
+		const auto iAnc = draw(evMove.icon);
+		check(pAnc == 1 && iAnc == pAnc,
+		      "moving Evolve Ortho nametag coalesces embedded icon onto parent even in top-right zone (#449299)");
+
+		// Distant unrelated CalcScreen anchor 110px away must NOT hijack an Evolve nametag from its exact Ped anchor.
+		r.m_matchedRects.clear();
+		r.m_currClusters.clear();
+		r.m_anchorCount = 2;
+		r.m_anchors[1].flags = kW2DKindCalcScreen;
+		r.m_anchors[1].screenPos[0] = 1520.0f; r.m_anchors[1].screenPos[1] = 175.0f; // 110px above box
+		r.m_anchors[2].flags = kW2DKindPed;
+		r.m_anchors[2].screenPos[0] = 1520.0f; r.m_anchors[2].screenPos[1] = 325.0f; // directly beneath box
+		const auto badgeAnc = draw({1444, 1596, 281, 312, 296});
+		check(badgeAnc == 2,
+		      "exact Ped anchor beneath Evolve nametag beats distant unrelated CalcScreen anchor (#449299)");
+	}
 
 	for (const auto [dx, dy] : {std::pair{157, 115}, std::pair{-766, 547}, std::pair{840, -205}}) {
 		auto b = badges[0];
