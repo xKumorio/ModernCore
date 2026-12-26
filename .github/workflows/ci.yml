@@ -22,7 +22,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Check src/ file size limit (<= 1500 LOC)
         shell: pwsh
@@ -50,7 +50,7 @@ jobs:
       - name: Build & run unit tests (C++ parallel + Python)
         shell: cmd
         run: |
-          python -m pip install --quiet numpy || exit /b 1
+          python -m pip install --quiet numpy==2.5.5 || exit /b 1
           powershell -NoProfile -ExecutionPolicy Bypass -File tools\check_pipeline.ps1 tests || exit /b 1
 
       - name: Stage dev build artifact & SHA-256
@@ -74,7 +74,7 @@ jobs:
           ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding UTF8
 
       - name: Upload dev build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ModernCore-dev
           path: dist/ModernCore(tg @softik_inquisitor).asi
@@ -89,7 +89,7 @@ jobs:
       artifact: ${{ steps.artifact.outputs.name }}
     steps:
       - name: Download built ASI artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ModernCore-dev
           path: _site
@@ -124,7 +124,7 @@ jobs:
         run: printf 'name=moderncore-pages-%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           name: ${{ steps.artifact.outputs.name }}
           path: _site
@@ -140,10 +140,10 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Setup Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
 
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
         with:
           artifact_name: ${{ needs.prepare-nightly.outputs.artifact }}
