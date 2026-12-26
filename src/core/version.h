@@ -8,7 +8,7 @@
 //
 // Keep it in sync with the tag that carries the build. The release workflow stamps MC_BUILD_VERSION from
 // `git describe` and refuses to publish when the two disagree ('Build does not identify the requested release').
-#define MC_VERSION_LABEL  "1.5 beta"
+#define MC_VERSION_LABEL  "1.4 beta"
 #define MC_VERSION_TITLE  "ModernCore " MC_VERSION_LABEL
-#define MC_VERSION_SLUG   "1.5-beta"
-#define MC_VERSION_SLUG_W L"1.5-beta"
+#define MC_VERSION_SLUG   "1.4-beta"
+#define MC_VERSION_SLUG_W L"1.4-beta"
