@@ -90,6 +90,14 @@ static int CheckHandoff()
 	      "normal cadence PreRender gap EMA biased downward (#429)");
 	check(UpdatePreRenderGapEmaQpc(30000, 10000, kNom100) == 20000,
 	      "post-spike PreRender gap EMA lost fast 1:1 decay");
+	// #258/#462717: Large aircraft far V-zoom camera arm (-41.04, 0, 19.96) -> 45.64 m (armSq=2082.7) must not be
+	// rejected as rej=3 in vehicle modes, while detached >80 m arms and >40 m on-foot arms are still rejected.
+	const float planeArmSq = 41.04f * 41.04f + 19.96f * 19.96f;
+	check(planeArmSq <= MaxSubtickCameraArmSq(18) && planeArmSq <= MaxSubtickCameraArmSq(3) &&
+	      planeArmSq <= MaxSubtickCameraArmSq(22) && planeArmSq <= MaxSubtickCameraArmSq(15),
+	      "large aircraft 45.6m camera arm rejected in vehicle mode (#258/#462717)");
+	check(85.0f * 85.0f > MaxSubtickCameraArmSq(18) && planeArmSq > MaxSubtickCameraArmSq(4),
+	      "detached camera arm still rejected cleanly");
 	return failures;
 }
 

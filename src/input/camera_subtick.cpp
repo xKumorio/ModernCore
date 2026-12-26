@@ -420,10 +420,10 @@ void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender
 	const float dlz = p.localOff[2]  - prev.localOffCurr[2];
 	const float armSq = p.localOff[0] * p.localOff[0] + p.localOff[1] * p.localOff[1] + p.localOff[2] * p.localOff[2];
 	const float maxTgtD = (std::clamp)(0.25f * realDtMs, 12.0f, 60.0f);
-	// Wide vehicle/aircraft cameras can orbit past 20 m (armSq > 400); cap at 40 m (1600) and always re-anchor
-	// private m_subLast on rej=3/4 so stale m_subLast never permanently wedges at >90% reject rate (#261084).
+	// Wide vehicle/aircraft cameras can orbit past 40 m (e.g. 45.6 m on large planes in far V zoom, #258/#462717);
+	// allow up to 80 m (6400) in vehicle modes and always re-anchor private m_subLast on rej=3/4 (#261084).
 	const uint8_t rejCode = ((dpx * dpx + dpy * dpy + dpz * dpz) > maxTgtD * maxTgtD) ? 2u
-		: (((dlx * dlx + dly * dly + dlz * dlz) > 6.25f || armSq > 1600.0f) ? 3u
+		: (((dlx * dlx + dly * dly + dlz * dlz) > 6.25f || armSq > MaxSubtickCameraArmSq(p.mode)) ? 3u
 		: ((fabsf(WrapPiSub(actualDYaw - predDYaw)) > 0.75f || fabsf(actualDPitch - predDPitch) > 0.75f) ? 4u : 0u));
 	if (rejCode != 0u) {
 		if (IsDebugSessionActive()) {

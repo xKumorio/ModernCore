@@ -84,6 +84,13 @@ inline void InterpolateCameraTarget(int16_t mode, const float prev[3], const flo
 		out[i] = curr[i] + (prev[i] - curr[i]) * u;
 }
 
+// Large aircraft (AT-400, Andromada, custom jets in far V zoom) orbit past 40 m (e.g. 45.6 m in #258/#462717).
+// Rejecting those as rej=3 froze SubCam while LocalLivePose kept interpolating, teleporting the plane relative to camera.
+inline constexpr float MaxSubtickCameraArmSq(int16_t mode) noexcept
+{
+	return (mode == 3 || mode == 15 || mode == 18 || mode == 22) ? 6400.0f : 1600.0f;
+}
+
 inline int64_t UpdatePreRenderGapEmaQpc(int64_t emaQpc, int64_t dtQpc, int64_t nomPer)
 {
 	const int64_t gapCl = (std::clamp)(dtQpc, nomPer, nomPer * 4LL);
