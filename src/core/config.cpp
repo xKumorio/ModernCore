@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "config.h"
+#include "../gfx/d3d9_quality.h"
 #include "config_defaults.h"
 #include "samp_detect.h"
 
@@ -611,6 +612,9 @@ void LoadConfig()
 	g_cfg.hiZCulling        = getBool(L"HiZCulling", "HiZCulling", 1);
 	g_cfg.ambientOcclusion  = static_cast<uint32_t>(readIniInt(L"AmbientOcclusion", "AmbientOcclusion", 0));
 	if (g_cfg.ambientOcclusion > 2u) g_cfg.ambientOcclusion = 2u;
+	g_cfg.minAnisotropy     = gfx::SnapAnisotropyTier(static_cast<uint32_t>(readIniInt(L"MinAnisotropy", "MinAnisotropy", 0)));
+	if (g_cfg.minAnisotropy < 2u) g_cfg.minAnisotropy = 0u; // 0 = off, a floor of 1x is not a floor
+	g_cfg.mipLodBiasQ4      = gfx::ClampMipBiasQ4(static_cast<int32_t>(readIniInt(L"MipLodBias", "MipLodBias", 0)) * 4);
 	g_cfg.shaderFog         = getBool(L"ShaderFog", "ShaderFog", 1);
 	g_cfg.decoupledTick     = getBool(L"DecoupledTick", "DecoupledTick", 1);
 	g_cfg.rawInput1000Hz    = getBool(L"RawInput1000Hz", "RawInput1000Hz", 1);
