@@ -52,9 +52,7 @@ bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *
 	dctx->CopySubresourceRegion(staging, 0, 0, 0, 0, tex, subres, nullptr);
 	LARGE_INTEGER rbT0{};
 	QueryPerformanceCounter(&rbT0);
-	const bool inReadbackBurst = (m_lastReadbackDoneQpc > 0) &&
-	                             ((rbT0.QuadPart - m_lastReadbackDoneQpc) < (m_qpcFreq * 5LL) / 1000LL) &&
-	                             ((rbT0.QuadPart - m_lastPresentQpc) < (m_qpcFreq * 16LL) / 1000LL);
+	const bool inReadbackBurst = m_rbHoldoff.InBurst(rbT0.QuadPart, m_lastPresentQpc, m_qpcFreq);
 	const bool canInterleave = allowInterleave && !inReadbackBurst && (m_lastGpuMs <= 12.0f) &&
 	                           (m_replaySlot >= 0) && m_cachedFocused && g_cfg.decoupledTick &&
 	                           g_cfg.cameraInterp && (GetMaxFps() == 0u || GetMaxFps() > g_cfg.simHz) &&

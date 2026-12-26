@@ -256,7 +256,7 @@ void D3D11Presenter::Shutdown()
 	m_repTsWriteIdx = 0u; m_repDiagTick = 0u; m_localWaitQpcSum = 0LL; m_localWsdBatch = 0u;
 	for (int i = 0; i < kGpuPaceSlots; ++i) if (m_gpuPaceEv[i]) { m_gpuPaceEv[i]->Release(); m_gpuPaceEv[i] = nullptr; }
 	m_gpuPaceIssuedSeq = 0; m_gpuPaceCompletedSeq = 0; m_localPresentBatch = 0; m_localReplayBatch = 0;
-	m_lastReadbackDoneQpc = 0; m_rbBurstCount = 0u;
+	m_rbHoldoff.Reset();
 	m_localEmaRepMs = 0.0f; m_localEmaRep1Ms = 0.0f; m_localEmaRepTotMs = 0.0f; m_localEmaSimTotMs = 0.0f; m_replayExecForSim = 0u; m_localEmaPresMs = 0.0f; m_localEmaPaceWaitMs = 0.0f; m_framePaceWaitQpc = 0LL; m_gpuBoundState.Reset(); m_vsyncRecover.ResetOnFocusOrReset(); m_emaFlushCounter = 0; m_hbCounter = 0; m_lastFocusCheckQpc = 0;
 	m_exec.Shutdown();
 	AcquireSRWLockExclusive(&m_cursorLock);
@@ -1061,7 +1061,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		}
 	}
 	// Release previous pinned replay slot before executing the fresh Sim frame.
-	m_rbBurstCount = 0u;
+	m_rbHoldoff.Reset();
 	ReleaseReplaySlot();
 
 	m_lastFrameId = wi.frameId;
@@ -1394,22 +1394,16 @@ void D3D11Presenter::ThreadLoop()
 				// so even 64 MB mid-frame texture loads stay butter-smooth without killing m_replaySlot!
 				if (m_hasStaticUploads.load(std::memory_order_acquire))
 					DrainStaticTexUploads((m_qpcFreq * 3LL) / 2000LL);
-				// Coalesce back-to-back Readback bursts (e.g. Arizona 6-18x 512x512 RwRasterLock): hold off starting
-				// a heavy 1080p Replay so subsequent readbacks hit an empty GPU queue (~0.2ms instead of 1-5ms
-				// queue wait), extending the holdoff during multi-readback bursts while keeping >=166-250 FPS live.
-				if (m_lastReadbackDoneQpc > 0 && m_lastPresentQpc > 0) {
+				// Coalesce back-to-back Readback bursts (e.g. Arizona 6-16x 512x512 RwRasterLock, #258/#451064):
+				// hold off launching a full-resolution Replay so Readbacks #2..#N hit an empty GPU queue (~0.2ms).
+				if (m_rbHoldoff.holdoffActive && m_lastPresentQpc > 0) {
 					LARGE_INTEGER nowQ{};
 					QueryPerformanceCounter(&nowQ);
-					const int64_t sinceRb   = nowQ.QuadPart - m_lastReadbackDoneQpc;
-					const int64_t sincePres = nowQ.QuadPart - m_lastPresentQpc;
-					const int64_t rbWindow  = (m_rbBurstCount >= 2u) ? ((m_qpcFreq * 7LL) / 2000LL) : ((m_qpcFreq * 3LL) / 2000LL);
-					const int64_t presCap   = (m_rbBurstCount >= 2u) ? ((m_qpcFreq * 6LL) / 1000LL) : ((m_qpcFreq * 4LL) / 1000LL);
-					if (sinceRb < rbWindow && sincePres < presCap) {
+					if (m_rbHoldoff.ShouldHoldReplay(nowQ.QuadPart, m_lastPresentQpc, m_qpcFreq)) {
 						if (IsVirtualGpu()) SwitchToThread();
 						else                YieldProcessor();
 						continue;
 					}
-					m_lastReadbackDoneQpc = 0;
 				}
 				ExecuteDecoupledReplay();
 				continue;

@@ -28,7 +28,7 @@ public:
 
 	static constexpr unsigned kMaxBins = 48u;
 	static constexpr unsigned kMaxOverflow = 32u;
-	static constexpr unsigned kBatch = 64u;
+	static constexpr unsigned kBatch = 256u;
 
 	bool Start(ID3D11Device *dev, unsigned budgetPages = 256u, unsigned maxBins = 16u, unsigned maxDim = 512u)
 	{
@@ -143,18 +143,20 @@ private:
 
 	static unsigned Pages(const D3D11_TEXTURE2D_DESC &td)
 	{
-		// Charge in 64 KiB chunks including room for mip levels and alignment across BC1/BC2/BC3/BGRA8.
+		// Charge in exact ceiling 64 KiB chunks including room for mip levels across BC1/BC2/BC3/BGRA8.
 		unsigned bytes = td.Width * td.Height * 4u;
 		if (td.Format == DXGI_FORMAT_BC1_UNORM) bytes = (td.Width * td.Height) / 2u;
 		else if (td.Format == DXGI_FORMAT_BC2_UNORM || td.Format == DXGI_FORMAT_BC3_UNORM) bytes = td.Width * td.Height;
-		return 1u + (bytes + (td.MipLevels > 1 ? bytes / 3u : 0u)) / 65536u;
+		const unsigned total = bytes + (td.MipLevels > 1 ? bytes / 3u : 0u);
+		return (std::max)(1u, (total + 65535u) / 65536u);
 	}
 
 	void Grow(Bin &bin, unsigned goal)
 	{
 		const unsigned pages = Pages(bin.desc);
-		// Cap per-bin stock on large uncompressed textures (e.g. 1024x1024 BGRA8) so one shape cannot starve the budget.
-		const unsigned maxForShape = (pages >= 32u) ? 8u : ((pages >= 16u) ? 16u : kBatch);
+		// Cap per-bin stock on larger textures while allowing dense compressed map tiles (e.g. 512x512 BC1 m1 = 2 pages,
+		// Arizona CR bursts of 150-250+ textures in one frame, #258/#451064) to scale up to kBatch.
+		const unsigned maxForShape = (pages >= 32u) ? 8u : ((pages >= 16u) ? 16u : ((pages >= 8u) ? 64u : kBatch));
 		const unsigned targetGoal = (std::min)(goal, maxForShape);
 		if (targetGoal <= bin.goal) return;
 		const unsigned added = (std::min)(targetGoal - bin.goal, m_freePages / pages);

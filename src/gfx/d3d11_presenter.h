@@ -10,6 +10,7 @@
 #include "texture_device_loss.h"
 #include "slot_events.h"
 #include "readback_staging.h"
+#include "readback_burst_holdoff.h"
 #include "../core/readback_profile.h"
 #include "window_focus_policy.h"
 #include "bringup_diag.h"
@@ -361,16 +362,11 @@ private:
 	double                    m_qpcToMs        = 1000.0 / 10000000.0;
 	int64_t                   m_fpsWindowQpc        = 0;
 	int64_t                   m_lastPresentQpc      = 0;
-	int64_t                   m_lastReadbackDoneQpc = 0;
-	uint32_t                  m_rbBurstCount        = 0u; // Consecutive readbacks within one Sim frame (#390502)
+	ReadbackBurstHoldoff      m_rbHoldoff{}; // Coalesce multi-readback bursts (#258, #390502, #451064)
 	void RecordReadbackDone() noexcept {
 		LARGE_INTEGER rbDone{};
 		QueryPerformanceCounter(&rbDone);
-		if (m_lastReadbackDoneQpc > 0 && (rbDone.QuadPart - m_lastReadbackDoneQpc) < (m_qpcFreq * 12LL) / 1000LL)
-			m_rbBurstCount = (m_rbBurstCount < 32u) ? (m_rbBurstCount + 1u) : 32u;
-		else
-			m_rbBurstCount = 1u;
-		m_lastReadbackDoneQpc = rbDone.QuadPart;
+		m_rbHoldoff.RecordDone(rbDone.QuadPart, m_qpcFreq);
 	}
 	PresentSchedule           m_presentSchedule{}; // [RenderThread]
 	int64_t                   m_lastFocusCheckQpc = 0;

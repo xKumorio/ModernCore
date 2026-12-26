@@ -76,10 +76,10 @@ static bool TestArizonaBurstAndLargeShape(ID3D11Device *gpu)
 		                              D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
 		if (take(d) == mc::MapReserveResult::NoSlot || take(d) == mc::MapReserveResult::NoSlot) return false;
 	}
-	// 2. Verify a 40-texture single-shape burst (exceeding legacy kBatch=16) is fully served on repeat.
-	const D3D11_TEXTURE2D_DESC burstDesc{ 256u, 256u, 1u, 1u, DXGI_FORMAT_BC1_UNORM, {1, 0},
+	// 2. Verify a 128-texture 512x512 BC1 m1 burst (exceeding legacy kBatch=64, #258/#451064) is fully served on repeat.
+	const D3D11_TEXTURE2D_DESC burstDesc{ 512u, 512u, 1u, 1u, DXGI_FORMAT_BC1_UNORM, {1, 0},
 	                                      D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
-	for (UINT i = 0; i < 40u; ++i) {
+	for (UINT i = 0; i < 128u; ++i) {
 		if (take(burstDesc) == mc::MapReserveResult::NoSlot) return false;
 	}
 	// 3. Verify 1024x1024 BC1 is supported when maxDim=1024.
@@ -91,14 +91,14 @@ static bool TestArizonaBurstAndLargeShape(ID3D11Device *gpu)
 	fill();
 
 	unsigned burstHits = 0u;
-	for (UINT i = 0; i < 40u; ++i)
+	for (UINT i = 0; i < 128u; ++i)
 		if (take(burstDesc) == mc::MapReserveResult::Ready) ++burstHits;
 	const bool largeHit = take(largeDesc) == mc::MapReserveResult::Ready && take(largeDesc) == mc::MapReserveResult::Ready;
 	const D3D11_TEXTURE2D_DESC d31{ 64u + 4u * 31u, 64u, 1u, 1u, DXGI_FORMAT_BC1_UNORM, {1, 0},
 	                                D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
 	const bool shape32Hit = take(d31) == mc::MapReserveResult::Ready;
-	std::printf("Arizona expanded reserve: burst=%u/40 large1024=%d shape32=%d\n", burstHits, largeHit, shape32Hit);
-	return burstHits == 40u && largeHit && shape32Hit;
+	std::printf("Arizona expanded reserve: burst=%u/128 large1024=%d shape32=%d\n", burstHits, largeHit, shape32Hit);
+	return burstHits == 128u && largeHit && shape32Hit;
 }
 
 static bool TestReserveReassignment(ID3D11Device *gpu, bool exhaustPages)
