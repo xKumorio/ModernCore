@@ -32,6 +32,7 @@ void IssueReportNotifyBootOrDegradeAsync(const char *, const char *) {}
 #include <algorithm>
 #include <atomic>
 #include <charconv>
+#include <random>
 #include <ctype.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -310,6 +311,16 @@ void AppendBytes(std::vector<uint8_t> &dst, const void *src, size_t len)
 	memcpy(dst.data() + off, src, len);
 }
 
+// Multipart delimiter with 128 random bits, so a payload cannot predict or forge it.
+std::string MakeMultipartBoundary(const char *tag)
+{
+	std::random_device rd;
+	char buf[96];
+	_snprintf_s(buf, sizeof(buf), _TRUNCATE, "----ModernCore%s%08x%08x%08x%08x",
+	            tag, rd(), rd(), rd(), rd());
+	return buf;
+}
+
 void AppendPart(std::vector<uint8_t> &body, const std::string &boundary,
                 const char *name, const char *filename, const char *ctype,
                 const uint8_t *data, size_t len)
@@ -496,7 +507,7 @@ DWORD WINAPI ReportWorkerProc(LPVOID param)
 	                                                    : ReadFileTail(customDumpPath, 2u * 1024u * 1024u));
 	const char *dumpName      = customDumpPath.empty() ? "ModernCore_dump.log" : "ModernCore.log";
 
-	const std::string boundary = "----ModernCoreReportBoundary7F3A9C";
+	const std::string boundary = MakeMultipartBoundary("Report");
 	std::vector<uint8_t> body;
 	body.reserve(sysJson.size() + mods.size() + iniData.size() + logData.size() + dumpData.size() + 4096u);
 
@@ -825,7 +836,7 @@ DWORD WINAPI CrashReportWorkerProc(LPVOID param)
 	const std::string mods    = CollectModulesText();
 	const auto iniData        = ReadFileTailPreferred(IniPathW(), IniPath(), 32u * 1024u);
 
-	const std::string boundary = "----ModernCoreCrashBoundary9B2E41";
+	const std::string boundary = MakeMultipartBoundary("Crash");
 	std::vector<uint8_t> body;
 	body.reserve(sysJson.size() + mods.size() + iniData.size() + bytes * 2u + 4096u);
 
