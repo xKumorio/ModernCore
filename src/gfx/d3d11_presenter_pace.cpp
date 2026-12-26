@@ -245,7 +245,14 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle, bool awaitingShade
 	}
 	LARGE_INTEGER now{};
 	QueryPerformanceCounter(&now);
-	replaySchedule.lastEvalQpc = replaySchedule.ClampEvalQpc(now.QuadPart + repLeadQpc, m_qpcFreq);
+	int64_t evalLeadQpc = repLeadQpc;
+	if (cap == 0u) {
+		const float baseTotMs = (m_localEmaSimTotMs > 0.1f && m_localEmaRepTotMs > 0.1f) ? (std::min)(m_localEmaSimTotMs, m_localEmaRepTotMs) : 0.0f;
+		const float selfRepTotMs = (isFirstRep && m_localEmaRep1Ms > 0.1f) ? m_localEmaRep1Ms : m_localEmaRepTotMs;
+		const float repEvalMs = ComputeUncappedEvalLeadMs(selfRepTotMs, baseTotMs, repEmaMs);
+		evalLeadQpc = (repEvalMs > 0.02f) ? static_cast<int64_t>(static_cast<double>(repEvalMs) * static_cast<double>(m_qpcFreq) / 1000.0) : 0LL;
+	}
+	replaySchedule.lastEvalQpc = replaySchedule.ClampEvalQpc(now.QuadPart + evalLeadQpc, m_qpcFreq);
 
 	D3DMATRIX liveView{};
 	float subTickAlpha = 1.0f, projScale = 1.0f, radarDYaw = 0.0f;

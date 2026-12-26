@@ -403,6 +403,7 @@ private:
 	std::atomic<bool>         m_paceStateResetReq{false};
 	uint32_t                  m_cefPreemptStreak = 0u;
 	float                     m_localEmaSimLeadMs = 1.0f;
+	float                     m_localEmaSimTotMs  = 0.0f;
 	uint32_t                  m_emaFlushCounter   = 0;
 	std::atomic<float>        m_measuredRenderFps{0.0f};
 	std::atomic<uint32_t>     m_replayCount{0};

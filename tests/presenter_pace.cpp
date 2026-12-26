@@ -534,10 +534,39 @@ static void TestCoupledMaxFpsCapEnforcement()
 	      "decoupled Replay cap above SimHz still paces PresentSchedule");
 }
 
+// Uncapped phase alignment (#429/#447620): NEW_SIM, REP#1, and REP#2+ must share the exact same
+// eval->Present offset on both Present-bound GPUs (RX 580 MSAA 8x) and fast CPU-bound tearing GPUs.
+static void TestUncappedEvalLeadPhaseAlignment()
+{
+	auto near = [](float a, float b) { return std::fabs(a - b) < 1e-3f; };
+
+	// #447620 (RX 580 Present-bound): NEW_SIM 1.92+1.55=3.47 ms, REP#1 0.86+2.62=3.48 ms, REP#2+ 0.86+2.64=3.50 ms.
+	const float basePres = (std::min)(3.47f, 3.50f);
+	const float simLeadP  = ComputeUncappedEvalLeadMs(3.47f, basePres, 1.92f);
+	const float rep1LeadP = ComputeUncappedEvalLeadMs(3.48f, basePres, 0.86f);
+	const float rep2LeadP = ComputeUncappedEvalLeadMs(3.50f, basePres, 0.86f);
+	Check(near(3.47f - simLeadP, 3.47f) && near(3.48f - rep1LeadP, 3.47f) && near(3.50f - rep2LeadP, 3.47f),
+	      "Present-bound RX 580 keeps identical eval->Present offset across NEW_SIM, REP#1, and REP#2+");
+
+	// Fast CPU-bound tearing GPU: NEW_SIM 2.0+0.1=2.1 ms, REP#1 1.4 ms (extra flush), REP#2+ 0.5+0.1=0.6 ms.
+	const float baseCpu = (std::min)(2.10f, 0.60f);
+	const float simLeadC  = ComputeUncappedEvalLeadMs(2.10f, baseCpu, 2.00f);
+	const float rep1LeadC = ComputeUncappedEvalLeadMs(1.40f, baseCpu, 0.50f);
+	const float rep2LeadC = ComputeUncappedEvalLeadMs(0.60f, baseCpu, 0.50f);
+	Check(near(simLeadC, 1.50f) && near(rep1LeadC, 0.80f) && near(rep2LeadC, 0.00f),
+	      "CPU-bound tearing leads only the slower paths so all three land at 0.60 ms eval->Present");
+	Check(near(2.10f - simLeadC, 0.60f) && near(1.40f - rep1LeadC, 0.60f) && near(0.60f - rep2LeadC, 0.60f),
+	      "CPU-bound tearing eval->Present offsets match bit-for-bit across all phases");
+
+	// Warmup before both totals are sampled falls back to clamped exec lead.
+	Check(near(ComputeUncappedEvalLeadMs(0.0f, 0.0f, 1.80f), 1.80f), "warmup falls back to exec lead");
+}
+
 int main()
 {
 	TestHiddenTimerSampling();
 	TestCoupledMaxFpsCapEnforcement();
+	TestUncappedEvalLeadPhaseAlignment();
 	TestPresentWork();
 	TestPresentSchedule();
 	TestGpuBoundEntry();

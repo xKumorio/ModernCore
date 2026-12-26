@@ -257,7 +257,7 @@ void D3D11Presenter::Shutdown()
 	for (int i = 0; i < kGpuPaceSlots; ++i) if (m_gpuPaceEv[i]) { m_gpuPaceEv[i]->Release(); m_gpuPaceEv[i] = nullptr; }
 	m_gpuPaceIssuedSeq = 0; m_gpuPaceCompletedSeq = 0; m_localPresentBatch = 0; m_localReplayBatch = 0;
 	m_lastReadbackDoneQpc = 0; m_rbBurstCount = 0u;
-	m_localEmaRepMs = 0.0f; m_localEmaRep1Ms = 0.0f; m_localEmaRepTotMs = 0.0f; m_replayExecForSim = 0u; m_localEmaPresMs = 0.0f; m_localEmaPaceWaitMs = 0.0f; m_framePaceWaitQpc = 0LL; m_gpuBoundState.Reset(); m_vsyncRecover.ResetOnFocusOrReset(); m_emaFlushCounter = 0; m_hbCounter = 0; m_lastFocusCheckQpc = 0;
+	m_localEmaRepMs = 0.0f; m_localEmaRep1Ms = 0.0f; m_localEmaRepTotMs = 0.0f; m_localEmaSimTotMs = 0.0f; m_replayExecForSim = 0u; m_localEmaPresMs = 0.0f; m_localEmaPaceWaitMs = 0.0f; m_framePaceWaitQpc = 0LL; m_gpuBoundState.Reset(); m_vsyncRecover.ResetOnFocusOrReset(); m_emaFlushCounter = 0; m_hbCounter = 0; m_lastFocusCheckQpc = 0;
 	m_exec.Shutdown();
 	AcquireSRWLockExclusive(&m_cursorLock);
 	if (m_cursorSrv) { m_cursorSrv->Release(); m_cursorSrv = nullptr; }
@@ -1115,9 +1115,16 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	LARGE_INTEGER t0{}, t1{}; QueryPerformanceCounter(&t0);
 	const float simLeadMs = ComputeSimLeadMs(m_localEmaSimLeadMs, cap, paceWithCap);
 	const int64_t simLeadQpc = static_cast<int64_t>(static_cast<double>(simLeadMs) * static_cast<double>(m_qpcFreq) / 1000.0);
-	// Sim frame takes simEmaMs (1-4 ms) to execute before Present, unlike Replay (0.02 ms):
-	// always lead Sim evalQpc by simLeadQpc so Sim Present lands smoothly in time with Replay #1 (zero 60 Hz sawtooth jump!).
-	int64_t evalQpc = t0.QuadPart + simLeadQpc;
+	const float baseTotMs = (m_localEmaSimTotMs > 0.1f && m_localEmaRepTotMs > 0.1f)
+		? (std::min)(m_localEmaSimTotMs, m_localEmaRepTotMs) : 0.0f;
+	const float simEvalLeadMs = paceWithCap
+		? simLeadMs
+		: ComputeUncappedEvalLeadMs(m_localEmaSimTotMs, baseTotMs, simLeadMs);
+	const int64_t simEvalLeadQpc = (simEvalLeadMs > 0.02f)
+		? static_cast<int64_t>(static_cast<double>(simEvalLeadMs) * static_cast<double>(m_qpcFreq) / 1000.0) : 0LL;
+	// Align Sim and Replay eval->Present phase using measured total (exec + Present) latency when uncapped
+	// so Present-bound GPUs do not get an artificial 60 Hz evalQpc sawtooth (#429/#447620).
+	int64_t evalQpc = t0.QuadPart + simEvalLeadQpc;
 	const int64_t nextPresentQpc = m_presentSchedule.nextQpc;
 	if (paceWithCap && nextPresentQpc > 0) {
 		const int64_t wakeAt = nextPresentQpc - simLeadQpc;
@@ -1221,6 +1228,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		if (allowPresent) {
 			const bool wantRef = prepSkipped || ((m_lastGpuMs < 6.0f) && ((willRefreshSim && simDirectBb) || (canPinReplay && hasLive && simDirectBb && !m_exec.IsVirtualGpu() && m_lastRenderMs >= 1.2f)));
 			if (wantRef && RefreshStaleSimPresent(wi, simCanDirectBb, !gpuQEnded)) {
+				m_localEmaSimTotMs = 0.0f;
 				gpuQEnded = true;
 			} else {
 				bool fbDirect = simDirectBb;
@@ -1238,7 +1246,12 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 				}
 				// A synchronous caller still owns the slot's completion event while it waits.
 				slotReleased = !canPinReplay && !wi.executed;
+				const int64_t prevPresQpc = m_lastPresentQpc;
 				PresentBackbuffer(fbDirect ? nullptr : wi.colorSrv, false, false, slotReleased ? wi.slot : -1);
+				if (!prepSkipped && cap == 0u && m_lastPresentQpc != prevPresQpc && m_lastPresentQpc > t0.QuadPart) {
+					const float simTotMs = (std::min)(static_cast<float>(static_cast<double>(m_lastPresentQpc - t0.QuadPart) * m_qpcToMs), 16.0f);
+					m_localEmaSimTotMs = (m_localEmaSimTotMs <= 0.0f) ? simTotMs : (m_localEmaSimTotMs * 0.85f + simTotMs * 0.15f);
+				}
 			}
 		}
 	} else if (m_ctx) {

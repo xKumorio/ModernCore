@@ -86,6 +86,19 @@ inline float ComputeSimLeadMs(float emaSimLeadMs, uint32_t capFps, bool paceWith
 	return (std::clamp)(emaSimLeadMs, 0.25f, hi);
 }
 
+// Uncapped evalQpc phase-alignment lead: shift only the path with larger total (exec + Present)
+// latency forward by the measured delta so NEW_SIM, REP#1, and REP#2+ land at the same eval->Present
+// offset. On Present/GPU-bound cards (#429/#447620) Present() absorbs the exec difference, so an
+// exec-only lead artificially created a 60 Hz sawtooth between NEW_SIM and REP#1.
+inline float ComputeUncappedEvalLeadMs(float selfTotMs, float refTotMs, float fallbackExecMs) noexcept
+{
+	if (selfTotMs > 0.1f && refTotMs > 0.1f) {
+		const float diff = selfTotMs - refTotMs;
+		return (diff > 0.0f) ? (std::min)(diff, 5.0f) : 0.0f;
+	}
+	return (fallbackExecMs > 0.02f) ? (std::clamp)(fallbackExecMs, 0.25f, 5.0f) : 0.0f;
+}
+
 inline int64_t ClampPresentLeadQpc(int64_t leadQpc, int64_t minPeriod) noexcept
 {
 	if (leadQpc <= 0 || minPeriod <= 0) return 0LL;
