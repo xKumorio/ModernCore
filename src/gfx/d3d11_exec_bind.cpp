@@ -160,6 +160,8 @@ void D3D11Executor::BuildWorldMips()
 	if (wm.srv && wm.rev != m_mipRev) m_mipOwner->DropWorldMips();
 	if (wm.rev != m_mipRev) { wm.rev = m_mipRev; wm.sinceTick = now; return; } // wait until the content settles
 	if (wm.srv || !m_cbTexLight[0] || !m_cbTexLight[1] || !m_retainedReady || !m_retained.CanBuildMippedCopy() || !m_tex[0] || now - wm.sinceTick < 100u) return;
+	MEMORYSTATUSEX ms{}; ms.dwLength = sizeof(ms);
+	if (GlobalMemoryStatusEx(&ms) && (ms.ullAvailVirtual >> 20u) < 550ull) return;
 	if (now != m_mipBuildTick) { m_mipBuildTick = now; m_mipBuilds = 0u; }
 	const uint32_t capBytes = std::clamp(m_adapterVramMb / 8u, 32u, 384u) << 20;
 	if (m_mipBuilds >= 8u || D11Texture9::s_worldMipBytes.load(std::memory_order_relaxed) + m_mipOwner->WorldMipBytes() > capBytes) return;

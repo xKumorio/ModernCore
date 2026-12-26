@@ -257,6 +257,39 @@ void TestStorage()
 	Check(!PatchTextureBackup(patched, 12288u, 12000u, partA.data(), 1024u), "out-of-bounds patch is refused");
 	FreeTextureBackup(patched);
 
+	// Policy checks: RAM-scaled cap, dedicated buffer reserve, and 4-step sub-octave size classes.
+	constexpr uint64_t kGiB = 1024ull * 1024ull * 1024ull;
+	Check(ComputeTextureBackupMaxChunks(4u * kGiB, 8u * kGiB) == 192u, "4 GB RAM stays at 768 MB floor");
+	Check(ComputeTextureBackupMaxChunks(8u * kGiB, 8u * kGiB) == 341u, "8 GB RAM scales to ~1364 MB");
+	Check(ComputeTextureBackupMaxChunks(16u * kGiB, 16u * kGiB) == 512u, "16 GB RAM scales to 2048 MB cap");
+	Check(ComputeTextureBackupMaxChunks(16u * kGiB, 2u * kGiB) == 256u, "pagefile availability caps chunks safely");
+	Check(ComputeTextureBackupBufferReserve(512u) == 64u && ComputeTextureBackupBufferReserve(192u) == 48u,
+	      "buffer reserve guarantees dedicated geometry chunks");
+	uint32_t capA = 0u, capB = 0u;
+	const uint32_t cls127 = QuantizeBackupClass(127u, capA), cls128 = QuantizeBackupClass(128u, capB);
+	Check(cls127 == cls128 && capA == 128u && capB == 128u, "octave boundary maps 127 and 128 to same class");
+	uint32_t cap4mA = 0u, cap4mB = 0u;
+	Check(QuantizeBackupClass(4u * 1024u * 1024u - 1u, cap4mA) == QuantizeBackupClass(4u * 1024u * 1024u, cap4mB) &&
+	      cap4mA == 4u * 1024u * 1024u && cap4mB == 4u * 1024u * 1024u, "4 MB ceiling maps cleanly to top class");
+	uint32_t capNonPow2 = 0u;
+	QuantizeBackupClass(131088u, capNonPow2);
+	Check(capNonPow2 == 163840u, "sub-octave quantization avoids 2x power-of-two waste");
+
+	// Tight packing + separate Buffer pool: mixed tiny + 512 KB blocks fit in one 4 MB chunk without alignment holes.
+	const size_t beforePack = TextureBackupReservedBytes();
+	std::vector<uint8_t> smallBlk(64u, 0x5Au), bigBlk(524288u, 0xA5u), gotBig(524288u, 0u);
+	TextureBackup packSmall[6], packBig[6];
+	bool packOk = true;
+	for (int i = 0; i < 6; ++i) {
+		packOk &= StoreTextureBackup(packSmall[i], smallBlk.data(), smallBlk.size(), TextureBackupKind::Buffer);
+		packOk &= StoreTextureBackup(packBig[i], bigBlk.data(), bigBlk.size(), TextureBackupKind::Buffer);
+	}
+	for (int i = 0; i < 6; ++i)
+		packOk &= LoadTextureBackup(packBig[i], gotBig.data(), gotBig.size()) && gotBig == bigBlk;
+	Check(packOk && (TextureBackupReservedBytes() - beforePack) <= 4u * 1024u * 1024u,
+	      "buffer pool packs mixed tiny and 512 KB blocks without alignment holes");
+	for (int i = 0; i < 6; ++i) { FreeTextureBackup(packSmall[i]); FreeTextureBackup(packBig[i]); }
+
 	mc::g_cfg.textureBackup = false;
 	Check(!TextureBackupEnabled(), "off by default");
 	Check(AdapterNeedsTextureBackup(0x8086u, 128u), "128 MB Intel iGPUs start with it");

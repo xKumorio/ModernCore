@@ -87,7 +87,7 @@ bool D11VertexBuffer9::RebuildForNewDevice(ID3D11Device *dev)
 		if (initBuf.size() < bd.ByteWidth) initBuf.resize(bd.ByteWidth, 0u);
 		init.pSysMem = initBuf.data();
 		if (!IsDynamic() && TextureBackupEnabled() && !m_backup.Valid())
-			m_backupComplete = StoreTextureBackup(m_backup, m_cpuBuf.data(), m_desc.Size);
+			m_backupComplete = StoreTextureBackup(m_backup, m_cpuBuf.data(), m_desc.Size, TextureBackupKind::Buffer);
 	}
 	ID3D11Buffer *newBuf = nullptr;
 	if (FAILED(dev->CreateBuffer(&bd, init.pSysMem ? &init : nullptr, &newBuf)) || !newBuf) return false;
@@ -260,12 +260,12 @@ HRESULT STDMETHODCALLTYPE D11VertexBuffer9::Unlock()
 		if (lOff + lSz > m_writtenHi) m_writtenHi = lOff + lSz;
 		if (TextureBackupEnabled()) {
 			if (m_backup.Valid() && TextureBackupSize(m_backup) == m_desc.Size) {
-				if (!PatchTextureBackup(m_backup, m_desc.Size, lOff, m_cpuBuf.data() + lOff, lSz))
+				if (!PatchTextureBackup(m_backup, m_desc.Size, lOff, m_cpuBuf.data() + lOff, lSz, TextureBackupKind::Buffer))
 					m_backupComplete = false;
 			} else if (m_cpuBuf.size() >= m_desc.Size) {
 				const bool full = firstUpload || (lOff == 0u && lSz == m_desc.Size) ||
 				                  (m_shadowLo == 0u && m_shadowHi >= m_desc.Size);
-				m_backupComplete = StoreTextureBackup(m_backup, m_cpuBuf.data(), m_desc.Size) && full;
+				m_backupComplete = StoreTextureBackup(m_backup, m_cpuBuf.data(), m_desc.Size, TextureBackupKind::Buffer) && full;
 			}
 		} else if (m_backup.Valid()) {
 			FreeTextureBackup(m_backup);
@@ -535,11 +535,11 @@ HRESULT STDMETHODCALLTYPE D11IndexBuffer9::Unlock()
 		if (lOff + lSz > m_writtenHi) m_writtenHi = lOff + lSz;
 		if (TextureBackupEnabled() && m_desc.Size > 128u * 1024u) {
 			if (m_backup.Valid() && TextureBackupSize(m_backup) == m_desc.Size) {
-				if (!PatchTextureBackup(m_backup, m_desc.Size, lOff, m_cpuBuf.data() + lOff, lSz))
+				if (!PatchTextureBackup(m_backup, m_desc.Size, lOff, m_cpuBuf.data() + lOff, lSz, TextureBackupKind::Buffer))
 					m_backupComplete = false;
 			} else if (m_cpuBuf.size() >= m_desc.Size) {
 				const bool full = firstUpload || (lOff == 0u && lSz == m_desc.Size);
-				m_backupComplete = StoreTextureBackup(m_backup, m_cpuBuf.data(), m_desc.Size) && full;
+				m_backupComplete = StoreTextureBackup(m_backup, m_cpuBuf.data(), m_desc.Size, TextureBackupKind::Buffer) && full;
 			}
 		} else if (m_backup.Valid()) {
 			FreeTextureBackup(m_backup);
@@ -680,7 +680,7 @@ bool D11IndexBuffer9::RebuildForNewDevice(ID3D11Device *dev)
 		if (initBuf.size() < bd.ByteWidth) initBuf.resize(bd.ByteWidth, 0u);
 		init.pSysMem = initBuf.data();
 		if (!IsDynamic() && TextureBackupEnabled() && m_desc.Size > 128u * 1024u && !m_backup.Valid())
-			m_backupComplete = StoreTextureBackup(m_backup, m_cpuBuf.data(), m_desc.Size);
+			m_backupComplete = StoreTextureBackup(m_backup, m_cpuBuf.data(), m_desc.Size, TextureBackupKind::Buffer);
 	}
 	ID3D11Buffer *newBuf = nullptr;
 	if (FAILED(dev->CreateBuffer(&bd, init.pSysMem ? &init : nullptr, &newBuf)) || !newBuf) return false;

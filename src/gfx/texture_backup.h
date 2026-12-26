@@ -2,13 +2,59 @@
 #pragma once
 
 #include <atomic>
+#include <bit>
 #include <stddef.h>
 #include <stdint.h>
 
 namespace mc::gfx {
 
-// Pixels of a texture level whose CPU buffer was freed. They live in pagefile-backed sections, so a TDR
-// can be recovered from without spending 32-bit address space on every texture.
+enum class TextureBackupKind : uint8_t {
+	Texture = 0u,
+	Buffer  = 1u,
+};
+
+constexpr uint32_t kTextureBackupChunkBytes = 4u * 1024u * 1024u;
+constexpr uint32_t kTextureBackupMinChunks  = 192u; // 768 MB floor
+constexpr uint32_t kTextureBackupMaxChunks  = 512u; // 2048 MB ceiling on >=12 GB RAM (still <=12 MB 32-bit VA)
+constexpr uint32_t kTextureBackupBufReserve = 64u;  // 256 MB reserved for VB/IB so textures cannot starve geometry
+constexpr uint32_t kTextureBackupMinBlock   = 64u;
+constexpr uint32_t kTextureBackupNumClasses = 65u;  // 64 B .. 4 MiB in 4-step sub-octave classes (<=25% waste)
+
+constexpr uint32_t ComputeTextureBackupMaxChunks(uint64_t totalPhysBytes, uint64_t availPageFileBytes)
+{
+	uint64_t cap = (totalPhysBytes / 6u) / kTextureBackupChunkBytes;
+	if (availPageFileBytes > 0u) {
+		const uint64_t byPf = (availPageFileBytes / 2u) / kTextureBackupChunkBytes;
+		if (byPf < cap) cap = byPf;
+	}
+	if (cap < kTextureBackupMinChunks) cap = kTextureBackupMinChunks;
+	if (cap > kTextureBackupMaxChunks) cap = kTextureBackupMaxChunks;
+	return static_cast<uint32_t>(cap);
+}
+
+constexpr uint32_t ComputeTextureBackupBufferReserve(uint32_t maxChunks)
+{
+	const uint32_t quarter = maxChunks / 4u;
+	return quarter < kTextureBackupBufReserve ? quarter : kTextureBackupBufReserve;
+}
+
+constexpr uint32_t QuantizeBackupClass(uint32_t size, uint32_t &outCap)
+{
+	if (size <= kTextureBackupMinBlock) {
+		outCap = kTextureBackupMinBlock;
+		return 0u;
+	}
+	const uint32_t hi   = std::bit_floor(size);
+	const uint32_t step = hi >> 2u; // hi >= 64 -> step >= 16
+	const uint32_t cap  = (size + step - 1u) & ~(step - 1u);
+	const uint32_t oct  = static_cast<uint32_t>(std::countr_zero(hi)) - 6u;
+	const uint32_t sub  = (cap - hi) / step;
+	outCap = cap;
+	return oct * 4u + sub;
+}
+
+// Pixels of a texture level or static VB/IB whose CPU buffer was freed. They live in pagefile-backed sections,
+// so a TDR can be recovered from without spending 32-bit address space on every texture or mesh.
 struct TextureBackup {
 	uint32_t chunk    = UINT32_MAX;
 	uint32_t offset   = 0u;
@@ -27,9 +73,11 @@ constexpr bool AdapterNeedsTextureBackup(uint32_t vendorId, uint32_t vramMb) { r
 
 // The calls below may race for one backup: its fields are only touched under the storage lock.
 // Replaces the previous contents. Returns false and leaves the backup empty when there is no room.
-bool StoreTextureBackup(TextureBackup &backup, const void *data, size_t bytes);
+bool StoreTextureBackup(TextureBackup &backup, const void *data, size_t bytes,
+                        TextureBackupKind kind = TextureBackupKind::Texture);
 // Updates [offset, offset+bytes) inside a totalSize-byte backup (allocating and zeroing untouched bytes on first write).
-bool PatchTextureBackup(TextureBackup &backup, uint32_t totalSize, uint32_t offset, const void *data, size_t bytes);
+bool PatchTextureBackup(TextureBackup &backup, uint32_t totalSize, uint32_t offset, const void *data, size_t bytes,
+                        TextureBackupKind kind = TextureBackupKind::Texture);
 uint32_t TextureBackupSize(const TextureBackup &backup);
 bool LoadTextureBackup(const TextureBackup &backup, void *out, size_t bytes);
 void FreeTextureBackup(TextureBackup &backup);
