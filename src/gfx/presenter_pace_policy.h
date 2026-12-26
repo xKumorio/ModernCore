@@ -646,4 +646,17 @@ struct OsCursorOverlayState {
 	}
 };
 
+// Effective SimHz that SimThread is actually paced to. When DecoupledLoop is inactive
+// (DecoupledTick=0 or Sentinel below L4), SimThread runs unpaced, so Presenter must NOT
+// assume SimThread enforces MaxFps or downsample by SimHz/MaxFps (#430/#447356).
+inline constexpr uint32_t EffectivePacedSimHz(bool decoupledActive, uint32_t resolvedSimHz) noexcept
+{
+	return decoupledActive ? resolvedSimHz : 0u;
+}
+
+inline constexpr bool ShouldPresenterWaitForCap(uint32_t cap, uint32_t effCfgSimHz) noexcept
+{
+	return cap > 0u && (effCfgSimHz == 0u || cap != effCfgSimHz);
+}
+
 } // namespace mc::gfx

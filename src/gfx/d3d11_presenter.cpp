@@ -1074,7 +1074,10 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 
 	const uint32_t cap = GetMaxFps();
 	const bool subtickDownsample = mc::IsSubtickDownsampleActiveFlag();
-	const uint32_t effCfgSimHz = ResolveEffectiveSimHz(g_cfg.simHz, cap, g_cfg.cameraInterp, SentinelEnv().hasAmazing);
+	const uint32_t effCfgSimHz = EffectivePacedSimHz(
+		g_cfg.decoupledTick, ResolveEffectiveSimHz(g_cfg.simHz, cap, g_cfg.cameraInterp, SentinelEnv().hasAmazing));
+	const uint32_t simPacedHz = EffectivePacedSimHz(
+		g_cfg.decoupledTick && SentinelLevel() >= DegradeLevel::kL4UniversalUltra, effCfgSimHz);
 	uint32_t effSimHz = 0u, presentStride = 0u;
 	ComputeSimPacing(effCfgSimHz, cap, effSimHz, presentStride);
 	const bool lockStepDownsample = !subtickDownsample && (presentStride > 1u);
@@ -1214,7 +1217,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		bool allowPresent = true;
 		if (subtickDownsample || presentStride == 1u) allowPresent = true;
 		else if (lockStepDownsample) { allowPresent = (++m_downsampleCounter >= presentStride); if (allowPresent) m_downsampleCounter = 0; }
-		else if (cap > 0 && (effCfgSimHz == 0u || cap != effCfgSimHz)) allowPresent = WaitForPresentSlot(m_presentSchedule, false);
+		else if (ShouldPresenterWaitForCap(cap, simPacedHz)) allowPresent = WaitForPresentSlot(m_presentSchedule, false);
 		if (allowPresent) {
 			const bool wantRef = prepSkipped || ((m_lastGpuMs < 6.0f) && ((willRefreshSim && simDirectBb) || (canPinReplay && hasLive && simDirectBb && !m_exec.IsVirtualGpu() && m_lastRenderMs >= 1.2f)));
 			if (wantRef && RefreshStaleSimPresent(wi, simCanDirectBb, !gpuQEnded)) {

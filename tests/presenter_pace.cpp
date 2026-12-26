@@ -516,9 +516,28 @@ static void TestHiddenTimerSampling()
 	      "hidden HUD keeps sampling GPU timer when near/over MaxFps=60 budget");
 }
 
+// Coupled mode (DecoupledTick=0 or Sentinel < L4): SimThread is NOT paced by DecoupledLoop, so
+// Presenter must enforce MaxFps even when SimHz == MaxFps (e.g. SimHz=60, MaxFps=60, #447356).
+static void TestCoupledMaxFpsCapEnforcement()
+{
+	const uint32_t effCoupled60 = EffectivePacedSimHz(false, 60u);
+	Check(effCoupled60 == 0u, "coupled mode treats SimThread as unpaced (effCfgSimHz=0)");
+	Check(ShouldPresenterWaitForCap(60u, effCoupled60),
+	      "coupled MaxFps=60 with SimHz=60 must still wait on PresentSchedule (#447356)");
+	Check(!ShouldPresenterWaitForCap(0u, effCoupled60), "uncapped coupled mode never waits on cap");
+
+	const uint32_t effDecoupled60 = EffectivePacedSimHz(true, 60u);
+	Check(effDecoupled60 == 60u, "decoupled mode preserves resolved SimHz");
+	Check(!ShouldPresenterWaitForCap(60u, effDecoupled60),
+	      "decoupled lockstep MaxFps==SimHz lets DecoupledLoop own the 60 Hz pace");
+	Check(ShouldPresenterWaitForCap(144u, effDecoupled60),
+	      "decoupled Replay cap above SimHz still paces PresentSchedule");
+}
+
 int main()
 {
 	TestHiddenTimerSampling();
+	TestCoupledMaxFpsCapEnforcement();
 	TestPresentWork();
 	TestPresentSchedule();
 	TestGpuBoundEntry();
