@@ -143,7 +143,7 @@ static constexpr SettingDescriptor kSettings[kSettingCount] = {
 		nullptr, nullptr, nullptr,
 		"Телеметрия", "Telemetry", "自动遥测",
 		"Авто-телеметрия", "Auto Telemetry", "自动遥测诊断",
-		"На сервер уходят исключительно логи производительности, FPS и краши, чтобы быстрее чинить баги. Никакие пароли, ники, IP и личные данные не собираются и не хранятся. Ручной /mc debug работает всегда.",
+		"Автоматические отчёты: метрики производительности, FPS, краши, отпечаток оборудования, лог игры, INI и список модулей. Логи и описания могут содержать личные данные. Ручной /mc debug работает всегда и отправляет отчёт с вашим описанием.",
 		"Only performance metrics, FPS and crash logs are sent to fix bugs faster. No passwords, nicknames, tokens or personal data are ever collected or stored. Manual /mc debug always works.",
 		"仅发送性能、FPS 与崩溃日志以帮助更快修复问题。绝不收集或存储任何密码、昵称或个人隐私数据。手动 /mc debug 始终可用。",
 		0u, 1u, 1u
