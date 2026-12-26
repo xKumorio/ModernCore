@@ -68,7 +68,7 @@ bool RetainedGpuRenderer::InitMegaDrawResources()
 	vbSrv.Format               = DXGI_FORMAT_R32_TYPELESS;
 	vbSrv.ViewDimension        = D3D11_SRV_DIMENSION_BUFFEREX;
 	vbSrv.BufferEx.FirstElement = 0;
-	vbSrv.BufferEx.NumElements = kMegaVbMaxVerts * (sizeof(CanonicalRigidVertex) / 4u);
+	vbSrv.BufferEx.NumElements = m_vramBudget.megaVbVerts * (sizeof(CanonicalRigidVertex) / 4u);
 	vbSrv.BufferEx.Flags       = D3D11_BUFFEREX_SRV_FLAG_RAW;
 	if (FAILED(m_dev->CreateShaderResourceView(m_megaVb, &vbSrv, &m_megaVbSrv))) {
 		ShutdownMegaDrawResources();
@@ -79,7 +79,7 @@ bool RetainedGpuRenderer::InitMegaDrawResources()
 	ibSrv.Format               = DXGI_FORMAT_R32_TYPELESS;
 	ibSrv.ViewDimension        = D3D11_SRV_DIMENSION_BUFFEREX;
 	ibSrv.BufferEx.FirstElement = 0;
-	ibSrv.BufferEx.NumElements = kMegaIbMaxIndices;
+	ibSrv.BufferEx.NumElements = m_vramBudget.megaIbIndices;
 	ibSrv.BufferEx.Flags       = D3D11_BUFFEREX_SRV_FLAG_RAW;
 	if (FAILED(m_dev->CreateShaderResourceView(m_megaIb, &ibSrv, &m_megaIbSrv))) {
 		ShutdownMegaDrawResources();

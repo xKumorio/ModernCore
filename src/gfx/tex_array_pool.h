@@ -69,7 +69,8 @@ public:
 		return perSlice * static_cast<uint64_t>(cap);
 	}
 
-	void Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, bool compact = false);
+	void Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, bool compact = false,
+	          uint64_t maxBytesOverride = 0ull, uint32_t maxBucketsOverride = 0u);
 	void SetMipGenPipeline(ID3D11VertexShader *vs, ID3D11PixelShader *ps, ID3D11SamplerState *smp,
 	                       ID3D11BlendState *bs, ID3D11DepthStencilState *ds, ID3D11RasterizerState *rs);
 	void Shutdown();
@@ -169,6 +170,8 @@ private:
 	uint32_t                               m_framePromotions = 0;
 	uint32_t                               m_frameGrows      = 0;
 	bool                                   m_compact         = false;
+	uint64_t                               m_maxBytesOverride = 0;
+	uint32_t                               m_maxBucketsOverride = 0;
 	uint64_t                               m_totalBytes      = 0;
 	uint64_t                               m_mipGenBytes     = 0;
 	uint64_t                               m_lastKey         = 0;

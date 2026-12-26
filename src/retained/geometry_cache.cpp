@@ -211,6 +211,15 @@ GeometryCache::GeometryCache()
 	Clear();
 }
 
+void GeometryCache::SetCapacity(uint32_t maxVerts, uint32_t maxIndices)
+{
+	if (maxVerts == 0u || maxIndices == 0u) return;
+	if (m_maxVerts == maxVerts && m_maxIndices == maxIndices) return;
+	m_maxVerts   = maxVerts;
+	m_maxIndices = maxIndices;
+	Clear();
+}
+
 void GeometryCache::Clear()
 {
 	m_slots.assign(2048u, Slot{});
@@ -227,8 +236,8 @@ void GeometryCache::Clear()
 	m_ibFree.clear();
 	m_vbDeferred.clear();
 	m_ibDeferred.clear();
-	m_vbFree.push_back({ 0u, mc::gfx::RetainedGpuRenderer::kMegaVbMaxVerts });
-	m_ibFree.push_back({ 0u, mc::gfx::RetainedGpuRenderer::kMegaIbMaxIndices });
+	m_vbFree.push_back({ 0u, m_maxVerts });
+	m_ibFree.push_back({ 0u, m_maxIndices });
 }
 
 GeometryCache::Slot *GeometryCache::FindSlot(const rw::RpGeometry *geom)

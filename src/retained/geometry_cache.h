@@ -52,6 +52,9 @@ public:
 	void                  BeforeNativeInstance(const rw::RpGeometry *geom);
 	void                  Evict(const rw::RpGeometry *geom);
 	void                  Clear();
+	void                  SetCapacity(uint32_t maxVerts, uint32_t maxIndices);
+	uint32_t              MaxVerts() const { return m_maxVerts; }
+	uint32_t              MaxIndices() const { return m_maxIndices; }
 
 	uint32_t CachedCount() const { return m_count; }
 
@@ -97,6 +100,8 @@ private:
 	std::vector<Slot>                          m_slots;
 	std::vector<CachedGeometry>                m_entries;
 	std::vector<uint32_t>                      m_freeEntries;
+	uint32_t                                   m_maxVerts        = mc::gfx::RetainedGpuRenderer::kMegaVbMaxVerts;
+	uint32_t                                   m_maxIndices      = mc::gfx::RetainedGpuRenderer::kMegaIbMaxIndices;
 	uint32_t                                   m_count           = 0;
 	uint32_t                                   m_used            = 0;
 	uint64_t                                   m_lastCurFid      = 0;

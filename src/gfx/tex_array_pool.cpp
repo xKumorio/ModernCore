@@ -7,11 +7,14 @@
 
 namespace mc::gfx {
 
-void TexArrayPool::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, bool compact)
+void TexArrayPool::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, bool compact,
+                        uint64_t maxBytesOverride, uint32_t maxBucketsOverride)
 {
-	m_dev      = dev;
-	m_ctx      = ctx;
-	m_compact  = compact;
+	m_dev                = dev;
+	m_ctx                = ctx;
+	m_compact            = compact;
+	m_maxBytesOverride   = maxBytesOverride;
+	m_maxBucketsOverride = maxBucketsOverride;
 	// Keep the 1-grow/frame budget active from frame 1 on compact/iGPU adapters (including post-TDR recovery)
 	// so Frame 1 never triggers an uncapped multi-bucket Texture2DArray VA spike (#349).
 	m_frameNum = compact ? 5u : 0u;
@@ -472,8 +475,10 @@ TexArrayHandle TexArrayPool::ResolveOrUpload(ID3D11Texture2D *srcTex, uint64_t u
 		}
 	}
 	if (bucketId == TexArrayHandle::kInvalidBucket) {
-		const uint32_t maxBuckets = m_compact ? kMaxBucketsCompact : kMaxBuckets;
-		const uint64_t maxBytes   = m_compact ? kMaxPoolBytesCompact : kMaxPoolBytesDefault;
+		const uint32_t defBuckets = m_compact ? kMaxBucketsCompact : kMaxBuckets;
+		const uint64_t defBytes   = m_compact ? kMaxPoolBytesCompact : kMaxPoolBytesDefault;
+		const uint32_t maxBuckets = (m_maxBucketsOverride > 0u) ? (std::min)(defBuckets, m_maxBucketsOverride) : defBuckets;
+		const uint64_t maxBytes   = (m_maxBytesOverride > 0ull) ? (std::min)(defBytes, m_maxBytesOverride) : defBytes;
 		if (enforceBudget && m_frameGrows >= kMaxGrowsPerFrame) {
 			mc::DebugSessionRecordTexPoolEvent(5u);
 			return {};

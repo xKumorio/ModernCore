@@ -620,7 +620,7 @@ public:
 	uint32_t AdapterVendorId() const { return m_adapterVid; } uint32_t AdapterVramMb() const { return m_adapterVramMb; }
 	bool IsAppleMetal() const { return m_isAppleMetal; } bool LastPrepSkippedDraw() const { return m_lastPrepSkippedDraw; } bool LastSimDirectBb() const { return m_lastSimDirectBb; }
 	HRESULT DeviceLostHr() const { return m_deviceLostHr; }
-	bool IsRetainedReady() const { return m_retainedReady; } ID3D11ShaderResourceView *LastResolvedMainSrv() const { return m_lastResolvedMainSrv; } ID3D11Texture2D *LastResolvedMainTex() const { return m_lastResolvedMainSrv ? m_msaa2dTex : nullptr; }
+	bool IsRetainedReady() const { return m_retainedReady; } const RetainedVramBudget &RetainedVramBudgetInfo() const { return m_retained.VramBudget(); } ID3D11ShaderResourceView *LastResolvedMainSrv() const { return m_lastResolvedMainSrv; } ID3D11Texture2D *LastResolvedMainTex() const { return m_lastResolvedMainSrv ? m_msaa2dTex : nullptr; }
 	void GetLastReplayExecDiag(ReplayDiagStats &out) const;
 	bool WantsGpuProfNextSim() const;
 

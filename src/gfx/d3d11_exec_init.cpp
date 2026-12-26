@@ -226,12 +226,22 @@ bool D3D11Executor::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, HybridChec
 	                            IsModernIntelGen12Plus(adDid, adDesc);
 	m_isLowEndIgpu = !m_isDiscreteGpu && !modernIntelGfx && (adVid == 0x8086u || adVramMb < 512u);
 	if (m_isLowEndIgpu) m_anisoTier = 0u;
-	// Force compact TexArrayPool buckets on low-end iGPUs and any <=1 GB VRAM GPU (e.g. GT 730 984 MB, #251)
+	// Force compact TexArrayPool buckets on low-end iGPUs and any <=1.25 GB VRAM GPU (e.g. GT 730 984 MB, #251)
 	// so 256-512 slice arrays and 8-10x BGRA8 mip expansion never oversubscribe VRAM into PCIe RAM.
-	const bool compactTexPool = m_isLowEndIgpu || (adVramMb > 0u && adVramMb <= 1024u);
+	const bool compactTexPool = m_isLowEndIgpu || (adVramMb > 0u && adVramMb <= 1280u);
 	const bool skipRetainedLegacyIntel = (adVid == 0x8086u && m_dev->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_1 && adVramMb <= 64u);
-	m_retainedReady = !IsD3d11UsingWineD3d() && !skipRetainedLegacyIntel &&
-	                  m_retained.Init(m_dev, m_ctx, m_isVirtualGpu || m_isAppleMetal, m_isLowEndIgpu, compactTexPool);
+	const bool anyRetainedCfg = g_cfg.retainedStatic || g_cfg.retainedDynamic || g_cfg.retainedIm3D;
+	m_retainedReady = anyRetainedCfg && !IsD3d11UsingWineD3d() && !skipRetainedLegacyIntel &&
+	                  m_retained.Init(m_dev, m_ctx, m_isVirtualGpu || m_isAppleMetal, m_isLowEndIgpu, compactTexPool,
+	                                  adVramMb, m_isDiscreteGpu);
+	if (m_retainedReady) {
+		const auto &vb = m_retained.VramBudget();
+		const uint32_t staticMb = static_cast<uint32_t>(vb.EstimateStaticVramBytes(m_isVirtualGpu || m_isAppleMetal) / (1024ull * 1024ull));
+		LogInfo("RetainedGpu VRAM budget: tier=%s static=%uMB texPool<=%uMB (megaV=%uK skinV=%uK draws=%u rings=%u)",
+		        vb.lowVram ? "lowVram" : (vb.compactTexPool ? "compact" : "full"), staticMb,
+		        static_cast<unsigned>(vb.texPoolMaxBytes / (1024ull * 1024ull)),
+		        vb.megaVbVerts / 1024u, vb.skinVbVerts / 1024u, vb.frameMaxDraws, vb.ringCount);
+	}
 	if (m_retainedReady) m_retained.SetMipGenPipeline(m_shaders.vsBlit, m_shaders.psBlit, m_blitPointSmp, m_blitBlend, m_blitDs, m_blitRast); m_worldText.Init(m_dev, m_isVirtualGpu || m_isAppleMetal);
 	m_hbao.Init(m_dev);
 	m_world2d.Init(m_dev);

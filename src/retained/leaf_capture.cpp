@@ -1220,6 +1220,9 @@ static void BindLeafCaptureDevice(gfx::ProxyD3D11Device9 *dev)
 {
 	g_dev = dev;
 	g_lightThread.store(GetCurrentThreadId(), std::memory_order_relaxed);
+	const auto &vb = dev->RetainedVramBudgetInfo();
+	if (g_geomCache) g_geomCache->SetCapacity(vb.megaVbVerts, vb.megaIbIndices);
+	if (g_skinBatch) g_skinBatch->SetCapacity(vb.skinVbVerts, vb.skinIbIndices, vb.maxBoneFloat4s);
 	dev->SetRetainedCallbacks(&FlushLeafCaptureBatch, &OnRetainedDeviceReset,
 	                          &FlushLeafCaptureIfTransparent, &FlushLeafCaptureIfLit);
 }

@@ -399,6 +399,7 @@ public:
 		return (p == BringupStage::kComplete) ? m_ownFailStage : p;
 	}
 	bool                 IsRetainedReady() const { return m_presenter.IsRetainedReady(); }
+	const RetainedVramBudget &RetainedVramBudgetInfo() const { return m_presenter.RetainedVramBudgetInfo(); }
 	FrameDrawStats       LastFrameDrawStats() const {
 		AcquireSRWLockShared(&m_statsLock);
 		const FrameDrawStats snap = m_lastStats;

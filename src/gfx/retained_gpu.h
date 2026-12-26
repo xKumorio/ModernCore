@@ -2,6 +2,7 @@
 #pragma once
 
 #include "retained_shaders.h"
+#include "retained_vram_budget.h"
 #include "world_lights.h"
 #include "../core/debug_skin.h"
 #include "tex_array_pool.h"
@@ -204,7 +205,8 @@ public:
 	static constexpr uint32_t kHiZMips             = 7u;
 	static constexpr uint32_t kMaxMotionEntities   = 4096u;
 	static constexpr uint32_t kFrameCbSlots        = 128u;
-	uint32_t FrameMaxDraws() const { return (m_useDefaultSrvRing || m_isLowEndIgpu) ? kFrameMaxDrawsVirt : kFrameMaxDraws; }
+	uint32_t FrameMaxDraws() const { return m_vramBudget.frameMaxDraws; }
+	const RetainedVramBudget &VramBudget() const { return m_vramBudget; }
 
 	struct CpuHiZSnapshot {
 		bool      valid       = false;
@@ -227,7 +229,8 @@ public:
 	bool                      CanBuildMippedCopy() const { return m_texPool.CanBuildMippedCopy(); }
 	ID3D11ShaderResourceView *BuildMippedCopy(ID3D11ShaderResourceView *src, uint32_t w, uint32_t h) { return m_texPool.BuildMippedCopy(src, w, h); }
 	bool Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, bool isVirtualGpu = false,
-	          bool isLowEndIgpu = false, bool compactTexPool = false);
+	          bool isLowEndIgpu = false, bool compactTexPool = false, uint32_t adapterVramMb = 0u,
+	          bool isDiscreteGpu = true);
 	void SetMipGenPipeline(ID3D11VertexShader *vs, ID3D11PixelShader *ps, ID3D11SamplerState *smp, ID3D11BlendState *bs, ID3D11DepthStencilState *ds, ID3D11RasterizerState *rs) { m_texPool.SetMipGenPipeline(vs, ps, smp, bs, ds, rs); }
 	void Shutdown();
 	void SetContext(ID3D11DeviceContext *ctx) { m_ctx = ctx; }
@@ -680,9 +683,10 @@ private:
 	ID3D11Buffer               *m_im3dIb[kRingCount] = {};
 	uint32_t MergedSlot() const { return m_useDefaultSrvRing ? m_ringIdx : 0u; }
 	uint32_t Im3dSlot()   const { return m_ringIdx; }
-	uint32_t MaxMergedRefs() const { return m_useDefaultSrvRing ? (kMaxMergedRefs / 4u) : kMaxMergedRefs; }
-	uint32_t Im3DVbMaxVerts() const { return m_useDefaultSrvRing ? (kIm3DVbMaxVerts / 4u) : kIm3DVbMaxVerts; }
-	uint32_t Im3DIbMaxIndices() const { return m_useDefaultSrvRing ? (kIm3DIbMaxIndices / 4u) : kIm3DIbMaxIndices; }
+	uint32_t MaxMergedRefs() const { return m_vramBudget.maxMergedRefs; }
+	uint32_t Im3DVbMaxVerts() const { return m_vramBudget.im3dVbVerts; }
+	uint32_t Im3DIbMaxIndices() const { return m_vramBudget.im3dIbIndices; }
+	RetainedVramBudget          m_vramBudget{};
 	ID3D11BlendState           *m_bsAdditive   = nullptr; // SRCALPHA + ONE
 	ID3D11BlendState           *m_bsAddOne     = nullptr; // ONE + ONE
 	ID3D11BlendState           *m_bsNoColor    = nullptr; // ZERO + ONE (depth-only / no-op)

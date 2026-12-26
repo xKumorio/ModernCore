@@ -154,6 +154,7 @@ public:
 		return kSwapBufferCount;
 	}
 	bool            IsRetainedReady() const { return m_exec.IsRetainedReady(); }
+	const RetainedVramBudget &RetainedVramBudgetInfo() const { return m_exec.RetainedVramBudgetInfo(); }
 
 private:
 	struct WorkItem {
