@@ -26,7 +26,7 @@ public:
 		       threading.DriverConcurrentCreates;
 	}
 
-	static constexpr unsigned kMaxBins = 48u;
+	static constexpr unsigned kMaxBins = 64u;
 	static constexpr unsigned kMaxOverflow = 32u;
 	static constexpr unsigned kBatch = 256u;
 
@@ -70,11 +70,17 @@ public:
 		                   td.Format == DXGI_FORMAT_BC3_UNORM);
 		const bool bindOk = (td.BindFlags == D3D11_BIND_SHADER_RESOURCE) ||
 		                    (!isBc && td.BindFlags == (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET));
+		const bool isPow2 = td.Width && td.Height &&
+		                    ((td.Width & (td.Width - 1u)) == 0u) && ((td.Height & (td.Height - 1u)) == 0u);
+		// Keep one-off non-pow2 uncompressed UI/plate banners (e.g. 377x85, 512x118, #258/#458498) out of
+		// the reserve bins so repeating BC/pow2 car and map texture bursts do not hit NoSlot.
+		const bool dimOk = isBc ? (((td.Width | td.Height) & 3u) == 0u)
+		                        : (isPow2 && td.Width >= 16u && td.Height >= 16u);
 		if (!IsSupportedFormat(td.Format) || !bindOk ||
 		    td.MiscFlags || td.Usage != D3D11_USAGE_DEFAULT ||
 		    td.ArraySize != 1 || td.CPUAccessFlags || td.SampleDesc.Count != 1 || td.SampleDesc.Quality ||
 		    !td.Width || !td.Height || td.Width > m_maxDim || td.Height > m_maxDim || !td.MipLevels ||
-		    (isBc && ((td.Width | td.Height) & 3u))) return MapReserveResult::Unsupported;
+		    !dimOk) return MapReserveResult::Unsupported;
 		if (!TryAcquireSRWLockExclusive(&m_lock)) return MapReserveResult::Contended;
 		const auto result = m_disabled.load(std::memory_order_acquire) ? MapReserveResult::Unavailable
 		                                                                : TakeLocked(td, tex, srv, mip0);

@@ -82,10 +82,15 @@ static bool TestArizonaBurstAndLargeShape(ID3D11Device *gpu)
 	for (UINT i = 0; i < 128u; ++i) {
 		if (take(burstDesc) == mc::MapReserveResult::NoSlot) return false;
 	}
-	// 3. Verify 1024x1024 BC1 is supported when maxDim=1024.
+	// 3. Verify 1024x1024 BC1 is supported when maxDim=1024, while non-pow2 BGRA8 UI banners (e.g. 377x85,
+	//    #258/#458498) return Unsupported instead of occupying repeating map/car reserve bins.
 	const D3D11_TEXTURE2D_DESC largeDesc{ 1024u, 1024u, 1u, 1u, DXGI_FORMAT_BC1_UNORM, {1, 0},
 	                                      D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
 	if (take(largeDesc) == mc::MapReserveResult::Unsupported || take(largeDesc) == mc::MapReserveResult::Unsupported)
+		return false;
+	const D3D11_TEXTURE2D_DESC uiBanner{ 377u, 85u, 1u, 1u, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0},
+	                                     D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+	if (take(uiBanner) != mc::MapReserveResult::Unsupported)
 		return false;
 
 	fill();
