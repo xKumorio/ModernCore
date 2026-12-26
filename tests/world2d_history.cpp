@@ -58,7 +58,18 @@ bool EvalLocalVehLiveDeltaForPoint(uint32_t, const float *, int64_t, float *) { 
 bool EvalLocalPedLiveDeltaForPoint(uint32_t, uint32_t, const float *, int64_t, float *) { return false; }
 MotionTracker::MotionTracker() = default;
 MotionTracker &MotionTracker::Instance() { static MotionTracker mt; return mt; }
-bool MotionTracker::GetDeltaNegPos(uint32_t id, float out[3]) const { out[0] = static_cast<float>(id); return true; }
+static uint32_t g_testMatchMid = 0u;
+static float    g_testMatchNeg[3]{};
+bool MotionTracker::GetDeltaNegPos(uint32_t id, float out[3]) const { out[0] = static_cast<float>(id); out[1] = 0.0f; out[2] = 0.0f; return true; }
+bool MotionTracker::GetDeltaNegPosAtPoint(uint32_t id, const float *, float out[3]) const
+{
+	if (id == g_testMatchMid && id != 0u) { memcpy(out, g_testMatchNeg, sizeof(g_testMatchNeg)); return true; }
+	return GetDeltaNegPos(id, out);
+}
+bool MotionTracker::MotionIdMatchesVelocityAtPoint(uint32_t id, const float *, float dx, float dy, float dz) const
+{
+	return id != 0u && id == g_testMatchMid && (dx * (-g_testMatchNeg[0]) + dy * (-g_testMatchNeg[1]) + dz * (-g_testMatchNeg[2]) > 0.0f);
+}
 uint32_t MotionTracker::FindNearestMovingMotionIdByVelocity(float, float, float, float, float, float, float) const { return 0; }
 bool IsLocalVehicleMotionId(uint32_t) { return false; }
 bool MatchLocalPedSimPoint(const float *, bool, const float *, uint8_t &) { return false; }
@@ -107,6 +118,50 @@ int main()
 	collector.ResetFrame();
 	check(!label(), "discard label history across a disabled frame");
 	check(!label(1920), "discard screen positions across a viewport resize");
+	collector.ResetFrame();
+	// Remote/spectated tall scooter rider (#319/#432161): nametag z=13.4 above ped head z=13.2 inherits
+	// velocity-verified ped motionId even when IsLocalVehicleMotionId is false and pivot > 1.5m below.
+	{
+		mc::retained::g_testMatchMid = 42u;
+		mc::retained::g_testMatchNeg[0] = -0.18f; mc::retained::g_testMatchNeg[1] = 0.0f; mc::retained::g_testMatchNeg[2] = 0.0f;
+		const float pedHead0[3] = { 1369.52f, 2904.2f, 12.25f };
+		const float pedHead1[3] = { 1369.70f, 2904.2f, 12.25f };
+		collector.RecordCalcScreenAnchor(1369.42f, 2904.2f, 13.4f, 640.0f, 240.0f, 4.5f);
+		collector.RecordPedAnchor(pedHead0, 0.95f, 42u);
+		submit();
+		collector.RecordCalcScreenAnchor(1369.60f, 2904.2f, 13.4f, 640.0f, 240.0f, 4.5f);
+		collector.RecordPedAnchor(pedHead1, 0.95f, 42u);
+		submit();
+		check(sink.count >= 1 && fabsf(sink.first.negDeltaPos[0] - (-0.18f)) < 1e-4f,
+		      "moving scooter nametag inherits velocity-verified remote ped motionId");
+		mc::retained::g_testMatchMid = 0u;
+	}
+	// Untracked moving CalcScreen anchor (mid==0) uses 2-tick consistent self-displacement + uPrev carry,
+	// while stationary 3D labels stay at zero velocity.
+	collector.ResetFrame();
+	{
+		auto submitU = [&](float uPrev) {
+			sink.count = 0;
+			collector.FinalizeAndSubmit(&sink, identity, identity, 1280, 720, uPrev);
+		};
+		collector.RecordCalcScreenAnchor(10.0f, 20.0f, 5.0f, 300.0f, 200.0f, 5.0f);
+		submitU(0.0f);
+		check(sink.count == 1 && sink.first.negDeltaPos[0] == 0.0f, "frame-1 untracked anchor has zero delta");
+		collector.RecordCalcScreenAnchor(10.2f, 20.0f, 5.0f, 300.0f, 200.0f, 5.0f);
+		submitU(0.0f);
+		check(sink.count == 1 && sink.first.negDeltaPos[0] == 0.0f, "1-tick jump stays zero until 2nd consistent tick");
+		collector.RecordCalcScreenAnchor(10.4f, 20.0f, 5.0f, 300.0f, 200.0f, 5.0f);
+		submitU(0.5f);
+		check(sink.count == 1 && fabsf(sink.first.negDeltaPos[0] - (-0.30f)) < 1e-4f,
+		      "2-tick consistent moving anchor gets exact self-displacement + uPrev carry");
+		// Stationary label stays strictly zero across ticks.
+		collector.RecordCalcScreenAnchor(50.0f, 60.0f, 5.0f, 500.0f, 200.0f, 5.0f);
+		submitU(0.5f);
+		collector.RecordCalcScreenAnchor(50.0f, 60.0f, 5.0f, 500.0f, 200.0f, 5.0f);
+		submitU(0.5f);
+		check(sink.count == 1 && sink.first.negDeltaPos[0] == 0.0f && sink.first.negDeltaPos[1] == 0.0f,
+		      "stationary anchor never gains synthetic velocity");
+	}
 	collector.Shutdown();
 
 	static mc::gfx::World2DReproj render;

@@ -105,9 +105,9 @@ void World2DAnchorCollector::SpatialGrid::Insert2D(uint16_t idx1, float sx, floa
 void World2DAnchorCollector::WorldGrid::Insert3D(uint16_t idx1, float wx, float wy, float wz)
 {
 	if (idx1 == 0u || idx1 > mc::gfx::kMaxWorld2DAnchors) return;
-	const uint32_t b = Hash3DCell(static_cast<int>(floorf(wx * 2.0f)),
-	                              static_cast<int>(floorf(wy * 2.0f)),
-	                              static_cast<int>(floorf(wz * 2.0f)));
+	const uint32_t b = Hash3DCell(static_cast<int>(floorf(wx)),
+	                              static_cast<int>(floorf(wy)),
+	                              static_cast<int>(floorf(wz)));
 	next[idx1] = head[b];
 	head[b]    = idx1;
 }
@@ -316,19 +316,21 @@ void World2DAnchorCollector::RecordVehicleAnchor(const float worldPos[3], float 
 }
 
 bool World2DAnchorCollector::FindPrevCalcAnchor(float wx, float wy, float wz,
-                                                float outPrevWorld[3], float outPrevScreen[2], float &outDistSq) const
+                                                float outPrevWorld[3], float outPrevScreen[2],
+                                                float outPrevNegDelta[3], bool &outHasPrevDelta, float &outDistSq) const
 {
+	outHasPrevDelta = false;
 	if (m_prevCalcAnchors.empty()) return false;
 	const WorldGrid &g = m_prevWorldGrid[m_prevGridIdx];
-	const int gx = static_cast<int>(floorf(wx * 2.0f));
-	const int gy = static_cast<int>(floorf(wy * 2.0f));
-	const int gz = static_cast<int>(floorf(wz * 2.0f));
+	const int gx = static_cast<int>(floorf(wx));
+	const int gy = static_cast<int>(floorf(wy));
+	const int gz = static_cast<int>(floorf(wz));
 	// The masked XOR hash allows each X contribution to be reused without changing bucket order.
 	const uint32_t xBuckets[] = {
 		Hash3DCell(gx - 2, 0, 0), Hash3DCell(gx - 1, 0, 0), Hash3DCell(gx, 0, 0),
 		Hash3DCell(gx + 1, 0, 0), Hash3DCell(gx + 2, 0, 0)
 	};
-	float bestD2 = 0.75f * 0.75f; // up to 0.75m/tick (covers fast-running peds while rejecting unrelated neighbors)
+	float bestD2 = 1.75f * 1.75f; // up to 1.75m/tick (covers fast vehicles/scooters & long ticks while rejecting unrelated neighbors)
 	const PrevCalcEntry *best = nullptr;
 	for (int dz = -2; dz <= 2; ++dz) {
 		for (int dy = -2; dy <= 2; ++dy) {
@@ -361,12 +363,14 @@ matched:
 	if (!best) return false;
 	memcpy(outPrevWorld, best->worldPos, sizeof(best->worldPos));
 	memcpy(outPrevScreen, best->screenPos, sizeof(best->screenPos));
+	memcpy(outPrevNegDelta, best->prevNegDelta, sizeof(best->prevNegDelta));
+	outHasPrevDelta = best->hasPrevDelta;
 	return true;
 }
 
 void World2DAnchorCollector::FinalizeAndSubmit(mc::gfx::ProxyD3D11Device9 *dev,
                                                const D3DMATRIX &simView, const D3DMATRIX &simProj,
-                                               uint32_t vpW, uint32_t vpH, float /*uPrev*/)
+                                               uint32_t vpW, uint32_t vpH, float uPrev)
 {
 	if (!m_installed || !dev || vpW == 0u || vpH == 0u) {
 		ResetFrame();
@@ -374,6 +378,8 @@ void World2DAnchorCollector::FinalizeAndSubmit(mc::gfx::ProxyD3D11Device9 *dev,
 	}
 
 	const auto &mt = MotionTracker::Instance();
+	const bool spikeClear = (uPrev < 0.0f);
+	const float effU = spikeClear ? 0.0f : ((uPrev > 0.98f) ? 0.98f : uPrev);
 	if (vpW != m_lastVpW || vpH != m_lastVpH)
 		m_prevCalcAnchors.clear();
 	m_lastVpW = vpW;
@@ -410,13 +416,10 @@ void World2DAnchorCollector::FinalizeAndSubmit(mc::gfx::ProxyD3D11Device9 *dev,
 
 		// Always check prior-frame world displacement FIRST so stationary AFK nametags & 3D panels
 		// NEVER steal a passing player's / local player's velocity!
-		float prevW[3]{}, prevS[2]{}, prevD2 = 0.0f;
-		const bool foundPrev = FindPrevCalcAnchor(c.worldPos[0], c.worldPos[1], c.worldPos[2], prevW, prevS, prevD2);
-		if (foundPrev) {
-			a.prevScreenPos[0] = prevS[0];
-			a.prevScreenPos[1] = prevS[1];
-			a.flags |= 0x10u; // hasPrevScreen
-		}
+		float prevW[3]{}, prevS[2]{}, prevNeg[3]{}, prevD2 = 0.0f;
+		bool prevHasDelta = false;
+		const bool foundPrev = FindPrevCalcAnchor(c.worldPos[0], c.worldPos[1], c.worldPos[2],
+		                                          prevW, prevS, prevNeg, prevHasDelta, prevD2);
 
 		uint32_t mid = c.motionId;
 		if (mid == 0u) {
@@ -425,7 +428,20 @@ void World2DAnchorCollector::FinalizeAndSubmit(mc::gfx::ProxyD3D11Device9 *dev,
 					const float dx = c.worldPos[0] - prevW[0];
 					const float dy = c.worldPos[1] - prevW[1];
 					const float dz = c.worldPos[2] - prevW[2];
-					mid = mt.FindNearestMovingMotionIdByVelocity(c.worldPos[0], c.worldPos[1], c.worldPos[2], dx, dy, dz, 2.25f);
+					// Prefer a rendered ped head directly under this nametag (covers standing riders on scooters/bikes/trucks).
+					float bestPd2 = 0.5625f; // <= 0.75 m XY
+					for (const auto &p : m_pedAnchors) {
+						if (p.motionId == 0u) continue;
+						const float pdx = p.worldPos[0] - c.worldPos[0], pdy = p.worldPos[1] - c.worldPos[1];
+						const float pd2 = pdx * pdx + pdy * pdy;
+						if (pd2 < bestPd2 && fabsf(p.worldPos[2] - c.worldPos[2]) < 1.25f &&
+						    mt.MotionIdMatchesVelocityAtPoint(p.motionId, c.worldPos, dx, dy, dz)) {
+							bestPd2 = pd2;
+							mid = p.motionId;
+						}
+					}
+					if (mid == 0u)
+						mid = mt.FindNearestMovingMotionIdByVelocity(c.worldPos[0], c.worldPos[1], c.worldPos[2], dx, dy, dz, 9.0f);
 				}
 			} else {
 				// Frame-1 brand-new anchor: only inherit motion if directly above a rendered ped (0 for stationary peds).
@@ -453,9 +469,36 @@ void World2DAnchorCollector::FinalizeAndSubmit(mc::gfx::ProxyD3D11Device9 *dev,
 				}
 			}
 		}
+		float nextPrevNeg[3]{};
+		bool nextHasPrevDelta = false;
 		if (mid != 0u) {
-			mt.GetDeltaNegPos(mid, a.negDeltaPos);
+			mt.GetDeltaNegPosAtPoint(mid, c.worldPos, a.negDeltaPos);
 			if (IsLocalVehicleMotionId(mid)) a.flags |= mc::gfx::kW2DFlagLocalVeh;
+			if (!spikeClear) {
+				memcpy(nextPrevNeg, a.negDeltaPos, sizeof(nextPrevNeg));
+				nextHasPrevDelta = true;
+			}
+		} else if (foundPrev && prevD2 >= 2.5e-5f) {
+			// Self-displacement fallback for moving custom/untracked riders (e.g. scooters) after 2 consistent ticks.
+			const float rx = prevW[0] - c.worldPos[0];
+			const float ry = prevW[1] - c.worldPos[1];
+			const float rz = prevW[2] - c.worldPos[2];
+			if (prevHasDelta && (rx * prevNeg[0] + ry * prevNeg[1] + rz * prevNeg[2]) > 0.0f) {
+				a.negDeltaPos[0] = rx + effU * prevNeg[0];
+				a.negDeltaPos[1] = ry + effU * prevNeg[1];
+				a.negDeltaPos[2] = rz + effU * prevNeg[2];
+			}
+			if (!spikeClear) {
+				nextPrevNeg[0] = (a.negDeltaPos[0] != 0.0f || a.negDeltaPos[1] != 0.0f || a.negDeltaPos[2] != 0.0f) ? a.negDeltaPos[0] : rx;
+				nextPrevNeg[1] = (a.negDeltaPos[0] != 0.0f || a.negDeltaPos[1] != 0.0f || a.negDeltaPos[2] != 0.0f) ? a.negDeltaPos[1] : ry;
+				nextPrevNeg[2] = (a.negDeltaPos[0] != 0.0f || a.negDeltaPos[1] != 0.0f || a.negDeltaPos[2] != 0.0f) ? a.negDeltaPos[2] : rz;
+				nextHasPrevDelta = true;
+			}
+		}
+		if (foundPrev && (prevD2 <= 0.75f * 0.75f || mid != 0u || (a.negDeltaPos[0] != 0.0f || a.negDeltaPos[1] != 0.0f || a.negDeltaPos[2] != 0.0f))) {
+			a.prevScreenPos[0] = prevS[0];
+			a.prevScreenPos[1] = prevS[1];
+			a.flags |= 0x10u; // hasPrevScreen
 		}
 		if ((a.flags & mc::gfx::kW2DFlagLocalVeh) == 0u) {
 			uint8_t pedBone = 0u;
@@ -467,7 +510,9 @@ void World2DAnchorCollector::FinalizeAndSubmit(mc::gfx::ProxyD3D11Device9 *dev,
 		m_outScreenGrid.Insert2D(static_cast<uint16_t>(m_outAnchors.size()), a.screenPos[0], a.screenPos[1]);
 		m_nextPrevCalcAnchors.push_back({
 			{ c.worldPos[0], c.worldPos[1], c.worldPos[2] },
-			{ c.screenPos[0], c.screenPos[1] }
+			{ c.screenPos[0], c.screenPos[1] },
+			{ nextPrevNeg[0], nextPrevNeg[1], nextPrevNeg[2] },
+			nextHasPrevDelta
 		});
 		nextPrevGrid.Insert3D(static_cast<uint16_t>(m_nextPrevCalcAnchors.size()),
 		                      c.worldPos[0], c.worldPos[1], c.worldPos[2]);
@@ -492,7 +537,7 @@ void World2DAnchorCollector::FinalizeAndSubmit(mc::gfx::ProxyD3D11Device9 *dev,
 		a.screenPos[0] = sx;
 		a.screenPos[1] = sy;
 		if (p.motionId != 0u) {
-			mt.GetDeltaNegPos(p.motionId, a.negDeltaPos);
+			mt.GetDeltaNegPosAtPoint(p.motionId, p.worldPos, a.negDeltaPos);
 			if (IsLocalVehicleMotionId(p.motionId)) a.flags |= mc::gfx::kW2DFlagLocalVeh;
 		}
 		if ((a.flags & mc::gfx::kW2DFlagLocalVeh) == 0u) {
@@ -523,7 +568,7 @@ void World2DAnchorCollector::FinalizeAndSubmit(mc::gfx::ProxyD3D11Device9 *dev,
 		a.screenPos[0] = sx;
 		a.screenPos[1] = sy;
 		if (v.motionId != 0u) {
-			mt.GetDeltaNegPos(v.motionId, a.negDeltaPos);
+			mt.GetDeltaNegPosAtPoint(v.motionId, v.worldPos, a.negDeltaPos);
 			if (IsLocalVehicleMotionId(v.motionId)) a.flags |= mc::gfx::kW2DFlagLocalVeh;
 		}
 		m_outAnchors.push_back(a);

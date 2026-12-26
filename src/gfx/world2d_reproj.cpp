@@ -208,9 +208,10 @@ void World2DReproj::BeginSimFrame(const CmdWorld2DAnchors *cmd, const World2DAnc
 		const uint32_t lim = (std::min)(m_anchorCount, 32u);
 		for (uint32_t i = 1u; i <= lim; ++i) {
 			const auto &a = m_anchors[i];
-			mc::DebugDumpLine("    W2D_ANC[%u] k=%u scr=(%.1f,%.1f) prev=(%.1f,%.1f) hp=%u w=(%.1f,%.1f,%.1f)",
+			mc::DebugDumpLine("    W2D_ANC[%u] k=%u scr=(%.1f,%.1f) prev=(%.1f,%.1f) hp=%u w=(%.1f,%.1f,%.1f) nd=(%.3f,%.3f,%.3f) fl=0x%X",
 			                  i, a.flags & 0xFu, a.screenPos[0], a.screenPos[1], a.prevScreenPos[0], a.prevScreenPos[1],
-			                  (a.flags >> 4u) & 1u, a.worldPos[0], a.worldPos[1], a.worldPos[2]);
+			                  (a.flags >> 4u) & 1u, a.worldPos[0], a.worldPos[1], a.worldPos[2],
+			                  a.negDeltaPos[0], a.negDeltaPos[1], a.negDeltaPos[2], a.flags);
 		}
 	}
 }

@@ -53,6 +53,8 @@ private:
 	struct PrevCalcEntry {
 		float worldPos[3];
 		float screenPos[2];
+		float prevNegDelta[3];
+		bool  hasPrevDelta;
 	};
 
 	static constexpr uint32_t kVehGridSize = 512u;
@@ -84,7 +86,8 @@ private:
 
 	uint16_t FindNearScreenGrid(const SpatialGrid &g, const std::vector<RawCalcAnchor> &list, float sx, float sy) const;
 	bool     IsNearOutScreenGrid(float sx, float sy) const;
-	bool     FindPrevCalcAnchor(float wx, float wy, float wz, float outPrevWorld[3], float outPrevScreen[2], float &outDistSq) const;
+	bool     FindPrevCalcAnchor(float wx, float wy, float wz, float outPrevWorld[3], float outPrevScreen[2],
+	                            float outPrevNegDelta[3], bool &outHasPrevDelta, float &outDistSq) const;
 
 	bool        m_installed   = false;
 	uint32_t    m_lastVpW     = 0u;

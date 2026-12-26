@@ -45,11 +45,16 @@ public:
 	// Resets frame table on device reset.
 	void ResetAll();
 
-	// Resolves nearest moving entity whose velocity aligns with (corDx, corDy, corDz): dot > 0 and |corDelta - vehDelta| < 0.6 m.
+	// Resolves nearest moving entity whose velocity aligns with (corDx, corDy, corDz): dot > 0 and |corDelta - vehDelta| < 0.7 m.
 	uint32_t FindNearestMovingMotionIdByVelocity(float wx, float wy, float wz,
 	                                             float corDx, float corDy, float corDz, float maxDistSq) const;
+	// Checks whether motionId's rigid-body displacement at worldPos aligns with 1-tick (corDx, corDy, corDz) (uPrev-aware).
+	bool MotionIdMatchesVelocityAtPoint(uint32_t motionId, const float worldPos[3],
+	                                    float corDx, float corDy, float corDz) const;
 	// Reads the current-frame negDeltaPos (prevPos - currPos, uPrev carry-patched after PatchHandoffUPrev) for motionId.
 	bool GetDeltaNegPos(uint32_t motionId, float outNegDelta[3]) const;
+	// Reads the exact rigid-body backward displacement (negDeltaPos + backQuat rotation around pivot) at worldPos.
+	bool GetDeltaNegPosAtPoint(uint32_t motionId, const float worldPos[3], float outNegDelta[3]) const;
 
 	// Fast O(1) check for LeafCapture building-pipe atomics: true if frame is tracked or near local ped/vehicle.
 	bool IsFrameTrackedOrNearLocal(const rw::RwFrame *fr, const float pos[3]) const;
@@ -157,6 +162,7 @@ private:
 	bool                             m_hasLocalPedPos = false, m_hasLocalVehPos = false, m_inResolveVehAttach = false;
 	int64_t                          m_prevFrameQpc   = 0;
 	float                            m_frameMaxDistSq = 144.0f;
+	float                            m_lastPatchU     = 0.0f;
 };
 
 } // namespace mc::retained

@@ -202,7 +202,7 @@ void MotionTracker::ResetAll()
 	m_localBoneCnt = 0; m_prevLocalBoneCnt = 0; m_localRHandIdx = -1;
 	m_localBonesFrame = UINT64_MAX; m_prevLocalBonesFrame = UINT64_MAX;
 	m_vehSnapCnt = 0u; m_prevVehSnapCnt = 0u; m_hasLocalPedPos = false; m_hasLocalVehPos = false; m_inResolveVehAttach = false;
-	m_prevFrameQpc = 0; m_frameMaxDistSq = 144.0f;
+	m_prevFrameQpc = 0; m_frameMaxDistSq = 144.0f; m_lastPatchU = 0.0f;
 }
 
 void MotionTracker::BeginFrameIfNeeded(uint64_t frameId)
@@ -227,7 +227,7 @@ void MotionTracker::BeginFrameIfNeeded(uint64_t frameId)
 	} else { m_prevVehSnapCnt = 0u; }
 	m_vehSnapCnt = 0u; m_hasLocalPedPos = false; m_hasLocalVehPos = false;
 	m_frameWheelFb = 0; m_frameSnaps = 0; m_particleDeltas = 0;
-	m_dirtyUpload = false; m_hasMoving = false;
+	m_dirtyUpload = false; m_hasMoving = false; m_lastPatchU = 0.0f;
 	m_localAiming = mc::input::Camera1000Hz::Instance().IsSimAimingYawLocked();
 	m_localRootNegDp[0] = m_localRootNegDp[1] = m_localRootNegDp[2] = 0.0f;
 	ResolveLocalPlayerAimRootsSeh(m_localPlayerRoot, m_localWeaponRoot, m_localVehRoot);
@@ -779,6 +779,30 @@ uint32_t MotionTracker::AddTranslationMotion(uint64_t frameId, const float currP
 	return mid;
 }
 
+bool MotionTracker::MotionIdMatchesVelocityAtPoint(uint32_t motionId, const float worldPos[3],
+                                                   float corDx, float corDy, float corDz) const
+{
+	if (!worldPos || motionId == 0u || motionId >= m_deltas.size())
+		return false;
+	const auto &gd = m_deltas[motionId];
+	const float r[3] = { worldPos[0] - gd.pivot[0], worldPos[1] - gd.pivot[1], worldPos[2] - gd.pivot[2] };
+	float rPrev[3]{};
+	QuatRotVecMt(gd.backQuat, r, rPrev);
+	const float vx = -gd.negDeltaPos[0] + (r[0] - rPrev[0]);
+	const float vy = -gd.negDeltaPos[1] + (r[1] - rPrev[1]);
+	const float vz = -gd.negDeltaPos[2] + (r[2] - rPrev[2]);
+	if (corDx * vx + corDy * vy + corDz * vz <= 0.0f) return false;
+	const float ddx = corDx - vx, ddy = corDy - vy, ddz = corDz - vz;
+	if (ddx * ddx + ddy * ddy + ddz * ddz < 0.49f) return true;
+	if (m_lastPatchU > 1e-4f) {
+		// PatchHandoffUPrev adds uPrev * prevNegDelta to m_deltas; compare uncarried 1-tick estimate too.
+		const float invScale = 1.0f / (1.0f + m_lastPatchU);
+		const float sx = corDx - vx * invScale, sy = corDy - vy * invScale, sz = corDz - vz * invScale;
+		if (sx * sx + sy * sy + sz * sz < 0.49f) return true;
+	}
+	return false;
+}
+
 uint32_t MotionTracker::FindNearestMovingMotionIdByVelocity(float wx, float wy, float wz,
                                                             float corDx, float corDy, float corDz, float maxDistSq) const
 {
@@ -786,6 +810,7 @@ uint32_t MotionTracker::FindNearestMovingMotionIdByVelocity(float wx, float wy, 
 		return 0u;
 	uint32_t bestId = 0u;
 	float bestD2 = maxDistSq;
+	const float wp[3] = { wx, wy, wz };
 	const int gx = static_cast<int>(floorf(wx * kInvCell));
 	const int gy = static_cast<int>(floorf(wy * kInvCell));
 	const int gz = static_cast<int>(floorf(wz * kInvCell));
@@ -802,16 +827,7 @@ uint32_t MotionTracker::FindNearestMovingMotionIdByVelocity(float wx, float wy, 
 					const float ox = gd.pivot[0] - wx, oy = gd.pivot[1] - wy, oz = gd.pivot[2] - wz;
 					const float d2 = ox * ox + oy * oy + oz * oz;
 					if (d2 >= bestD2) continue;
-					// Exact rigid-body point displacement (includes omega x r at vehicle corners during sharp turns).
-					const float r[3] = { -ox, -oy, -oz };
-					float rPrev[3]{};
-					QuatRotVecMt(gd.backQuat, r, rPrev);
-					const float vx = -gd.negDeltaPos[0] + (r[0] - rPrev[0]);
-					const float vy = -gd.negDeltaPos[1] + (r[1] - rPrev[1]);
-					const float vz = -gd.negDeltaPos[2] + (r[2] - rPrev[2]);
-					if (corDx * vx + corDy * vy + corDz * vz <= 0.0f) continue;
-					const float ddx = corDx - vx, ddy = corDy - vy, ddz = corDz - vz;
-					if (ddx * ddx + ddy * ddy + ddz * ddz >= 0.49f) continue;
+					if (!MotionIdMatchesVelocityAtPoint(i, wp, corDx, corDy, corDz)) continue;
 					bestD2 = d2;
 					bestId = i;
 				}
@@ -829,6 +845,28 @@ bool MotionTracker::GetDeltaNegPos(uint32_t motionId, float outNegDelta[3]) cons
 	outNegDelta[0] = gd.negDeltaPos[0];
 	outNegDelta[1] = gd.negDeltaPos[1];
 	outNegDelta[2] = gd.negDeltaPos[2];
+	return true;
+}
+
+bool MotionTracker::GetDeltaNegPosAtPoint(uint32_t motionId, const float worldPos[3], float outNegDelta[3]) const
+{
+	if (!outNegDelta || !worldPos || motionId == 0u || motionId >= m_deltas.size())
+		return false;
+	const auto &gd = m_deltas[motionId];
+	float dx = gd.negDeltaPos[0], dy = gd.negDeltaPos[1], dz = gd.negDeltaPos[2];
+	if (gd.backQuat[3] < 0.999999f) {
+		const float r[3] = { worldPos[0] - gd.pivot[0], worldPos[1] - gd.pivot[1], worldPos[2] - gd.pivot[2] };
+		if (r[0] * r[0] + r[1] * r[1] + r[2] * r[2] <= 25.0f) {
+			float rPrev[3]{};
+			QuatRotVecMt(gd.backQuat, r, rPrev);
+			dx += rPrev[0] - r[0];
+			dy += rPrev[1] - r[1];
+			dz += rPrev[2] - r[2];
+		}
+	}
+	outNegDelta[0] = dx;
+	outNegDelta[1] = dy;
+	outNegDelta[2] = dz;
 	return true;
 }
 
@@ -858,6 +896,7 @@ void MotionTracker::PatchHandoffUPrev(mc::gfx::ProxyD3D11Device9 *dev, float uPr
 	const bool spikeClear = (uPrev < 0.0f);
 	const float effU      = spikeClear ? 0.0f : ((uPrev > 0.98f) ? 0.98f : uPrev);
 	const bool applyCarry = (effU > 1e-4f);
+	m_lastPatchU = applyCarry ? effU : 0.0f;
 	bool anyPatched = false;
 	for (uint32_t i = 1u; i < cnt; ++i) {
 		Entry *e = (i < m_deltaEntries.size()) ? m_deltaEntries[i] : nullptr;
