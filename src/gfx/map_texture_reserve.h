@@ -26,7 +26,7 @@ public:
 		       threading.DriverConcurrentCreates;
 	}
 
-	static constexpr unsigned kMaxBins = 64u;
+	static constexpr unsigned kMaxBins = 96u;
 	static constexpr unsigned kMaxOverflow = 32u;
 	static constexpr unsigned kBatch = 256u;
 
@@ -214,7 +214,12 @@ private:
 			auto &bin = m_bins[i];
 			if (&bin == m_replace.victim) continue;
 			if (bin.demand >= 2) {
-				Grow(bin, bin.demand);
+				// When a warm bin empties under a heavier burst (#258/#461245), add 50% headroom so the next
+				// crowd or CR burst does not chase 1:1 behind demand.
+				const unsigned desired = (!bin.ready && bin.goal && bin.demand > bin.goal)
+				                             ? (std::min)(kBatch, bin.demand + (bin.demand >> 1u))
+				                             : bin.demand;
+				Grow(bin, desired);
 				if (bin.goal < bin.demand && bin.demand > waiting.count) {
 					waiting = {bin.desc, bin.demand};
 					target = &bin;
@@ -299,7 +304,8 @@ private:
 			}
 			if (!self.m_disabled.load(std::memory_order_acquire)) {
 				for (unsigned i = 0; i < self.m_binCount; ++i) {
-					if (self.m_bins[i].ready < self.m_bins[i].goal) { request = &self.m_bins[i]; break; }
+					auto &b = self.m_bins[i];
+					if (b.ready < b.goal && (!request || b.lastUse > request->lastUse)) request = &b;
 				}
 			}
 			if (!request) {

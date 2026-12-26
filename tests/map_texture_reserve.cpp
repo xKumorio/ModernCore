@@ -92,11 +92,17 @@ static bool TestArizonaBurstAndLargeShape(ID3D11Device *gpu)
 	                                     D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
 	if (take(uiBanner) != mc::MapReserveResult::Unsupported)
 		return false;
-	// 4. Verify small pow2 BGRA8 textures (e.g. 2x2_0x15_m1 bursts on Arizona, #258/#459727) are reserved.
+	// 4. Verify small pow2 BGRA8 textures (e.g. 2x2_0x15_m1 bursts on Arizona, #258/#459727) are reserved,
+	//    and >64 distinct shapes fit inside kMaxBins=96 without NoSlot (#258/#461245).
 	const D3D11_TEXTURE2D_DESC tinyPow2{ 2u, 2u, 1u, 1u, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0},
 	                                     D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
 	if (take(tinyPow2) == mc::MapReserveResult::Unsupported || take(tinyPow2) == mc::MapReserveResult::Unsupported)
 		return false;
+	for (UINT i = 32u; i < 72u; ++i) {
+		const D3D11_TEXTURE2D_DESC d{ 64u + 4u * i, 64u, 1u, 1u, DXGI_FORMAT_BC1_UNORM, {1, 0},
+		                              D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+		if (take(d) == mc::MapReserveResult::NoSlot || take(d) == mc::MapReserveResult::NoSlot) return false;
+	}
 
 	fill();
 
@@ -105,12 +111,12 @@ static bool TestArizonaBurstAndLargeShape(ID3D11Device *gpu)
 		if (take(burstDesc) == mc::MapReserveResult::Ready) ++burstHits;
 	const bool largeHit = take(largeDesc) == mc::MapReserveResult::Ready && take(largeDesc) == mc::MapReserveResult::Ready;
 	const bool tinyHit = take(tinyPow2) == mc::MapReserveResult::Ready && take(tinyPow2) == mc::MapReserveResult::Ready;
-	const D3D11_TEXTURE2D_DESC d31{ 64u + 4u * 31u, 64u, 1u, 1u, DXGI_FORMAT_BC1_UNORM, {1, 0},
+	const D3D11_TEXTURE2D_DESC d71{ 64u + 4u * 71u, 64u, 1u, 1u, DXGI_FORMAT_BC1_UNORM, {1, 0},
 	                                D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
-	const bool shape32Hit = take(d31) == mc::MapReserveResult::Ready;
-	std::printf("Arizona expanded reserve: burst=%u/128 large1024=%d tiny2x2=%d shape32=%d\n",
-	            burstHits, largeHit, tinyHit, shape32Hit);
-	return burstHits == 128u && largeHit && tinyHit && shape32Hit;
+	const bool shape72Hit = take(d71) == mc::MapReserveResult::Ready;
+	std::printf("Arizona expanded reserve: burst=%u/128 large1024=%d tiny2x2=%d shape72=%d\n",
+	            burstHits, largeHit, tinyHit, shape72Hit);
+	return burstHits == 128u && largeHit && tinyHit && shape72Hit;
 }
 
 static bool TestReserveReassignment(ID3D11Device *gpu, bool exhaustPages)

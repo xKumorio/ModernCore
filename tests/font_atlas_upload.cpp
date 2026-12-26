@@ -364,5 +364,28 @@ int main()
 		      canonical.texture.releases == 1u,
 		      "unregistering canonical clears proxy aliases and releases cached atlas");
 	}
+	// Idle native ID3DXFont lending cache avoids repeated D3DXCreateFontIndirect GDI churn on transient bursts (#258/#461245).
+	{
+		TestDevice lendDev;
+		TestFont lendReal;
+		mc::gfx::RegisterFontAtlasCacheDevice(&lendDev);
+		mc::gfx::FontAtlasKey lk{};
+		lk.dev = &lendDev; lk.height = 42; lk.weight = FW_BOLD; lk.charSet = DEFAULT_CHARSET;
+		mc::gfx::NormalizeFontFaceLower(lk.faceName, L"Arial");
+		check(mc::gfx::BorrowCachedRealFont(lk, 1u, &lendDev, 1u) == nullptr, "cold borrow returns null");
+		{
+			mc::gfx::ProxyID3DXFont f1(&lendDev, &lendReal, false, &lk, &lendDev, 1u, 1u, true);
+			RECT r{ 0, 0, 300, 80 };
+			check(f1.DrawTextW(nullptr, L"Plate 777", -1, &r, DT_CALCRECT, 0xFFFFFFFFu) > 0, "initial lent font draws");
+		}
+		auto *borrowed = mc::gfx::BorrowCachedRealFont(lk, 1u, &lendDev, 1u);
+		check(borrowed == &lendReal, "released transient font lends its native ID3DXFont back on matching descriptor");
+		check(mc::gfx::BorrowCachedRealFont(lk, 1u, &lendDev, 1u) == nullptr, "borrowed native ID3DXFont is exclusive while checked out");
+		mc::gfx::ReturnCachedRealFont(lk, 1u, &lendDev, 1u, borrowed);
+		check(mc::gfx::BorrowCachedRealFont(lk, 2u, &lendDev, 1u) == nullptr, "mismatched d3dx9 module slot does not borrow");
+		check(mc::gfx::BorrowCachedRealFont(lk, 1u, &lendDev, 2u) == nullptr, "mismatched mipLevels does not borrow");
+		mc::gfx::UnregisterFontAtlasCacheDevice(&lendDev);
+		check(mc::gfx::BorrowCachedRealFont(lk, 1u, &lendDev, 1u) == nullptr, "unregister releases cached idle native font");
+	}
 	return failures != 0;
 }
