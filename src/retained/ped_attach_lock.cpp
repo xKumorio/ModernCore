@@ -205,7 +205,7 @@ void ProbeLiveAddresses()
 
 inline const uint8_t *GetLocalPlayerPed()
 {
-	const uint8_t idx = *reinterpret_cast<const uint8_t *>(gta::kLocalPlayerIndex);
+	const uint8_t idx = *reinterpret_cast<const uint8_t *>(gta::kPlayerInFocus);
 	if (idx < 2u) {
 		const uint8_t *p = *reinterpret_cast<const uint8_t *const *>(gta::kPlayersArrayPed + static_cast<size_t>(idx) * 0x190u);
 		if (p) return p;
