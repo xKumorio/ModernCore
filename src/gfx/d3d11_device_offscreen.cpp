@@ -305,7 +305,7 @@ void ProxyD3D11Device9::ApplyWindowModeForPP(const D3DPRESENT_PARAMETERS &pp)
 {
 	if (!m_hwnd || !IsWindow(m_hwnd))
 		return;
-	if (IsIconic(m_hwnd)) ShowWindow(m_hwnd, SW_RESTORE);
+	if (IsIconic(m_hwnd) && m_presenter.IsAppActive()) ShowWindow(m_hwnd, SW_RESTORE);
 	HMONITOR hMon = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
 	MONITORINFOEXA mi{};
 	mi.cbSize = sizeof(mi);
@@ -413,7 +413,7 @@ void ProxyD3D11Device9::ApplyWindowModeForPP(const D3DPRESENT_PARAMETERS &pp)
 			             static_cast<int>(monW), static_cast<int>(monH),
 			             winFocused ? (SWP_FRAMECHANGED | SWP_SHOWWINDOW) : (SWP_FRAMECHANGED | SWP_NOACTIVATE));
 		}
-	} else if (!m_userWindowed) {
+	} else if (!m_userWindowed && !IsIconic(m_hwnd)) {
 		// Preserve launcher/mod-owned windowed styles when already sized; only rescue unsized 0x0 HWNDs.
 		RECT curCr{};
 		const bool hasValidClient = GetClientRect(m_hwnd, &curCr) &&
