@@ -304,7 +304,7 @@ uint16_t World2DReproj::MatchClusterToAnchor(const Cluster2D &c, bool isRhw, boo
 
 	// Small ImGui badge/pill/icon directly touching an already-matched rect, OR vertically stacked centered line
 	// of the same multi-line 3D label (e.g. Arizona house info #47874), inherits that rect's exact anchor.
-	if (bestId == 0u && !isRhw && !isVertsOnly && !strictStaticHud && !inRadarCorner) {
+	if (bestId == 0u && !isRhw && !isVertsOnly && !strictStaticHud && !inRadarCorner && !inTopRightHud) {
 		for (size_t ri = m_matchedRects.size(); ri > 0u; --ri) {
 			const auto &mr = m_matchedRects[ri - 1u];
 			if ((mr.flags & 1u) != 0u) continue;
@@ -327,7 +327,12 @@ uint16_t World2DReproj::MatchClusterToAnchor(const Cluster2D &c, bool isRhw, boo
 		const uint32_t kind = a.flags & 0xFu;
 		// For RHW draws and verts-only D3DXSprite/ID3DXFont draws (SA-MP killfeed/chat/TAB), ONLY allow exact
 		// CSprite::CalcScreenCoors / D3DXVec3Project anchors (never hijack static UI onto passing background peds).
+		// Likewise, never let generic Ped/Vehicle fallback anchors hijack static Ortho HUD in the top-right corner
+		// (e.g. Evolve Saint-Louis HUD / HP / armor bars, #429/#451576).
 		if (isRhw || isVertsOnly) {
+			if (kind != kW2DKindCalcScreen)
+				continue;
+		} else if (inTopRightHud && (isStaticHud || !m_hasPrevFrame)) {
 			if (kind != kW2DKindCalcScreen)
 				continue;
 		} else if (kind != kW2DKindCalcScreen && kind != kW2DKindPed && kind != kW2DKindVehicle) {
@@ -337,6 +342,8 @@ uint16_t World2DReproj::MatchClusterToAnchor(const Cluster2D &c, bool isRhw, boo
 		const float ay = a.screenPos[1];
 		const float dxBox = (ax < c.minX) ? (c.minX - ax) : ((ax > c.maxX) ? (ax - c.maxX) : 0.0f);
 		float dyBox = (ay < c.minY) ? (c.minY - ay) : ((ay > c.maxY) ? (ay - c.maxY) : 0.0f);
+		if (!isRhw && !isVertsOnly && inTopRightHud && (isStaticHud || !m_hasPrevFrame) && (dxBox > 24.0f || dyBox > 24.0f))
+			continue;
 		const bool ancMoving = movingRhw && ((a.flags & 0x10u) != 0u) &&
 			((ax - a.prevScreenPos[0]) * (ax - a.prevScreenPos[0]) + (ay - a.prevScreenPos[1]) * (ay - a.prevScreenPos[1]) >= 4.0f);
 		if (kind == kW2DKindPed) {
@@ -375,7 +382,7 @@ uint16_t World2DReproj::MatchClusterToAnchor(const Cluster2D &c, bool isRhw, boo
 	}
 
 	// Cross-draw-call cohesion for multi-draw ImGui badges (pills/icons/borders adjacent to a matched badge rect).
-	if (bestId == 0u && !isRhw && !isVertsOnly && !strictStaticHud && !inRadarCorner && c.primCount <= 12u) {
+	if (bestId == 0u && !isRhw && !isVertsOnly && !strictStaticHud && !inRadarCorner && !inTopRightHud && c.primCount <= 12u) {
 		float bestAdj = 28.0f * 28.0f;
 		for (const auto &mr : m_matchedRects) {
 			if ((mr.flags & 1u) != 0u) continue;

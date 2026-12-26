@@ -296,6 +296,7 @@ int main()
 	{
 		const Badge evMove{{1542, 1717, 158, 189, 346}, {1545, 1570, 161, 186, 2}, {1576, 1710, 164, 183, 40}, 1630.0f, 195.0f, 1558.0f};
 		init(evMove, 0.0f);
+		r.m_simCamPos[0] = 2.0f; // camMoved=true while panning
 		// Shift previous clusters so this badge is proven moving (!isStaticHud && camMoved).
 		for (auto &pc : r.m_prevClusters) { pc.cx -= 18.0f; pc.cy += 6.0f; }
 		r.m_anchors[1].flags = kW2DKindPed | 0x10u;
@@ -316,6 +317,25 @@ int main()
 		const auto badgeAnc = draw({1444, 1596, 281, 312, 296});
 		check(badgeAnc == 2,
 		      "exact Ped anchor beneath Evolve nametag beats distant unrelated CalcScreen anchor (#449299)");
+
+		// Evolve RP (#429/#451576): static top-right Ortho HUD (Saint-Louis logo, fist, HP/armor bars) must NOT be
+		// hijacked by a passing Ped anchor or distant CalcScreen anchor, nor chain-propagate to adjacent HUD widgets.
+		r.m_matchedRects.clear();
+		r.m_currClusters.clear();
+		r.m_prevClusters.clear();
+		r.m_hasPrevFrame = false;
+		r.m_anchorCount = 2;
+		r.m_anchors[1].flags = kW2DKindPed;
+		r.m_anchors[1].screenPos[0] = 1830.0f; r.m_anchors[1].screenPos[1] = 80.0f;
+		r.m_anchors[2].flags = kW2DKindCalcScreen;
+		r.m_anchors[2].screenPos[0] = 1710.0f; r.m_anchors[2].screenPos[1] = 165.0f; // >24px away from both HUD boxes
+		const auto hudLogoAnc = draw({1798, 1872, 0, 80, 2});
+		const auto hudBarAnc  = draw({1635, 1763, 94, 130, 2});
+		check(hudLogoAnc == 0 && hudBarAnc == 0,
+		      "static Evolve top-right Ortho HUD must not be hijacked by Ped or distant CalcScreen anchors (#451576)");
+		r.m_simCamPos[0] = 0.0f;
+		r.m_simView = r.m_prevSimView = identity;
+		r.m_hasPrevFrame = true;
 	}
 
 	for (const auto [dx, dy] : {std::pair{157, 115}, std::pair{-766, 547}, std::pair{840, -205}}) {
