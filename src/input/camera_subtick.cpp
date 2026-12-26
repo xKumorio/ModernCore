@@ -317,13 +317,7 @@ void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender
 		if (m_lastSubWasPreRender) {
 			// Measure exact post-PreRender gap (Scene3D+HUD+Subtick#1 or back-to-back PreRender at 60-80 FPS)
 			// separately so it never pollutes normal subtick EMA and never freezes stale during 0-subtick cycles.
-			const int64_t gapCl = (std::clamp)(dt, nomPer, nomPer * 4LL);
-			// Decay quickly when recovering from a CPU spike so post-spike carry burns off in ~4 frames,
-			// while smoothing upward spikes with 3:1 EMA.
-			m_preRenderGapEmaQpc = (m_preRenderGapEmaQpc <= 0)
-				? gapCl
-				: ((gapCl < m_preRenderGapEmaQpc) ? ((m_preRenderGapEmaQpc + gapCl) / 2LL)
-				                                  : ((m_preRenderGapEmaQpc * 3LL + gapCl) / 4LL));
+			m_preRenderGapEmaQpc = UpdatePreRenderGapEmaQpc(m_preRenderGapEmaQpc, dt, nomPer);
 		} else if (!preRender) {
 			if (dt >= nomPer / 2 && dt <= onTargetHi) {
 				m_subSlowStreak = 0;
@@ -379,15 +373,8 @@ void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender
 	const int64_t prevSpan = (m_subPrevSpanQpc > 0) ? m_subPrevSpanQpc : ((prev.valid && prev.periodQpc > 0) ? prev.periodQpc : nomPer);
 	const int64_t maxSpan  = (std::min)(maxValidDt, (std::max)((std::max)(usePer * 2LL, realDt * 2LL), stepQpc * 2LL));
 	const int64_t spanQpc  = (std::clamp)(TargetTravelSpanQpc(prev.mode, stepQpc, uPrev, prevSpan), minStepQpc, maxSpan);
-	const bool cpuBoundCycle = seededEntry ||
-		(!preRender && realDt > onTargetHi) ||
-		(preRender && !m_lastSubWasPreRender && m_preRenderGapEmaQpc > onTargetHi);
-	if (cpuBoundCycle) {
-		if (spanQpc > usePer) usePer = spanQpc;
-	} else if (usePer != nomPer || spanQpc > onTargetHi) {
-		const int64_t minP = static_cast<int64_t>(static_cast<double>(spanQpc) / 1.15);
-		if (minP > usePer) usePer = minP;
-	}
+	usePer = ResolveSubtickPlaybackPeriodQpc(usePer, nomPer, onTargetHi, realDt, spanQpc,
+	                                         m_preRenderGapEmaQpc, preRender, m_lastSubWasPreRender, seededEntry);
 	m_subPrevSpanQpc      = spanQpc;
 	m_subPrevTimeMs       = p.timeMs;
 	m_lastSubWasPreRender = preRender;

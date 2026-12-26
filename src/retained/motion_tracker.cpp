@@ -446,7 +446,7 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 					const float ex = currPos[0] - (bc.pos[0] + rRel[0]), ey = currPos[1] - (bc.pos[1] + rRel[1]), ez = currPos[2] - (bc.pos[2] + rRel[2]);
 					const float pe2 = ex * ex + ey * ey + ez * ez;
 					const float qd = fabsf(currQuat[0] * predQ[0] + currQuat[1] * predQ[1] + currQuat[2] * predQ[2] + currQuat[3] * predQ[3]);
-					if (pe2 < 9.0e-6f && qd > 0.99994f) {
+					if (pe2 < 2.25e-5f && qd > 0.9997f) {
 						const float lx = currPos[0] - bc.pos[0], ly = currPos[1] - bc.pos[1], lz = currPos[2] - bc.pos[2];
 						const float l2 = lx * lx + ly * ly + lz * lz;
 						if (l2 > 1.5625f) continue;
@@ -887,6 +887,18 @@ void MotionTracker::OverrideDeltaForExitHandoff(uint32_t motionId, const float n
 	memcpy(gd.backQuat, backQuat, 16);
 	if (motionId < m_deltaEntries.size() && m_deltaEntries[motionId])
 		m_deltaEntries[motionId]->hasPrevDelta = false;
+}
+
+void MotionTracker::RefreshLocalPedBones(uint64_t frameId, const LocalBonePose *bones, uint32_t count, int32_t rHandIdx)
+{
+	if (frameId == 0u || frameId != m_curFrameId || !bones || count == 0u || count > kMaxLocalLiveBones)
+		return;
+	memcpy(m_localBones, bones, count * sizeof(LocalBonePose));
+	m_localBoneCnt    = count;
+	m_localBonesFrame = frameId;
+	m_localRHandIdx   = rHandIdx;
+	memcpy(m_localPedPos, m_localBones[0].pos, 12u);
+	m_hasLocalPedPos  = true;
 }
 
 void MotionTracker::PatchHandoffUPrev(mc::gfx::ProxyD3D11Device9 *dev, float uPrev)

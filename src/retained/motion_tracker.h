@@ -41,6 +41,9 @@ public:
 	// Seamless Subtick -> origIdle exit handoff: replaces a local entity's 50 ms delta with the exact
 	// displayed 100+ Hz live pose delta and clears stale prev carry before PatchHandoffUPrev runs.
 	void OverrideDeltaForExitHandoff(uint32_t motionId, const float negDeltaPos[3], const float backQuat[4]);
+	// Refreshes current-frame local ped bones after CPed::Render updates RpHAnimHierarchy so attached
+	// weapons/accessories rendered during/after CPed::Render match exact frame-N bone poses (#429).
+	void RefreshLocalPedBones(uint64_t frameId, const LocalBonePose *bones, uint32_t count, int32_t rHandIdx);
 
 	// Resets frame table on device reset.
 	void ResetAll();

@@ -84,6 +84,36 @@ inline void InterpolateCameraTarget(int16_t mode, const float prev[3], const flo
 		out[i] = curr[i] + (prev[i] - curr[i]) * u;
 }
 
+inline int64_t UpdatePreRenderGapEmaQpc(int64_t emaQpc, int64_t dtQpc, int64_t nomPer)
+{
+	const int64_t gapCl = (std::clamp)(dtQpc, nomPer, nomPer * 4LL);
+	if (emaQpc <= 0) return gapCl;
+	// Decay quickly (1:1) only when recovering from a CPU spike (> 2x nominal period);
+	// keep symmetric 3:1 EMA during normal mixed cadence (e.g. 60 Hz Sim / 100 Hz PedTick)
+	// so alternating 10 ms / 16.7 ms gaps do not bias downward and clamp at alpha = 1.0 (#429).
+	if (gapCl < emaQpc && emaQpc > nomPer * 2LL) return (emaQpc + gapCl) / 2LL;
+	return (emaQpc * 3LL + gapCl) / 4LL;
+}
+
+inline int64_t ResolveSubtickPlaybackPeriodQpc(int64_t usePer, int64_t nomPer, int64_t onTargetHi,
+                                               int64_t realDt, int64_t spanQpc, int64_t preRenderGapEmaQpc,
+                                               bool preRender, bool lastSubWasPreRender, bool seededEntry)
+{
+	// Back-to-back 0-subtick PreRender->PreRender cycles (e.g. every 3rd frame at SimHz=60 / effPedHz=100)
+	// carry a full render-interval step (realDt > onTargetHi): play spanQpc at 1.00x instead of dividing
+	// by 1.15 into 13.9/14.8 ms, which froze vehicle, ped, and camera at alpha=1.0 (#429).
+	const bool cpuBoundCycle = seededEntry ||
+		(!preRender && realDt > onTargetHi) ||
+		(preRender && (realDt > onTargetHi || (!lastSubWasPreRender && preRenderGapEmaQpc > onTargetHi)));
+	if (cpuBoundCycle) {
+		if (spanQpc > usePer) usePer = spanQpc;
+	} else if (usePer != nomPer || spanQpc > onTargetHi) {
+		const int64_t minP = static_cast<int64_t>(static_cast<double>(spanQpc) / 1.15);
+		if (minP > usePer) usePer = minP;
+	}
+	return usePer;
+}
+
 // Pure next-tick GTA:SA CCamera::Process transition cosine weight (pitch) & projected horizontal lever-arm ratio (yaw).
 struct TransitionGainInput {
 	bool     active       = false;

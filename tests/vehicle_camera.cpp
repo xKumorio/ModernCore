@@ -74,6 +74,22 @@ static int CheckHandoff()
 	check(h.u == 0.0f, "late tick without history reset");
 	h.Update(0.99f, 1000, 10800, 1000000);
 	check(h.u == 0.98f, "early tick carry cap");
+
+	// Issue #429 (60 Hz Sim / 100 Hz PedTick): back-to-back 0-subtick PreRender->PreRender cycles
+	// must play full 16-17 ms span at 1.00x instead of dividing by 1.15 into 13.9/14.8 ms.
+	constexpr int64_t kNom100 = 10000, kHi100 = 10800;
+	check(ResolveSubtickPlaybackPeriodQpc(13500, kNom100, kHi100, 16700, 17000, 13500, true, true, false) == 17000,
+	      "0-subtick PreRender->PreRender cycle compressed 17ms span (#429)");
+	check(ResolveSubtickPlaybackPeriodQpc(13500, kNom100, kHi100, 16600, 16000, 13500, true, true, false) == 16000,
+	      "0-subtick PreRender->PreRender cycle compressed 16ms span (#429)");
+	// Healthy 200 Hz C-bug PreRender (realDt <= onTargetHi, preRenderGap <= onTargetHi) keeps /1.15 catch-up.
+	check(ResolveSubtickPlaybackPeriodQpc(5000, 5000, 5400, 5000, 5750, 5000, true, false, false) == 5000,
+	      "200 Hz C-bug PreRender should not inflate period on minor carry");
+	// Mixed 10 ms / 16.7 ms cadence uses symmetric 3:1 EMA; >2x spike recovery still decays 1:1.
+	check(UpdatePreRenderGapEmaQpc(16000, 10000, kNom100) == 14500,
+	      "normal cadence PreRender gap EMA biased downward (#429)");
+	check(UpdatePreRenderGapEmaQpc(30000, 10000, kNom100) == 20000,
+	      "post-spike PreRender gap EMA lost fast 1:1 decay");
 	return failures;
 }
 
