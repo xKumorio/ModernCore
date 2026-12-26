@@ -144,8 +144,8 @@ static constexpr SettingDescriptor kSettings[kSettingCount] = {
 		"Телеметрия", "Telemetry", "自动遥测",
 		"Авто-телеметрия", "Auto Telemetry", "自动遥测诊断",
 		"Автоматические отчёты: метрики производительности, FPS, краши, отпечаток оборудования, лог игры, INI и список модулей. Логи и описания могут содержать личные данные. Ручной /mc debug работает всегда и отправляет отчёт с вашим описанием.",
-		"Only performance metrics, FPS and crash logs are sent to fix bugs faster. No passwords, nicknames, tokens or personal data are ever collected or stored. Manual /mc debug always works.",
-		"仅发送性能、FPS 与崩溃日志以帮助更快修复问题。绝不收集或存储任何密码、昵称或个人隐私数据。手动 /mc debug 始终可用。",
+		"Automatic reports send performance metrics, FPS, crashes, hardware fingerprint, game log, INI and module list. Logs and descriptions may contain personal data. Manual /mc debug always works and sends a report with your description.",
+		"自动报告包含性能指标、FPS、崩溃日志、硬件指纹、游戏日志、INI 和已加载模块列表。日志与描述可能包含个人数据。手动 /mc debug 始终可用并会附带您的描述发送报告。",
 		0u, 1u, 1u
 	},
 	// 9: Reset defaults

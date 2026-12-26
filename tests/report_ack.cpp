@@ -257,6 +257,20 @@ int main()
 	Check(InterlockedCompareExchange(&retryPosts, 0, 0) == 1, "concurrent boots uploaded one crash twice");
 	Check(GetFileAttributesA(g_pendingPath) == INVALID_FILE_ATTRIBUTES, "winning pending retry did not clear the file");
 	DeleteFileA(g_pendingPath);
+	const std::string b1 = mc::MakeMultipartBoundary("Report");
+	const std::string b2 = mc::MakeMultipartBoundary("Report");
+	const std::string bc = mc::MakeMultipartBoundary("Crash");
+	auto validBoundary = [](const std::string &b, const char *prefix) {
+		const size_t pLen = strlen(prefix);
+		if (b.size() != pLen + 32u || b.size() > 70u || b.compare(0, pLen, prefix) != 0) return false;
+		for (size_t i = pLen; i < b.size(); ++i)
+			if (!((b[i] >= '0' && b[i] <= '9') || (b[i] >= 'a' && b[i] <= 'f'))) return false;
+		return true;
+	};
+	Check(validBoundary(b1, "----ModernCoreReport"), "report boundary format/RFC2046 length");
+	Check(validBoundary(b2, "----ModernCoreReport"), "second report boundary format");
+	Check(validBoundary(bc, "----ModernCoreCrash"), "crash boundary format/RFC2046 length");
+	Check(b1 != b2, "consecutive multipart boundaries must be random");
 	printf("report acknowledgements: %d failures\n", errors);
 	return errors ? 1 : 0;
 }

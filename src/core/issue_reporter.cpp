@@ -32,7 +32,6 @@ void IssueReportNotifyBootOrDegradeAsync(const char *, const char *) {}
 #include <algorithm>
 #include <atomic>
 #include <charconv>
-#include <random>
 #include <ctype.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -312,12 +311,36 @@ void AppendBytes(std::vector<uint8_t> &dst, const void *src, size_t len)
 }
 
 // Multipart delimiter with 128 random bits, so a payload cannot predict or forge it.
+// Uses dynamic RtlGenRandom (SystemFunction036) with QPC/counter fallback for /EHs-c- & Win7 safety.
 std::string MakeMultipartBoundary(const char *tag)
 {
-	std::random_device rd;
-	char buf[96];
+	uint32_t w[4]{};
+	using RtlGenRandomFn = BOOLEAN(WINAPI *)(PVOID, ULONG);
+	HMODULE adv = GetModuleHandleA("advapi32.dll");
+	if (!adv) adv = LoadLibraryA("advapi32.dll");
+	auto fn = adv ? reinterpret_cast<RtlGenRandomFn>(GetProcAddress(adv, "SystemFunction036")) : nullptr;
+	if (!fn || !fn(w, sizeof(w))) {
+		static std::atomic<uint64_t> s_seq{ 0u };
+		LARGE_INTEGER qpc{};
+		QueryPerformanceCounter(&qpc);
+		uint64_t z = static_cast<uint64_t>(qpc.QuadPart) ^
+		             (static_cast<uint64_t>(GetCurrentProcessId()) << 32) ^
+		             static_cast<uint64_t>(GetCurrentThreadId()) ^
+		             (s_seq.fetch_add(1u, std::memory_order_relaxed) * 0x9E3779B97F4A7C15ull);
+		auto next64 = [&]() -> uint64_t {
+			z += 0x9E3779B97F4A7C15ull;
+			uint64_t x = z;
+			x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+			x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+			return x ^ (x >> 31);
+		};
+		const uint64_t a = next64(), b = next64();
+		w[0] = static_cast<uint32_t>(a);       w[1] = static_cast<uint32_t>(a >> 32);
+		w[2] = static_cast<uint32_t>(b);       w[3] = static_cast<uint32_t>(b >> 32);
+	}
+	char buf[96]{};
 	_snprintf_s(buf, sizeof(buf), _TRUNCATE, "----ModernCore%s%08x%08x%08x%08x",
-	            tag, rd(), rd(), rd(), rd());
+	            tag ? tag : "", w[0], w[1], w[2], w[3]);
 	return buf;
 }
 
