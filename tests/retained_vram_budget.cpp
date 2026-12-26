@@ -61,9 +61,11 @@ int main()
 		Check(b.maxBoneFloat4s >= 32768u, "<=1280MB discrete keeps >=32768 bone float4s");
 	}
 
-	// 3. Low-end UMA iGPU (Intel UHD 128 MB) uses compact Mega/Skin + 128 MB TexArrayPool.
-	{
-		const auto b = ComputeRetainedVramBudget(false, false, true, true, 128u);
+	// 3. UMA iGPUs (both low-end Intel HD/UHD and Gen12+ Raptor Lake/Iris Xe 128 MB, #239) use compact Mega/Skin + 128 MB TexArrayPool
+	// so Intel's 32-bit WDDM driver does not exhaust 32-bit VA and hit 0x887A0020 TDR on crowded servers.
+	const bool lowEndModes[] = { true, false };
+	for (bool lowEnd : lowEndModes) {
+		const auto b = ComputeRetainedVramBudget(false, false, lowEnd, true, 128u);
 		Check(!b.lowVram, "UMA iGPU uses compact (not 32MB discrete lowVram) tier");
 		Check(b.compactTexPool, "UMA iGPU uses compactTexPool");
 		Check(b.megaVbVerts == 1536u * 1024u, "UMA iGPU halves Mega-VB to 48 MB");

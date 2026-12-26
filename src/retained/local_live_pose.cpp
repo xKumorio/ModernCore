@@ -89,7 +89,7 @@ struct LiveSnapshot {
 };
 
 SkeletonReg g_reg{}; MotionReg g_mreg{};
-bool g_preSyncedPed = false, g_preSyncedVeh = false, g_preSyncedPedArticPending = false, g_preRenderRejected = false;
+bool g_preSyncedPed = false, g_preSyncedVeh = false, g_preSyncedPedArticPending = false, g_pendingArticValid = false, g_preRenderRejected = false;
 int64_t g_emaPedDtQpc = 0, g_emaVehDtQpc = 0;
 std::atomic<int64_t>  g_qpcFreq{ 0 }; // [Atomic: Any->Any] initialized once via QueryPerformanceFrequency
 std::atomic<uint32_t> g_seq{ 0u }; std::atomic<bool> g_active{ false };
@@ -534,7 +534,7 @@ bool RegisterLocalPedSkeleton(const void *clump, const rw::RpHAnimHierarchy *hie
 			}
 		} __except (EXCEPTION_EXECUTE_HANDLER) { g_reg.rHandIdx = -1; }
 		g_active.store(false, std::memory_order_relaxed);
-		g_reg.hasCapBones = false; g_reg.hasCapPedRoot = false; g_reg.hasLastRoot = false; g_reg.hasPrevCapRoot = false; g_preSyncedPedArticPending = false;
+		g_reg.hasCapBones = false; g_reg.hasCapPedRoot = false; g_reg.hasLastRoot = false; g_reg.hasPrevCapRoot = false; g_preSyncedPedArticPending = false; g_pendingArticValid = false;
 	}
 	const bool wantPrePub = !changed && !g_preSyncedPed && !g_preRenderRejected && mc::sim::IsSubtickEngineActive() && !IsLocalLivePosePendingExit() && g_active.load(std::memory_order_relaxed);
 	const bool wantArtic  = !changed && g_preSyncedPedArticPending && g_snap.boneCount == boneCount;
@@ -542,10 +542,12 @@ bool RegisterLocalPedSkeleton(const void *clump, const rw::RpHAnimHierarchy *hie
 	RigidPose rootPose{};
 	bool sampledNodes = false, sampledRoot = false;
 	if (!g_reg.hasCapBones || wantPrePub || wantArtic) {
-		__try {
-			sampledNodes = SampleHierarchyWorldPoses(g_reg, nodes);
-			if (sampledNodes) sampledRoot = SampleFramePose(GetLocalPedRootFrame(), rootPose);
-		} __except (EXCEPTION_EXECUTE_HANDLER) { sampledNodes = false; sampledRoot = false; }
+		__try { sampledNodes = SampleHierarchyWorldPoses(g_reg, nodes); }
+		__except (EXCEPTION_EXECUTE_HANDLER) { sampledNodes = false; }
+		if (sampledNodes) {
+			__try { sampledRoot = SampleFramePose(GetLocalPedRootFrame(), rootPose); }
+			__except (EXCEPTION_EXECUTE_HANDLER) { sampledRoot = false; }
+		}
 	}
 	if (sampledNodes) {
 		memcpy(g_reg.capBones, nodes, boneCount * sizeof(RigidPose)); g_reg.hasCapBones = true;
@@ -559,13 +561,12 @@ bool RegisterLocalPedSkeleton(const void *clump, const rw::RpHAnimHierarchy *hie
 			MotionTracker::Instance().RefreshLocalPedBones(frameId, liveBones, boneCount, g_reg.rHandIdx);
 		}
 		if (wantArtic) {
-			// Preserve prevNode, publishQpc, and periodQpc from PublishLocalPedRootPreRender so the root trajectory
-			// stays 100% C0-continuous (advancing prevNode without shifting publishQpc teleported the ped forward by
-			// aT*(1-aT)*(B-A) every origIdle frame). Only refresh currNode's articulated bone poses and invBind.
-			const uint32_t s = SeqlockWriteBegin();
-			memcpy(g_snap.currNode, nodes, boneCount * sizeof(RigidPose));
-			memcpy(g_snap.invBind, g_reg.invBind, boneCount * sizeof(rw::RwMatrix));
-			SeqlockWriteEnd(s);
+			// Do not overwrite g_snap.currNode in-place mid-interval: CPed::Render runs 4-6 ms after
+			// GuardPreRenderWater (alpha ~0.7-0.9), so replacing currNode teleports the displayed pose
+			// instantaneously by alpha * (nodes - currNode) on every origIdle frame at SimHz < PedTick (#429).
+			// Retain the articulated capture in g_reg.capBones so the next subtick PublishLocalLivePose
+			// (or next PreRender via g_pendingArticValid if no subtick runs) advances with exact C0 continuity.
+			g_pendingArticValid = true;
 			g_preSyncedPedArticPending = false;
 		} else if (wantPrePub) {
 			int64_t pubQpc = 0, perQpc = 0; ResolvePrePubTime(pubQpc, perQpc);
@@ -763,7 +764,7 @@ void SyncLocalLivePoseFrameSeq(uint32_t frameSeq, int64_t overridePubQpc, int64_
 void PublishLocalLivePose(int64_t periodQpc, bool isSubtick, int64_t overridePubQpc, bool isPreRender, bool forceSnap)
 {
 	const int64_t qpcFreq = GetQpcFreq();
-	g_preSyncedPed = false; g_preSyncedVeh = false; g_preSyncedPedArticPending = false; g_preRenderRejected = false;
+	g_preSyncedPed = false; g_preSyncedVeh = false; g_preSyncedPedArticPending = false; g_pendingArticValid = false; g_preRenderRejected = false;
 	if (!mc::sim::IsSubtickEngineActive()) {
 		g_active.store(false, std::memory_order_release);
 		return;
@@ -856,17 +857,19 @@ void PublishLocalPedRootPreRender(int64_t periodQpc, int64_t pubQpc, bool forceS
 		g_reg.lastRoot = newRoot; g_preSyncedPed = true;
 		return;
 	}
+	const uint32_t nBones = g_reg.boneCount;
+	const RigidPose *baseNodes = (g_pendingArticValid && g_reg.hasCapBones && g_reg.boneCount == nBones)
+		? g_reg.capBones : g_snap.currNode;
 	float dQ[4]{}; QuatMulConjB(newRoot.quat, g_reg.lastRoot.quat, dQ);
 	RigidPose tmpNodes[kMaxLocalLiveBones]{};
-	const uint32_t nBones = g_reg.boneCount;
 	for (uint32_t b = 0; b < nBones; ++b) {
-		tmpNodes[b] = g_snap.currNode[b];
+		tmpNodes[b] = baseNodes[b];
 		TransformPoseByRootDeltaInternal(g_reg.lastRoot.pos, newRoot.pos, dQ, tmpNodes[b].pos, tmpNodes[b].quat);
 	}
 	const uint32_t s = SeqlockWriteBegin();
 	AdvancePedSnapLocked(tmpNodes, nBones, pubQpc, periodQpc, true, forceSnap, false);
 	SeqlockWriteEnd(s);
-	g_reg.lastRoot = newRoot; g_preSyncedPed = true; g_preSyncedPedArticPending = true;
+	g_reg.lastRoot = newRoot; g_preSyncedPed = true; g_preSyncedPedArticPending = true; g_pendingArticValid = false;
 }
 
 void DeactivateLocalLivePose()
@@ -874,7 +877,7 @@ void DeactivateLocalLivePose()
 	g_exitFrameSeq.store(0u, std::memory_order_release);
 	g_active.store(false, std::memory_order_release);
 	g_rtTrackGen.fetch_add(1u, std::memory_order_release);
-	g_preSyncedPed = false; g_preSyncedVeh = false; g_preSyncedPedArticPending = false; g_preRenderRejected = false; g_emaPedDtQpc = 0; g_emaVehDtQpc = 0;
+	g_preSyncedPed = false; g_preSyncedVeh = false; g_preSyncedPedArticPending = false; g_pendingArticValid = false; g_preRenderRejected = false; g_emaPedDtQpc = 0; g_emaVehDtQpc = 0;
 	const uint32_t s = SeqlockWriteBegin();
 	g_snap.publishQpc = 0; g_snap.vehPublishQpc = 0; g_snap.vehPeriodQpc = 0;
 	g_snap.hasPrev = false; g_snap.hasPrevVeh = false; g_snap.pedMaxD2 = 16.0f; g_snap.vehMaxD2 = 16.0f;
@@ -960,7 +963,7 @@ void HandoffLocalLivePoseOnExit(int64_t evalQpc, uint32_t exitFrameSeq)
 	if (exitFrameSeq != 0u && g_active.load(std::memory_order_acquire)) {
 		// Defer deactivation until RenderThread advances to exitFrameSeq so Replay frames of the preceding
 		// frameSeq never snap vehicle/ped backwards before SubmitSlot publishes the handoff frame.
-		g_preSyncedPed = false; g_preSyncedVeh = false; g_preSyncedPedArticPending = false; g_preRenderRejected = false;
+		g_preSyncedPed = false; g_preSyncedVeh = false; g_preSyncedPedArticPending = false; g_pendingArticValid = false; g_preRenderRejected = false;
 		g_exitFrameSeq.store(exitFrameSeq, std::memory_order_release);
 		return;
 	}
@@ -972,7 +975,7 @@ void ResetLocalLivePose()
 	g_exitFrameSeq.store(0u, std::memory_order_release);
 	g_active.store(false, std::memory_order_relaxed);
 	g_rtTrackGen.fetch_add(1u, std::memory_order_release);
-	g_preSyncedPed = false; g_preSyncedVeh = false; g_preSyncedPedArticPending = false; g_preRenderRejected = false;
+	g_preSyncedPed = false; g_preSyncedVeh = false; g_preSyncedPedArticPending = false; g_pendingArticValid = false; g_preRenderRejected = false;
 	g_reg.clump = nullptr; g_reg.hier = nullptr; g_reg.boneCount = 0; g_reg.hasCapBones = false; g_reg.hasCapPedRoot = false; g_reg.hasLastRoot = false; g_reg.hasPrevCapRoot = false;
 	g_mreg.vehRoot = nullptr; g_mreg.hasCapVeh = false; g_mreg.attachCount = 0; g_mreg.vehCount = 0;
 	RefreshLocalVehOccupants(nullptr);

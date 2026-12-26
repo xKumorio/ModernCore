@@ -82,7 +82,8 @@ inline RetainedVramBudget ComputeRetainedVramBudget(bool useDefaultSrvRing, bool
 		return b;
 	}
 
-	if (useDefaultSrvRing || isLowEndIgpu) {
+	const bool umaIgpu = !isDiscreteGpu && adapterVramMb > 0u && adapterVramMb <= 512u;
+	if (useDefaultSrvRing || isLowEndIgpu || umaIgpu) {
 		b.megaVbVerts       = 1536u * 1024u;       // 48 MB
 		b.megaIbIndices     = 6u * 1024u * 1024u;  // 24 MB
 		b.skinVbVerts       = 320u * 1024u;        // 12.5 MB
