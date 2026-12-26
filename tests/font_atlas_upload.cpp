@@ -2,6 +2,7 @@
 #include <d3d9.h>
 #include <cstdio>
 #include <vector>
+#include "../src/gfx/font_atlas.h"
 
 #pragma comment(lib, "gdi32.lib")
 
@@ -48,6 +49,23 @@ struct TestDevice {
 	TestTexture texture;
 	unsigned createCount = 0;
 	bool scissorDisabled = false;
+	TestDevice *inner = nullptr;
+	bool forwardQi = true;
+	bool emitProbeOnCaps = false;
+	HRESULT QueryInterface(REFIID riid, void **ppv)
+	{
+		if (!ppv) return E_POINTER;
+		if (inner && forwardQi) return inner->QueryInterface(riid, ppv);
+		if (!inner && riid == mc::gfx::kIidMcFontAtlasDevice) { *ppv = this; AddRef(); return S_OK; }
+		*ppv = nullptr;
+		return E_NOINTERFACE;
+	}
+	HRESULT GetDeviceCaps(D3DCAPS9 *caps)
+	{
+		if (inner) return inner->GetDeviceCaps(caps);
+		if (emitProbeOnCaps) mc::gfx::ObserveFontAtlasDeviceProbe(this);
+		return D3D_OK;
+	}
 	void AddRef() {}
 	void Release() {}
 	HRESULT CreateTexture(UINT w, UINT h, UINT, DWORD, D3DFORMAT, D3DPOOL, TestTexture **out, HANDLE *)
@@ -299,6 +317,52 @@ int main()
 		}
 		mc::gfx::UnregisterFontAtlasCacheDevice(&sharedDev);
 		check(sharedDev.texture.releases == 1u, "device unregister releases cached shared atlas cleanly");
+	}
+	// Proxy-wrapped IDirect3DDevice9 (e.g. SAMPFUNCS -> vorbisfile -> ProxyD3D11Device9, #258/#459727) must unwrap
+	// to the canonical registered device via QueryInterface or GetDeviceCaps probe so FontAtlasCore cache is shared.
+	{
+		TestDevice canonical;
+		canonical.emitProbeOnCaps = true;
+		TestDevice qiProxy;
+		qiProxy.inner = &canonical;
+		qiProxy.forwardQi = true;
+		TestDevice opaqueProxy;
+		opaqueProxy.inner = &canonical;
+		opaqueProxy.forwardQi = false;
+		TestDevice unregisteredDev;
+
+		mc::gfx::RegisterFontAtlasCacheDevice(&canonical);
+		check(mc::gfx::ResolveFontAtlasCacheDevice(&canonical) == &canonical, "canonical registered device resolves directly");
+		check(mc::gfx::ResolveFontAtlasCacheDevice(&qiProxy) == &canonical, "COM-forwarding D3D9 wrapper unwraps via QueryInterface");
+		check(mc::gfx::ResolveFontAtlasCacheDevice(&opaqueProxy) == &canonical, "non-QI-forwarding D3D9 wrapper unwraps via GetDeviceCaps probe");
+		check(mc::gfx::ResolveFontAtlasCacheDevice(&unregisteredDev) == nullptr, "unregistered device returns nullptr");
+		// Verify aliased proxies share the exact same cached FontAtlasCore and create the texture on canonical.
+		TestFont proxyReal;
+		mc::gfx::FontAtlasKey pk{};
+		pk.dev = mc::gfx::ResolveFontAtlasCacheDevice(&qiProxy);
+		pk.height = 36; pk.weight = FW_BOLD; pk.charSet = DEFAULT_CHARSET;
+		mc::gfx::NormalizeFontFaceLower(pk.faceName, L"Arial");
+		{
+			mc::gfx::ProxyID3DXFont pf1(&qiProxy, &proxyReal, false, &pk, static_cast<TestDevice *>(const_cast<void *>(pk.dev)));
+			RECT r{ 0, 0, 400, 100 };
+			check(pf1.DrawTextW(nullptr, L"CR Stall 1", -1, &r, DT_CALCRECT, 0xFFFFFFFFu) > 0, "first wrapped font draws");
+		}
+		{
+			TestDevice *c2 = mc::gfx::ResolveFontAtlasCacheDevice(&opaqueProxy);
+			mc::gfx::FontAtlasKey pk2 = pk;
+			pk2.dev = c2;
+			mc::gfx::ProxyID3DXFont pf2(&opaqueProxy, &proxyReal, false, &pk2, c2);
+			RECT r{ 0, 0, 400, 100 };
+			check(pf2.DrawTextW(nullptr, L"CR Stall 1", -1, &r, DT_CALCRECT, 0xFFFFFFFFu) > 0, "second wrapped font draws");
+		}
+		check(canonical.createCount == 1u && qiProxy.createCount == 0u && opaqueProxy.createCount == 0u &&
+		      canonical.texture.regionLocks == 1u,
+		      "wrapped proxies share one canonical FontAtlasCore with 1 create and 1 LockRect");
+		mc::gfx::UnregisterFontAtlasCacheDevice(&canonical);
+		check(mc::gfx::ResolveFontAtlasCacheDevice(&qiProxy) == nullptr &&
+		      mc::gfx::ResolveFontAtlasCacheDevice(&opaqueProxy) == nullptr &&
+		      canonical.texture.releases == 1u,
+		      "unregistering canonical clears proxy aliases and releases cached atlas");
 	}
 	return failures != 0;
 }

@@ -73,9 +73,8 @@ public:
 		const bool isPow2 = td.Width && td.Height &&
 		                    ((td.Width & (td.Width - 1u)) == 0u) && ((td.Height & (td.Height - 1u)) == 0u);
 		// Keep one-off non-pow2 uncompressed UI/plate banners (e.g. 377x85, 512x118, #258/#458498) out of
-		// the reserve bins so repeating BC/pow2 car and map texture bursts do not hit NoSlot.
-		const bool dimOk = isBc ? (((td.Width | td.Height) & 3u) == 0u)
-		                        : (isPow2 && td.Width >= 16u && td.Height >= 16u);
+		// the reserve bins while allowing repeating pow2 BGRA8 textures including 2x2 (#258/#459727).
+		const bool dimOk = isBc ? (((td.Width | td.Height) & 3u) == 0u) : isPow2;
 		if (!IsSupportedFormat(td.Format) || !bindOk ||
 		    td.MiscFlags || td.Usage != D3D11_USAGE_DEFAULT ||
 		    td.ArraySize != 1 || td.CPUAccessFlags || td.SampleDesc.Count != 1 || td.SampleDesc.Quality ||
@@ -161,8 +160,8 @@ private:
 	{
 		const unsigned pages = Pages(bin.desc);
 		// Cap per-bin stock on larger textures while allowing dense compressed map tiles (e.g. 512x512 BC1 m1 = 2 pages,
-		// Arizona CR bursts of 150-250+ textures in one frame, #258/#451064) to scale up to kBatch.
-		const unsigned maxForShape = (pages >= 32u) ? 8u : ((pages >= 16u) ? 16u : ((pages >= 8u) ? 64u : kBatch));
+		// Arizona CR bursts of 150-250+ textures in one frame, #258/#451064) and 512x512 BGRA8 sign bursts (#258/#459727).
+		const unsigned maxForShape = (pages >= 32u) ? 8u : ((pages >= 16u) ? 32u : ((pages >= 8u) ? 64u : kBatch));
 		const unsigned targetGoal = (std::min)(goal, maxForShape);
 		if (targetGoal <= bin.goal) return;
 		const unsigned added = (std::min)(targetGoal - bin.goal, m_freePages / pages);

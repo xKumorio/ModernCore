@@ -27,6 +27,14 @@ void SetFontAtlasScreenAnchorCallback(FontAtlasScreenAnchorFn fn);
 // Thread-safe snapshot of SA-MP CFonts::m_pLittleFont (used by nametags & 3D labels, obeys /fontsize & sa-mp.cfg).
 bool GetSampWorldFontSpec(SampWorldFontSpec &out);
 
+// Private IID used by FontAtlas to unwrap third-party IDirect3DDevice9 proxies (SAMPFUNCS, vorbisfile, etc.)
+// back to the canonical registered ProxyD3D11Device9 without relying on raw pointer equality (#258/#459727).
+inline constexpr GUID kIidMcFontAtlasDevice =
+	{ 0x8F4C2A19u, 0x6B7Eu, 0x4D31u, { 0x9Au, 0x52u, 0xE1u, 0x0Cu, 0x73u, 0x84u, 0xB5u, 0xF2u } };
+
+// Thread-local fallback probe invoked by ProxyD3D11Device9::GetDeviceCaps for proxies that do not forward unknown IIDs.
+void ObserveFontAtlasDeviceProbe(const void *devPtr) noexcept;
+
 // Shared font-atlas cache lifecycle hooks (void* keys stay agnostic to test/proxy device types).
 void RegisterFontAtlasCacheDevice(const void *devPtr);
 void UnregisterFontAtlasCacheDevice(const void *devPtr);

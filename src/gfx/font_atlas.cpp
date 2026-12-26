@@ -106,8 +106,8 @@ struct TextVert {
 
 constexpr uint32_t kMaxAtlasDim           = 1024u;
 constexpr uint32_t kFontFallbackMinVaMb   = 160u;
-constexpr size_t   kMaxCachedFontAtlases  = 24u;
-constexpr size_t   kMaxCachedAtlasBytes   = 16u * 1024u * 1024u;
+constexpr size_t   kMaxCachedFontAtlases  = 32u;
+constexpr size_t   kMaxCachedAtlasBytes   = 24u * 1024u * 1024u;
 constexpr size_t   kFallbackFontCount     = 4u;
 
 SharedGlyphDib g_sharedGlyphDib;
@@ -152,9 +152,12 @@ struct CachedFontEntry {
 
 SRWLOCK                                g_fontCacheLock = SRWLOCK_INIT;
 std::unordered_set<const void *>       g_registeredCacheDevs;
+std::unordered_map<const void *, const void *> g_fontCacheDevAliases;
 std::vector<CachedFontEntry>           g_fontAtlasCache;
 uint64_t                               g_fontCacheTick = 0;
 std::atomic<uint32_t>                  g_fontCacheActiveCount{ 0u };
+thread_local bool                      t_fontDevProbeArmed  = false;
+thread_local const void               *t_fontDevProbeResult = nullptr;
 
 bool IsCacheDeviceRegistered(const void *devPtr)
 {
@@ -163,6 +166,63 @@ bool IsCacheDeviceRegistered(const void *devPtr)
 	const bool ok = g_registeredCacheDevs.find(devPtr) != g_registeredCacheDevs.end();
 	ReleaseSRWLockShared(&g_fontCacheLock);
 	return ok;
+}
+
+IDirect3DDevice9 *ResolveFontAtlasCacheDevice(IDirect3DDevice9 *dev)
+{
+	if (!dev) return nullptr;
+	bool hasRegistered = false;
+	AcquireSRWLockShared(&g_fontCacheLock);
+	if (g_registeredCacheDevs.find(dev) != g_registeredCacheDevs.end()) {
+		ReleaseSRWLockShared(&g_fontCacheLock);
+		return dev;
+	}
+	if (auto it = g_fontCacheDevAliases.find(dev); it != g_fontCacheDevAliases.end()) {
+		auto *canonical = static_cast<IDirect3DDevice9 *>(const_cast<void *>(it->second));
+		ReleaseSRWLockShared(&g_fontCacheLock);
+		return canonical;
+	}
+	hasRegistered = !g_registeredCacheDevs.empty();
+	ReleaseSRWLockShared(&g_fontCacheLock);
+	if (!hasRegistered) return nullptr;
+
+	// Fast COM unwrap for standard D3D9 wrappers (SAMPFUNCS, vorbisfile, mod proxies) that forward QueryInterface.
+	const void *canonical = nullptr;
+	void *qiOut = nullptr;
+	if (SUCCEEDED(dev->QueryInterface(kIidMcFontAtlasDevice, &qiOut)) && qiOut) {
+		static_cast<IDirect3DDevice9 *>(qiOut)->Release();
+		if (IsCacheDeviceRegistered(qiOut)) canonical = qiOut;
+	}
+	// Fallback probe for wrappers that return E_NOINTERFACE on unknown IIDs without forwarding to inner device.
+	if (!canonical) {
+		D3DCAPS9 caps{};
+		t_fontDevProbeResult = nullptr;
+		t_fontDevProbeArmed  = true;
+		dev->GetDeviceCaps(&caps);
+		t_fontDevProbeArmed  = false;
+		const void *probed   = t_fontDevProbeResult;
+		t_fontDevProbeResult = nullptr;
+		if (probed && IsCacheDeviceRegistered(probed)) canonical = probed;
+	}
+	if (!canonical) return nullptr;
+
+	bool logged = false;
+	AcquireSRWLockExclusive(&g_fontCacheLock);
+	if (g_registeredCacheDevs.find(canonical) != g_registeredCacheDevs.end()) {
+		if (g_fontCacheDevAliases.size() < 16u &&
+		    g_fontCacheDevAliases.find(dev) == g_fontCacheDevAliases.end()) {
+			g_fontCacheDevAliases.emplace(dev, canonical);
+			logged = true;
+		}
+	} else {
+		canonical = nullptr;
+	}
+	ReleaseSRWLockExclusive(&g_fontCacheLock);
+	if (logged) {
+		LogInfo("FontAtlas: unwrapped D3D9 proxy device %p -> %p for shared glyph cache",
+		        static_cast<const void *>(dev), canonical);
+	}
+	return static_cast<IDirect3DDevice9 *>(const_cast<void *>(canonical));
 }
 
 std::shared_ptr<FontAtlasCore> AcquireSharedFontAtlasCore(const FontAtlasKey &key, IDirect3DDevice9 *dev, const TEXTMETRICW &tm)
@@ -210,7 +270,8 @@ std::shared_ptr<FontAtlasCore> AcquireSharedFontAtlasCore(const FontAtlasKey &ke
 
 class ProxyID3DXFont final : public ID3DXFontRaw {
 public:
-	ProxyID3DXFont(IDirect3DDevice9 *dev, ID3DXFontRaw *real, bool sampFont = false, const FontAtlasKey *cacheKey = nullptr)
+	ProxyID3DXFont(IDirect3DDevice9 *dev, ID3DXFontRaw *real, bool sampFont = false,
+	               const FontAtlasKey *cacheKey = nullptr, IDirect3DDevice9 *cacheDev = nullptr)
 		: m_dev(dev), m_real(real), m_sampFont(sampFont)
 	{
 		if (m_dev)  m_dev->AddRef();
@@ -218,7 +279,7 @@ public:
 		TEXTMETRICW tm{};
 		if (m_real) m_real->GetTextMetricsW(&tm);
 		if (cacheKey)
-			m_core = AcquireSharedFontAtlasCore(*cacheKey, dev, tm);
+			m_core = AcquireSharedFontAtlasCore(*cacheKey, cacheDev ? cacheDev : dev, tm);
 		else
 			m_core = std::make_shared<FontAtlasCore>(dev, tm);
 		m_lineHeight = m_core->LineHeight();
@@ -894,14 +955,15 @@ HRESULT WINAPI hkCreateFontIndirectA(IDirect3DDevice9 *dev, const D3DXFontDescA 
 	}
 	FontAtlasKey key{};
 	const FontAtlasKey *keyPtr = nullptr;
-	if (desc && IsCacheDeviceRegistered(dev)) {
+	IDirect3DDevice9 *cacheDev = desc ? ResolveFontAtlasCacheDevice(dev) : nullptr;
+	if (desc && cacheDev) {
 		D3DXFontDescW dw{ desc->Height, desc->Width, desc->Weight, desc->MipLevels, desc->Italic,
 		                  desc->CharSet, desc->OutputPrecision, desc->Quality, desc->PitchAndFamily, {} };
 		wcsncpy_s(dw.FaceName, faceW, _TRUNCATE);
-		key = BuildFontKeyFromDescW(dev, dw);
+		key = BuildFontKeyFromDescW(cacheDev, dw);
 		keyPtr = &key;
 	}
-	*pp = new ProxyID3DXFont(dev, real, fromSamp, keyPtr);
+	*pp = new ProxyID3DXFont(dev, real, fromSamp, keyPtr, cacheDev);
 	real->Release();
 	return D3D_OK;
 }
@@ -931,11 +993,12 @@ HRESULT WINAPI hkCreateFontIndirectW(IDirect3DDevice9 *dev, const D3DXFontDescW 
 	}
 	FontAtlasKey key{};
 	const FontAtlasKey *keyPtr = nullptr;
-	if (desc && IsCacheDeviceRegistered(dev)) {
-		key = BuildFontKeyFromDescW(dev, *desc);
+	IDirect3DDevice9 *cacheDev = desc ? ResolveFontAtlasCacheDevice(dev) : nullptr;
+	if (desc && cacheDev) {
+		key = BuildFontKeyFromDescW(cacheDev, *desc);
 		keyPtr = &key;
 	}
-	*pp = new ProxyID3DXFont(dev, real, fromSamp, keyPtr);
+	*pp = new ProxyID3DXFont(dev, real, fromSamp, keyPtr, cacheDev);
 	real->Release();
 	return D3D_OK;
 }
@@ -991,6 +1054,12 @@ void *const kFontThunksW[kMaxFontDllSlots] = {
 
 } // namespace
 
+void ObserveFontAtlasDeviceProbe(const void *devPtr) noexcept
+{
+	if (t_fontDevProbeArmed && !t_fontDevProbeResult)
+		t_fontDevProbeResult = devPtr;
+}
+
 void RegisterFontAtlasCacheDevice(const void *devPtr)
 {
 	if (!devPtr) return;
@@ -1005,6 +1074,10 @@ void UnregisterFontAtlasCacheDevice(const void *devPtr)
 	std::vector<std::shared_ptr<FontAtlasCore>> doomed;
 	AcquireSRWLockExclusive(&g_fontCacheLock);
 	g_registeredCacheDevs.erase(devPtr);
+	for (auto it = g_fontCacheDevAliases.begin(); it != g_fontCacheDevAliases.end(); ) {
+		if (it->second == devPtr) it = g_fontCacheDevAliases.erase(it);
+		else ++it;
+	}
 	size_t write = 0;
 	for (size_t i = 0; i < g_fontAtlasCache.size(); ++i) {
 		if (g_fontAtlasCache[i].key.dev == devPtr) {

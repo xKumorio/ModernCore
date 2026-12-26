@@ -502,7 +502,7 @@ ID3D11DepthStencilView *ProxyD3D11Device9::CreateLevelDsv(ID3D11Texture2D *tex, 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::QueryInterface(REFIID riid, void **ppv)
 {
 	if (!ppv) return E_POINTER;
-	if (riid == IID_IUnknown || riid == IID_IDirect3DDevice9) {
+	if (riid == IID_IUnknown || riid == IID_IDirect3DDevice9 || riid == kIidMcFontAtlasDevice) {
 		*ppv = static_cast<IDirect3DDevice9 *>(this);
 		AddRef();
 		return S_OK;
@@ -536,6 +536,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetDirect3D(IDirect3D9 **pp)
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetDeviceCaps(D3DCAPS9 *pCaps)
 {
+	ObserveFontAtlasDeviceProbe(this);
 	return m_deviceCapsCache.Get(pCaps, [&](D3DCAPS9 &out) -> HRESULT {
 		D3DRASTER_STATUS raster{};
 		const DWORD scanCap = SUCCEEDED(GetRasterStatus(0u, &raster)) ? D3DCAPS_READ_SCANLINE : 0u;
