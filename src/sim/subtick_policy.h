@@ -334,4 +334,25 @@ inline void ComputeSubtickEntryClocks(int64_t nowQpc, int64_t lastDecoupledTickQ
 	outNextRenderQpc = nowQpc;
 }
 
+// Exact vanilla GTA:SA CPed::PreRenderAfterTest (0x5E661E..0x5E6653) predicate for CPedIK::PitchForSlope().
+// Matching this in both renderless subticks and GuardPreRenderWater prevents -10..-31 cm root/model
+// reversals when running on sloped car roofs/hoods or hills (#429/#455491).
+inline bool ShouldApplyPedSlopePitch(uint32_t ikFlags, uint32_t pedType598, float slopePitch, bool skipSlope) noexcept
+{
+	if (skipSlope) return false;
+	if ((ikFlags & 0x08u) != 0u) return true;
+	return (pedType598 > 1u) && (slopePitch != 0.0f);
+}
+
+// When direct SampSyncLocalPlayer() is unavailable (e.g. custom SA-MP clients like Evolve RP),
+// only break the scheduled origIdle() cadence for urgent combat/weapon events at low render rates (< 50 Hz);
+// never slam g_nextRenderQpc = simStart on routine WASD strafing at >= 50 Hz (#429/#455045).
+inline bool ShouldForceRenderOnSyncFailure(bool urgentCombatChange, int64_t lastFullIdleDurQpc,
+                                           int64_t renderIntervalQpc, int64_t qpcFreq) noexcept
+{
+	if (!urgentCombatChange || qpcFreq <= 0 || renderIntervalQpc <= 0) return false;
+	if (lastFullIdleDurQpc > renderIntervalQpc) return false;
+	return renderIntervalQpc > (qpcFreq / 50LL);
+}
+
 } // namespace mc::sim

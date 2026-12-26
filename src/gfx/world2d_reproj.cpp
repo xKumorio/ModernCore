@@ -342,7 +342,7 @@ uint16_t World2DReproj::MatchClusterToAnchor(const Cluster2D &c, bool isRhw, boo
 		const float ay = a.screenPos[1];
 		const float dxBox = (ax < c.minX) ? (c.minX - ax) : ((ax > c.maxX) ? (ax - c.maxX) : 0.0f);
 		float dyBox = (ay < c.minY) ? (c.minY - ay) : ((ay > c.maxY) ? (ay - c.maxY) : 0.0f);
-		if (!isRhw && !isVertsOnly && inTopRightHud && (isStaticHud || !m_hasPrevFrame) && (dxBox > 24.0f || dyBox > 24.0f))
+		if (!isRhw && !isVertsOnly && inTopRightHud && (isStaticHud || !m_hasPrevFrame) && (dxBox > 4.0f || dyBox > 4.0f))
 			continue;
 		const bool ancMoving = movingRhw && ((a.flags & 0x10u) != 0u) &&
 			((ax - a.prevScreenPos[0]) * (ax - a.prevScreenPos[0]) + (ay - a.prevScreenPos[1]) * (ay - a.prevScreenPos[1]) >= 4.0f);
@@ -381,7 +381,21 @@ uint16_t World2DReproj::MatchClusterToAnchor(const Cluster2D &c, bool isRhw, boo
 		}
 	}
 
-	// Cross-draw-call cohesion for multi-draw ImGui badges (pills/icons/borders adjacent to a matched badge rect).
+	// Cross-draw-call cohesion for multi-draw ImGui badges (pills/icons/borders adjacent to a matched badge rect),
+	// plus strict containment inside an already-validated Ortho nametag badge (e.g. Evolve right-side sub-badges/icons
+	// crossing x=0.72*W or >96px from ped center, #429/#455045).
+	constexpr uint16_t kOrthoBadge = 2u;
+	if (bestId == 0u && !isRhw && !isVertsOnly && !inRadarCorner && !inCrosshair) {
+		for (size_t ri = m_matchedRects.size(); ri > 0u; --ri) {
+			const auto &mr = m_matchedRects[ri - 1u];
+			if (mr.flags != kOrthoBadge) continue;
+			if (c.minX >= mr.minX - 2.0f && c.maxX <= mr.maxX + 2.0f &&
+			    c.minY >= mr.minY - 2.0f && c.maxY <= mr.maxY + 2.0f && w < (mr.maxX - mr.minX)) {
+				bestId = mr.anchorId;
+				break;
+			}
+		}
+	}
 	if (bestId == 0u && !isRhw && !isVertsOnly && !strictStaticHud && !inRadarCorner && !inTopRightHud && c.primCount <= 12u) {
 		float bestAdj = 28.0f * 28.0f;
 		for (const auto &mr : m_matchedRects) {
@@ -438,12 +452,11 @@ uint16_t World2DReproj::MatchClusterToAnchor(const Cluster2D &c, bool isRhw, boo
 		}
 		// Both stationary and moving projected Ortho badges (e.g. Evolve custom nametags during sprint/camera turn,
 		// #429/#449299) can have a neighbouring anchor under their embedded icon; coalesce after all HUD vetoes pass.
-		constexpr uint16_t kOrthoBadge = 2u;
 		const uint32_t ancKind = a.flags & 0xFu;
 		const bool movingOrtho = !isStaticHud && m_hasPrevFrame && camMoved;
 		const bool orthoBadgeOk = !isRhw && !isVertsOnly && !inRadarCorner && !inCrosshair &&
 		                          (ancKind == kW2DKindCalcScreen || ancKind == kW2DKindPed) &&
-		                          (movingOrtho || (strictStaticHud && !inTopRightHud));
+		                          (movingOrtho || (!inTopRightHud && (strictStaticHud || !m_hasPrevFrame)));
 		if (orthoBadgeOk && c.primCount == 2u && !m_matchedRects.empty() && !m_currClusters.empty()) {
 			const auto &parent = m_matchedRects.back();
 			const auto &last = m_currClusters.back();

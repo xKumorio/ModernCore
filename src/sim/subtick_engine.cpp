@@ -575,7 +575,9 @@ void __cdecl GuardStreamingUpdate()
 template <size_t Idx> void __cdecl GuardVoid() { if (g_inSimOnlyTick.load(std::memory_order_relaxed)) return; if (auto f = reinterpret_cast<VoidFn>(g_guards[Idx].origTarget)) f(); }
 uint8_t *GetLocalOrContactVeh(uint8_t *p);
 bool HasLocalPedSwimTask();
-void SyncLocalRootsPreRender(bool hasVeh, bool syncPed, bool dirtyVehOnly);
+struct PreRenderSlopeBackup { bool applied = false; uint8_t *ped = nullptr; float ikFloats[4]{}; };
+void SyncLocalRootsPreRender(bool hasVeh, bool syncPed, bool dirtyVehOnly, PreRenderSlopeBackup *slopeBackup = nullptr);
+void RestorePreRenderSlopePitch(const PreRenderSlopeBackup &b);
 void __cdecl GuardPreRenderWater()
 {
 	if (g_inSimOnlyTick.load(std::memory_order_relaxed)) return;
@@ -590,7 +592,8 @@ void __cdecl GuardPreRenderWater()
 		const int64_t preT0 = QpcNow();
 		const bool hasVeh = (GetLocalOrContactVeh(GetLocalPlayerPed()) != nullptr);
 		const bool isSwim = HasLocalPedSwimTask();
-		SyncLocalRootsPreRender(hasVeh, !isSwim, false);
+		PreRenderSlopeBackup slopeBak{};
+		SyncLocalRootsPreRender(hasVeh, !isSwim, false, &slopeBak);
 		auto &cam = mc::input::Camera1000Hz::Instance();
 		cam.PublishSubtickCamera(per, true);
 		const int64_t camPub = cam.LastSubPublishQpc(), camPer = cam.LastSubPeriodQpc();
@@ -600,6 +603,7 @@ void __cdecl GuardPreRenderWater()
 			if (hasVeh) mc::retained::PublishLocalVehPosePreRender(camPer, camPub, camSnap);
 			if (!isSwim) mc::retained::PublishLocalPedRootPreRender(camPer, camPub, camSnap);
 		}
+		if (slopeBak.applied) RestorePreRenderSlopePitch(slopeBak);
 		if (hasVeh) SyncLocalRootsPreRender(true, false, true); // re-dirty root so CAutomobile::PreRender doors/wheels sync
 	}
 }
@@ -848,16 +852,23 @@ PlayerSyncSnapshot CapturePlayerSyncSnapshot()
 	return s;
 }
 
-bool NeedsLocalSync(const PlayerSyncSnapshot &last, const PlayerSyncSnapshot &cur)
+bool NeedsUrgentCombatSync(const PlayerSyncSnapshot &last, const PlayerSyncSnapshot &cur)
 {
 	if (!last.valid || !cur.valid) return false;
 	return cur.isDucking != last.isDucking ||
-	       cur.combatKeys != last.combatKeys ||
-	       cur.stickX != last.stickX ||
-	       cur.stickY != last.stickY ||
+	       ((cur.combatKeys ^ last.combatKeys) & 0x17u) != 0u ||
 	       cur.hasUseGunAnim != last.hasUseGunAnim ||
 	       cur.activeSlot != last.activeSlot ||
 	       (cur.activeSlot == last.activeSlot && cur.activeAmmo < last.activeAmmo);
+}
+
+bool NeedsLocalSync(const PlayerSyncSnapshot &last, const PlayerSyncSnapshot &cur)
+{
+	if (!last.valid || !cur.valid) return false;
+	return NeedsUrgentCombatSync(last, cur) ||
+	       cur.combatKeys != last.combatKeys ||
+	       cur.stickX != last.stickX ||
+	       cur.stickY != last.stickY;
 }
 
 bool CanRunSubtickNow(bool allowVehicle = false)
@@ -941,13 +952,42 @@ void SyncEntityRootLtm(uint8_t *e, bool dirtyOnly = false)
 	reinterpret_cast<void(__thiscall *)(void *)>(kUpdateRwFrame)(e);
 	if (!dirtyOnly) SyncRwObjectRootLtm(*reinterpret_cast<void **>(e + 0x18));
 }
-void SyncLocalRootsPreRender(bool hasVeh, bool syncPed, bool dirtyVehOnly)
+void SyncLocalRootsPreRender(bool hasVeh, bool syncPed, bool dirtyVehOnly, PreRenderSlopeBackup *slopeBackup)
 {
 	__try {
 		if (*reinterpret_cast<const uint8_t *>(kUserPauseAddr) != 0 || *reinterpret_cast<const uint8_t *>(kCodePauseAddr) != 0) return;
 		uint8_t *p = GetLocalPlayerPed();
-		if (syncPed) SyncEntityRootLtm(p);
+		if (syncPed && p && *reinterpret_cast<void *const *>(p + 0x18)) {
+			SyncEntityRootLtm(p);
+			if (slopeBackup && !dirtyVehOnly) {
+				void *intel = *reinterpret_cast<void *const *>(p + 0x47C);
+				const bool skipSlope = (intel != nullptr && (
+					(reinterpret_cast<GetTaskUseGunFn>(kPedIntelGetTaskJetPack)(intel) != nullptr) ||
+					(reinterpret_cast<GetTaskUseGunFn>(kPedIntelGetTaskInAir)(intel) != nullptr)));
+				const uint32_t ikFlags = *reinterpret_cast<const uint32_t *>(p + 0x528);
+				const uint32_t pedType598 = *reinterpret_cast<const uint32_t *>(p + 0x598);
+				const float slopePitch = *reinterpret_cast<const float *>(p + 0x518);
+				if (ShouldApplyPedSlopePitch(ikFlags, pedType598, slopePitch, skipSlope)) {
+					memcpy(slopeBackup->ikFloats, p + 0x518, sizeof(slopeBackup->ikFloats));
+					slopeBackup->ped = p; slopeBackup->applied = true;
+					reinterpret_cast<void(__thiscall *)(void *)>(kPedIkPitchForSlope)(p + 0x50C);
+					SyncRwObjectRootLtm(*reinterpret_cast<void **>(p + 0x18));
+				}
+			}
+		}
 		if (hasVeh) SyncEntityRootLtm(GetLocalOrContactVeh(p), dirtyVehOnly);
+	} __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+void RestorePreRenderSlopePitch(const PreRenderSlopeBackup &b)
+{
+	if (!b.applied || !b.ped) return;
+	__try {
+		memcpy(b.ped + 0x518, b.ikFloats, sizeof(b.ikFloats));
+		if (*reinterpret_cast<void *const *>(b.ped + 0x18)) {
+			reinterpret_cast<void(__thiscall *)(void *)>(kUpdateRwMatrix)(b.ped);
+			reinterpret_cast<void(__thiscall *)(void *)>(kUpdateRwFrame)(b.ped);
+		}
 	} __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 
@@ -1101,7 +1141,8 @@ void SyncLocalPedAndVehHierarchy(bool isPreRender)
 					(reinterpret_cast<GetTaskUseGunFn>(kPedIntelGetTaskInAir)(intel) != nullptr)));
 				auto *ikFlags = reinterpret_cast<uint32_t *>(player + 0x528);
 				if (skipSlope) *ikFlags &= ~0x08u;
-				else if ((*ikFlags & 0x08u) != 0u) {
+				else if (ShouldApplyPedSlopePitch(*ikFlags, *reinterpret_cast<const uint32_t *>(player + 0x598),
+				                                  *reinterpret_cast<const float *>(player + 0x518), false)) {
 					reinterpret_cast<void(__thiscall *)(void *)>(kPedIkPitchForSlope)(player + 0x50C);
 					if (isPreRender) *ikFlags &= ~0x08u; // prevent CPed::PreRenderAfterTest from double-applying slope pitch
 				}
@@ -1283,7 +1324,8 @@ void __cdecl HookedIdle(void *param)
 		if (mc::SampSyncLocalPlayer()) {
 			g_lastSyncedSnap = curSnap;
 			if (inVehSync) g_lastVehSyncQpc = simStart;
-		} else if (needsSync && g_lastFullIdleDurQpc <= renderInterval) {
+		} else if (ShouldForceRenderOnSyncFailure(NeedsUrgentCombatSync(g_lastSyncedSnap, curSnap),
+		                                          g_lastFullIdleDurQpc, renderInterval, g_qpcFreq)) {
 			g_nextRenderQpc = simStart;
 		}
 	}

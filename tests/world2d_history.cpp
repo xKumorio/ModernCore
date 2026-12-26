@@ -333,6 +333,27 @@ int main()
 		const auto hudBarAnc  = draw({1635, 1763, 94, 130, 2});
 		check(hudLogoAnc == 0 && hudBarAnc == 0,
 		      "static Evolve top-right Ortho HUD must not be hijacked by Ped or distant CalcScreen anchors (#451576)");
+		// Adjacent top-right HUD stars (1631..1740, 149..195) must not be grabbed by a CalcScreen anchor 10px outside.
+		r.m_anchors[2].screenPos[0] = 1685.0f; r.m_anchors[2].screenPos[1] = 205.0f;
+		check(draw({1631, 1676, 149, 195, 2}) == 0 && draw({1694, 1740, 149, 195, 2}) == 0,
+		      "static top-right HUD star boxes reject nearby outside CalcScreen anchors (#455045)");
+
+		// Evolve RP (#429/#455045): right-side sub-badge (1415..1431, 344..360) p=58 & icon (1418..1428, 347..357) p=2
+		// strictly inside an anchored nametag (1276..1447, 329..360) p=282 must inherit parent anchor even when crossing x>0.72*W.
+		r.m_matchedRects.clear();
+		r.m_currClusters.clear();
+		r.m_prevClusters.clear();
+		r.m_hasPrevFrame = false;
+		r.m_anchorCount = 1;
+		r.m_anchors[1].flags = kW2DKindPed;
+		r.m_anchors[1].screenPos[0] = 1310.0f; r.m_anchors[1].screenPos[1] = 395.0f; // >96px left of 1415..1431
+		const auto ntParent = draw({1276, 1447, 329, 360, 282});
+		const auto ntLeft   = draw({1279, 1304, 332, 357, 2});
+		const auto ntRight  = draw({1415, 1431, 344, 360, 58});
+		const auto ntRIcon  = draw({1418, 1428, 347, 357, 2});
+		check(ntParent == 1 && ntLeft == 1 && ntRight == 1 && ntRIcon == 1,
+		      "Evolve right-side sub-badge and icon inside anchored nametag inherit parent anchor across 0.72*W (#455045)");
+		r.m_anchorCount = 2;
 		r.m_simCamPos[0] = 0.0f;
 		r.m_simView = r.m_prevSimView = identity;
 		r.m_hasPrevFrame = true;
