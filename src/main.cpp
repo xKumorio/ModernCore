@@ -515,6 +515,21 @@ void OnMainDeviceReady(mc::gfx::ProxyD3D11Device9 *dev)
 
 } // namespace
 
+#ifndef PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
+#define PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION 0x4 // Windows 11 SDK; ignored on older systems
+#endif
+// Windows 11 drops timeBeginPeriod / NtSetTimerResolution for a process whose windows are hidden or minimized,
+// unless the process opts out. Our SimThread pacing and FrameClock rely on that resolution, so opt out here.
+// The call fails on Windows 10; that is harmless and only leaves the default behaviour.
+static bool OptOutTimerResolutionThrottling()
+{
+	PROCESS_POWER_THROTTLING_STATE state{};
+	state.Version     = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+	state.ControlMask = PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+	state.StateMask   = 0; // 0 = honour timer resolution requests regardless of focus
+	return SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state)) != FALSE;
+}
+
 BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved)
 {
 	if (reason == DLL_PROCESS_ATTACH) {
@@ -542,6 +557,7 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved)
 			return TRUE;
 		}
 		mc::LogInit();
+		mc::LogInfo("TimerRes: power throttling opt-out for timer resolution %s", OptOutTimerResolutionThrottling() ? "on" : "unavailable");
 		mc::LogInfo(MC_BUILD_LINE);
 		if (mc::StartupDiagnosticsEnabled())
 			mc::LogInfo("DIAG: startup build=%s %s pid=%lu", __DATE__, __TIME__, GetCurrentProcessId());
