@@ -585,6 +585,7 @@ bool PedAttachLock::IsInCObjectRender()   { return g_curRenderObj != nullptr; }
 void *PedAttachLock::CurrentRenderObject(){ return g_curRenderObj; }
 bool PedAttachLock::IsInPedRender()       { return g_inPedRender > 0; }
 bool PedAttachLock::IsInPedWeaponRender() { return g_curWeapPed != nullptr; }
+void *PedAttachLock::CurrentWeaponPed()   { return g_curWeapPed; }
 bool PedAttachLock::IsInLocalWeaponRender()
 {
 	if (!g_curWeapPed) return false;
@@ -791,6 +792,36 @@ bool PedAttachLock::ResolveRemoteAttach(uint64_t frameId, uintptr_t targetRootKe
 		} else {
 			ioPedKey  = 0u;
 			ioBoneIdx = -1;
+		}
+	}
+
+	// 1b. Direct host-ped lookup during CPed::RenderWeapon: g_curWeapPed already names the exact remote ped,
+	//     so remote weapons lock cleanly even on cold-start frames or when aiming/surfing on moving vehicles (#429/#457033).
+	if (!boundPed && g_curWeapPed && g_curWeapPed != GetLocalPlayerPed()) {
+		RemotePedEntry *pe = FindExistingPed(reinterpret_cast<uintptr_t>(g_curWeapPed));
+		if (pe && pe->lastFrame == frameId && pe->rootFrame != targetRootKey && pe->boneCount > 0u) {
+			int32_t bestBone = -1;
+			float bestScore = 1e30f;
+			for (uint32_t b = 0; b < pe->boneCount; ++b) {
+				const BonePose &bc = pe->currBones[b];
+				const float lx = currPos[0] - bc.pos[0];
+				const float ly = currPos[1] - bc.pos[1];
+				const float lz = currPos[2] - bc.pos[2];
+				const float l2 = lx * lx + ly * ly + lz * lz;
+				if (l2 > 1.5625f) continue;
+				if (l2 < bestScore) { bestScore = l2; bestBone = static_cast<int32_t>(b); }
+			}
+			if (bestBone >= 0) {
+				const BonePose &bc = pe->currBones[bestBone];
+				const float invQ[4] = { -bc.quat[0], -bc.quat[1], -bc.quat[2], bc.quat[3] };
+				const float relC[3] = { currPos[0] - bc.pos[0], currPos[1] - bc.pos[1], currPos[2] - bc.pos[2] };
+				QuatRotVec(invQ, relC, ioLocalPos);
+				QuatMulConjA(bc.quat, currQuat, ioLocalQuat);
+				ioPedKey  = pe->pedKey;
+				ioBoneIdx = static_cast<int16_t>(bestBone);
+				boundPed  = pe;
+				boundBone = bestBone;
+			}
 		}
 	}
 

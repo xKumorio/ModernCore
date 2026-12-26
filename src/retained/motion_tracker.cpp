@@ -2,6 +2,7 @@
 #include "motion_tracker.h"
 #include "rw_quat_math.h"
 #include "local_live_pose.h"
+#include "veh_occupant_policy.h"
 #include "ped_attach_lock.h"
 #include "../input/camera_1000hz.h"
 #include "../core/config.h"
@@ -362,7 +363,8 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 	const rw::RwFrame *frRoot = (targetFr->root && reinterpret_cast<uintptr_t>(targetFr->root) >= 0x10000u)
 		? targetFr->root : targetFr;
 	const Entry *rootE = (frRoot == targetFr && key == rawKey) ? e : FindExisting(reinterpret_cast<uintptr_t>(frRoot));
-	const bool isLocalWeapon = (m_localWeaponRoot && frRoot == m_localWeaponRoot) || PedAttachLock::IsInLocalWeaponRender();
+	const bool isLocalWeapon  = (m_localWeaponRoot && frRoot == m_localWeaponRoot) || PedAttachLock::IsInLocalWeaponRender();
+	const bool isRemoteWeapon = PedAttachLock::IsInPedWeaponRender() && !isLocalWeapon;
 	const bool isLocalVeh    = (m_localVehRoot    && frRoot == m_localVehRoot);
 	const bool isLocalPed    = (m_localPlayerRoot && frRoot == m_localPlayerRoot && !isLocalWeapon);
 	const bool isVehOcc      = (!isLocalVeh && IsLocalVehOccupantRoot(frRoot));
@@ -447,7 +449,7 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 	if (isLocalWeapon && !reusedKey && hasCurrBones && m_localRHandIdx >= 0 && static_cast<uint32_t>(m_localRHandIdx) < m_localBoneCnt) {
 		boundBone = m_localRHandIdx;
 		matchedCurrBones = m_localBones; matchedPrevBones = m_prevLocalBones; matchedHasPrevBones = hasPrevBones;
-	} else if (!isAnyVeh && hasCurrBones) {
+	} else if (!isAnyVeh && !isRemoteWeapon && hasCurrBones) {
 		auto verifyBoundSet = [&](const LocalBonePose *curSet, uint32_t curCnt, const LocalBonePose *prevSet, bool hasPrevSet) -> bool {
 			if (!curSet || e->attachedBoneIdx < 0 || static_cast<uint32_t>(e->attachedBoneIdx) >= curCnt) return false;
 			const LocalBonePose &bn = curSet[e->attachedBoneIdx];
@@ -511,7 +513,7 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 		if (boundBone < 0 && e->lastFrame + 1u == frameId && e->flipped == flipped) {
 			const bool got = (hasPrevBones && acquireBoneSet(m_localBones, m_localBoneCnt, m_prevLocalBones)) ||
 			                 (hasPrevPreBones && acquireBoneSet(m_preRenderBones, m_preRenderBoneCnt, m_prevPreRenderBones));
-			if (!got && hasPrevBones) {
+			if (!got && hasPrevBones && m_localVehRoot == nullptr) {
 				const float rdx = currPos[0] - m_localBones[0].pos[0], rdy = currPos[1] - m_localBones[0].pos[1], rdz = currPos[2] - m_localBones[0].pos[2];
 				if (rdx * rdx + rdy * rdy + rdz * rdz < 2.25f) {
 					// Soft root-lock fallback for animated/bobbing/spinning local ped accessories (reject stationary rotating pickups!).
@@ -671,7 +673,15 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 		}
 	}
 
-	const bool isVehOccAttach = isRemoteAttach && IsLocalVehOccupantPed(reinterpret_cast<const void *>(e->attachedPedKey));
+	const bool isRemoteOnOcc = isRemoteAttach && IsLocalVehOccupantPed(reinterpret_cast<const void *>(e->attachedPedKey));
+	const bool nearLocalOnVeh = (m_localVehRoot != nullptr && m_hasLocalPedPos) &&
+		((currPos[0] - m_localPedPos[0]) * (currPos[0] - m_localPedPos[0]) +
+		 (currPos[1] - m_localPedPos[1]) * (currPos[1] - m_localPedPos[1]) +
+		 (currPos[2] - m_localPedPos[2]) * (currPos[2] - m_localPedPos[2]) < 2.25f);
+	const bool isVehOccAttach = ShouldWeldAttachToLocalVeh(
+		m_localVehRoot != nullptr, isLocalAttach, isLocalWeapon, isAnyVeh, isRemoteOnOcc,
+		isRemoteWeapon, isRemoteWeapon && IsLocalVehOccupantPed(PedAttachLock::CurrentWeaponPed()),
+		PedAttachLock::IsInCObjectRender(), MatchLocalVehOccupantPoint(currPos), nearLocalOnVeh);
 	const bool weldToLocalVeh = isLocalVeh || isVehOcc || isVehOccAttach || (isLocalPed && m_localVehRoot != nullptr);
 	if (mid == 0u && (isLocalPed || isLocalWeapon || isLocalAttach || weldToLocalVeh) && m_deltas.size() < gfx::RetainedGpuRenderer::kMaxMotionEntities) {
 		mid = static_cast<uint32_t>(m_deltas.size());

@@ -47,6 +47,7 @@ public:
 	static void *CurrentRenderObject();
 	static bool  IsInPedRender();
 	static bool  IsInPedWeaponRender();
+	static void *CurrentWeaponPed();
 	static bool  IsInLocalWeaponRender();
 	static bool  IsInVehicleRender();
 	static void  SetInVehicleRender(bool inVeh);

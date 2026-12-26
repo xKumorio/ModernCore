@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "retained/local_live_pose.h"
+#include "retained/veh_occupant_policy.h"
 
 #include "core/math_consts.h"
 #include "core/patch.h"
@@ -15,7 +16,7 @@ namespace {
 constexpr uintptr_t kPlayerInFocusAddr   = 0x00B7CD74u;
 constexpr uintptr_t kPlayersArrayPedAddr = 0x00B7CD98u;
 constexpr uintptr_t kLocalPedPtrAddr     = 0x00B6F5F0u;
-constexpr uint32_t  kMaxVehOccupants     = 24u;
+constexpr uint32_t  kMaxVehOccupants     = 64u;
 
 struct GtaPool {
 	uint8_t     *objects;
@@ -223,13 +224,16 @@ void RefreshOccupantsSeh(const rw::RwFrame *localVehRoot)
 						const float lx = dx * vehMat[0] + dy * vehMat[1] + dz * vehMat[2];
 						const float ly = dx * vehMat[4] + dy * vehMat[5] + dz * vehMat[6];
 						const float lz = dx * vehMat[8] + dy * vehMat[9] + dz * vehMat[10];
-						if (fabsf(lx) <= 2.4f && fabsf(ly) <= 4.8f && lz >= -0.5f && lz <= 2.6f) {
-							const float dvx = *reinterpret_cast<const float *>(p + 0x44u) - vehVx;
-							const float dvy = *reinterpret_cast<const float *>(p + 0x48u) - vehVy;
-							const float dvz = *reinterpret_cast<const float *>(p + 0x4Cu) - vehVz;
-							if (dvx * dvx + dvy * dvy + dvz * dvz <= 0.16f)
-								surfMatch = true;
-						}
+						const float pvx = *reinterpret_cast<const float *>(p + 0x44u);
+						const float pvy = *reinterpret_cast<const float *>(p + 0x48u);
+						const float pvz = *reinterpret_cast<const float *>(p + 0x4Cu);
+						const float dvx = pvx - vehVx;
+						const float dvy = pvy - vehVy;
+						const float dvz = pvz - vehVz;
+						const float relV2 = dvx * dvx + dvy * dvy + dvz * dvz;
+						const float pedV2 = pvx * pvx + pvy * pvy + pvz * pvz;
+						if (IsRemoteSurfOccupantInVehObb(lx, ly, lz, relV2, pedV2))
+							surfMatch = true;
 					}
 				}
 			}
