@@ -112,6 +112,23 @@ inline bool MatchBoolSkipInsertWrapper(const uint8_t bytes[18], uintptr_t &outFl
 	return true;
 }
 
+// True when a module owner label returned by AppendModForAddr refers strictly to samp.dll.
+// Only samp.dll's CObject-only hook at 0x00734570 is safe to bypass for non-CObjects (#339).
+inline bool IsSampInsertHookOwner(const char *owner) noexcept
+{
+	if (!owner) return false;
+	for (const char *p = owner; *p; ++p) {
+		if (p != owner && p[-1] != '(' && p[-1] != ' ' && p[-1] != '\\' && p[-1] != '/')
+			continue;
+		auto low = [](char c) -> char { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c; };
+		if (low(p[0]) == 's' && low(p[1]) == 'a' && low(p[2]) == 'm' && low(p[3]) == 'p' &&
+		    p[4] == '.' && low(p[5]) == 'd' && low(p[6]) == 'l' && low(p[7]) == 'l' &&
+		    (p[8] == '\0' || p[8] == '+' || p[8] == ' '))
+			return true;
+	}
+	return false;
+}
+
 // Installs SSE2 CCamera::IsSphereVisible, FLA-safe fused CEntity::GetIsOnScreen,
 // prefetched trig-free CRenderer::ScanSectorList / ScanBigBuildingList / SetupBigBuildingVisibility,
 // and finger-indexed CLinkList<AlphaObjectInfo>::InsertSorted (0x733910).

@@ -102,6 +102,16 @@ void TestBoolSkipInsertWrapper()
 	badRet[17] = 0x90;
 	Check(!mc::sim::MatchBoolSkipInsertWrapper(badRet, flag, slot), "non-ret tail rejected");
 	Check(!mc::sim::MatchBoolSkipInsertWrapper(nullptr, flag, slot), "null buffer rejected");
+
+	// Issue #339: Only samp.dll's CObject-only hook at 0x00734570 is safe to bypass;
+	// arizona.asi / core.asi / FLA / Optimiser.asi hooks must never be bypassed.
+	Check(mc::sim::IsSampInsertHookOwner("samp.dll+0xA1234"), "samp.dll lowercase matched");
+	Check(mc::sim::IsSampInsertHookOwner("0x07741234 (samp.DLL+0x1234)"), "samp.DLL uppercase matched");
+	Check(!mc::sim::IsSampInsertHookOwner("arizona.asi+0x1CDF0"), "arizona.asi rejected");
+	Check(!mc::sim::IsSampInsertHookOwner("core.asi+0x1234"), "core.asi rejected");
+	Check(!mc::sim::IsSampInsertHookOwner("$fastman92limitAdjuster.asi+0x5000"), "FLA rejected");
+	Check(!mc::sim::IsSampInsertHookOwner("my_samp.dll_fake+0x10"), "suffix-spoofed owner rejected");
+	Check(!mc::sim::IsSampInsertHookOwner(nullptr), "null owner rejected");
 }
 
 void TestFastReadAndAsyncBudget()
