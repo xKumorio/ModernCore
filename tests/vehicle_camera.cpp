@@ -99,6 +99,14 @@ static int CheckHandoff()
 	      "IsLastSubtickBeforeRender missed final subtick before nextRenderQpc (#429)");
 	check(!mc::sim::IsLastSubtickBeforeRender(5000, 5000, 16667, 1000, 5000, 16667, 1500, 500, 0, 8),
 	      "IsLastSubtickBeforeRender false positive when another subtick fits");
+	// Issue #442 (#477435): sensfix.asi lowers accelH (0.0001124) in m53 without lowering accelV (0.000630),
+	// which previously seeded m53 pitch at +0.002520 (9x yaw -0.000281). Vanilla & Y-Axis fix must stay untouched.
+	check(fabsf(ComputeSeedScalePitch(53, -2.5f, 4.0f, 0.0001124f, 0.000630f, 1.0f, 1.0f) - 0.000281f) < 1e-6f,
+	      "sensfix.asi m53 unscaled accelV seeded 9x pitch kick (#442)");
+	check(fabsf(ComputeSeedScalePitch(53, -2.5f, 4.0f, 0.0025f, 0.0015f, 1.0f, 1.0f) - 0.0060f) < 1e-6f,
+	      "vanilla m53 pitch seed altered");
+	check(fabsf(ComputeSeedScalePitch(53, -2.5f, 4.0f, 0.0025f, 0.0025f, 1.0f, 1.0f) - 0.0100f) < 1e-6f,
+	      "Y-Axis fix m53 pitch seed altered");
 	// Mixed 10 ms / 16.7 ms cadence uses symmetric 3:1 EMA; >2x spike recovery still decays 1:1.
 	check(UpdatePreRenderGapEmaQpc(16000, 10000, kNom100) == 14500,
 	      "normal cadence PreRender gap EMA biased downward (#429)");

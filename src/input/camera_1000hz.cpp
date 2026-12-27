@@ -372,7 +372,8 @@ void Camera1000Hz::SeedModeCalibration(int16_t mode, CalibEntry &c) const
 	const CalibEntry *ref = (mode != 4 && r4.seeded && r4.yawHits >= 2u && fabsf(r4.lastAccelH - accelH) < 1e-7f) ? &r4
 	                      : (mode != 53 && r53.seeded && r53.yawHits >= 2u && fabsf(r53.lastAccelH - accelH) < 1e-7f) ? &r53 : nullptr;
 	if (ref && (2.5f * accelH) > 1e-7f) empGain = (std::clamp)(fabsf(ref->scaleYaw) / (2.5f * accelH), 0.02f, 20.0f);
-	c.scaleYaw = mulYaw * xSign * accelH * empGain; c.scalePitch = mulPitch * ySign * useV * empGain;
+	c.scaleYaw   = mulYaw * xSign * accelH * empGain;
+	c.scalePitch = ComputeSeedScalePitch(mode, mulYaw, mulPitch, accelH, useV, ySign, empGain);
 	c.lastAccelH = accelH; c.lastAccelV = accelV; c.xInv = xInv; c.yInv = yInv;
 	c.yawHits = 0; c.pitchHits = 0; c.yawTrack = {}; c.pitchTrack = {}; c.seeded = true; c.empSeeded = (ref != nullptr);
 }
@@ -701,7 +702,8 @@ void Camera1000Hz::PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &sim
 		const bool isVeh = (next.mode == 3 || next.mode == 18 || next.mode == 22);
 		if (abs(consumedDx) >= (isVeh ? 10 : 4) && fabsf(actualDYaw) > 0.0005f && fabsf(actualDYaw) < 2.2f)
 			updateAxis(cal.scaleYaw, cal.yawHits, cal.yawTrack, actualDYaw / (static_cast<float>(consumedDx) * next.fovScale));
-		if (!lmbHeld && abs(consumedDy) >= (isVeh ? 6 : 4) && fabsf(actualDPitch) > 0.0005f &&
+		const int32_t minPitchDy = isVeh ? 6 : (m_verifiedRawParityY ? 2 : 4);
+		if (!lmbHeld && abs(consumedDy) >= minPitchDy && fabsf(actualDPitch) > 0.0005f &&
 		    fabsf(next.currPitch) < 1.35f && fabsf(m_prevSnap.currPitch) < 1.35f)
 			updateAxis(cal.scalePitch, cal.pitchHits, cal.pitchTrack, actualDPitch / (static_cast<float>(consumedDy) * next.fovScale));
 	}

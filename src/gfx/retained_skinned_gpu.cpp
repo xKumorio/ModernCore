@@ -406,6 +406,7 @@ void RetainedGpuRenderer::DrawSkinnedRuns(const RetainedFrameEnv &env, const std
 			} else {
 				D3D11_MAPPED_SUBRESOURCE dms{};
 				if (SUCCEEDED(m_ctx->Map(m_localPedDrawBuf, 0, D3D11_MAP_WRITE_DISCARD, 0, &dms))) {
+					m_clLocalPedDrawsDirty = true;
 					if (dms.pData) memcpy(dms.pData, &ld, sizeof(ld));
 					m_ctx->Unmap(m_localPedDrawBuf, 0);
 					ID3D11ShaderResourceView *locSrvs[2] = { m_localPedDrawSrv, m_localPedBoneSrv };

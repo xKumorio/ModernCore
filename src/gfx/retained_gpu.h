@@ -649,6 +649,7 @@ private:
 	ID3D11ShaderResourceView   *m_localPedDrawSrv         = nullptr;
 	std::vector<GpuDrawItem>    m_clLocalPedDraws;
 	uint32_t                    m_clLocalPedDrawCount     = 0u;
+	bool                        m_clLocalPedDrawsDirty    = false;
 	ID3D11Buffer               *m_motionBuf[kRingCount]   = {};
 	ID3D11ShaderResourceView   *m_motionSrv[kRingCount]   = {};
 	bool                       m_motionUseDefault[kRingCount] = {}; // [RenderThread]

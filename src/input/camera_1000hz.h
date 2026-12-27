@@ -132,6 +132,21 @@ inline int64_t ResolveSubtickPlaybackPeriodQpc(int64_t usePer, int64_t nomPer, i
 	return usePer;
 }
 
+// Guards initial pitch seed against mods like sensfix.asi that lower accelH for aiming (e.g. m53)
+// without lowering accelV (#442/#477435: 4.0*accelV = +0.002520 vs -2.5*accelH = -0.000281 -> 9x pitch kick).
+inline float ComputeSeedScalePitch(int16_t mode, float mulYaw, float mulPitch,
+                                   float accelH, float useV, float ySign, float empGain) noexcept
+{
+	const float yawMag = fabsf(mulYaw * accelH);
+	float pitMag = fabsf(mulPitch * useV);
+	const bool aimMode = (mode == 53 || mode == 55 || mode == 65 || mode == 7 || mode == 8 ||
+	                      mode == 16 || mode == 34 || mode == 45 || mode == 46 || mode == 51);
+	if (aimMode && yawMag > 1e-7f && pitMag > yawMag * 1.8f)
+		pitMag = yawMag;
+	const float pitchSign = (mulPitch < 0.0f) ? -1.0f : 1.0f;
+	return pitchSign * ySign * pitMag * empGain;
+}
+
 // Pure next-tick GTA:SA CCamera::Process transition cosine weight (pitch) & projected horizontal lever-arm ratio (yaw).
 struct TransitionGainInput {
 	bool     active       = false;

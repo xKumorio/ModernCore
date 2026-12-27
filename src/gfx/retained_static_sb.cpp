@@ -98,6 +98,7 @@ void RetainedGpuRenderer::BeginReplayClRecord()
 	m_clTransCamPos[2]  = 0.0f;
 	m_clSlotCount         = 0u;
 	m_clLocalPedDrawCount = 0u;
+	m_clLocalPedDrawsDirty = false;
 	m_clLastSubTick       = -99.0f;
 	m_clHasLiveGuard    = false;
 	m_clRecordProjScale = 1.0f;
@@ -154,8 +155,12 @@ bool RetainedGpuRenderer::UpdateReplayClFrameCbs(ID3D11DeviceContext *immCtx,
 			return mapped.pData != nullptr;
 		};
 		if (!upload(m_localPedBoneBuf, liveBones, liveCnt * 12u * sizeof(float))) return false;
-		if (firstUpload && (m_clLocalPedDraws.size() < m_clLocalPedDrawCount ||
-		    !upload(m_localPedDrawBuf, m_clLocalPedDraws.data(), m_clLocalPedDrawCount * sizeof(GpuDrawItem)))) return false;
+		if (firstUpload || m_clLocalPedDrawsDirty) {
+			if (m_clLocalPedDraws.size() < m_clLocalPedDrawCount ||
+			    !upload(m_localPedDrawBuf, m_clLocalPedDraws.data(), m_clLocalPedDrawCount * sizeof(GpuDrawItem)))
+				return false;
+			m_clLocalPedDrawsDirty = false;
+		}
 	}
 	if (m_clSlotCount == 0u)
 		return true;
