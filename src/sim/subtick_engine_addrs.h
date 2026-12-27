@@ -17,7 +17,6 @@ constexpr uintptr_t kCamGetFadeStatusFn       = 0x0050AE20u;
 constexpr uintptr_t kMenuActiveAddr           = 0x00BA67A4u;
 constexpr uintptr_t kGameStateAddr            = 0x00C8D4C0u;
 constexpr uintptr_t kHwndAddr                 = 0x00C97C1Cu;
-constexpr uintptr_t kPlayerInFocusAddr        = 0x00B7CD74u;
 constexpr uintptr_t kPlayersArrayPedAddr      = 0x00B7CD98u;
 constexpr uintptr_t kCodePauseAddr            = 0x00B7CB48u;
 constexpr uintptr_t kUserPauseAddr            = 0x00B7CB49u;
