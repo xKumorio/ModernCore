@@ -26,6 +26,8 @@ tools/*
 !tools/update_readme.py
 !tools/test_update_readme.py
 !tools/test_version_label.py
+!tools/bench_compare.py
+!tools/test_bench_compare.py
 !tools/test_caps_limits.py
 !tools/test_loc_budget.py
 !tools/test_refusal_coverage.py
