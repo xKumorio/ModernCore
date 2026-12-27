@@ -95,6 +95,15 @@ inline bool ShouldPostFullscreenDeactivation(bool fullscreenWindow, bool visible
 	return fullscreenWindow && !captioned && (needsDisplayRelease || (visible && !iconic));
 }
 
+// Amazing Online (libcef.dll CefRenderWidgetHostViewOSR::GetScreenInfo, #319) calls
+// CefRenderHandler::GetViewRect() on a background thread and aborts with CHECK_GT(view_rect.width, 0)
+// (0x80000003 at libcef.dll+0x27BB2D) if the HWND is minimized (GetClientRect == 0x0) while D3D9 stays
+// active without D3DERR_DEVICELOST. Lower Amazing's borderless window to HWND_BOTTOM instead of minimizing.
+inline bool ShouldMinimizeOnFullscreenDeactivation(bool hasAmazing) noexcept
+{
+	return !hasAmazing;
+}
+
 // Win / Alt+Tab: releasing the emulated display mode before SW_MINIMIZE makes Windows restore the game window
 // 20-40 ms later, unfocused and over the desktop. True FSE must still leave DXGI fullscreen before minimizing.
 inline bool ShouldMinimizeBeforeDisplayRelease(bool needsDisplayRelease, bool exclusiveFullscreen)

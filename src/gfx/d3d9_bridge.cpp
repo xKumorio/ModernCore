@@ -462,15 +462,21 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 			if (startingAmazing)
 				return 0;
 			// Windows restores a window that is minimized while a mode change is still being applied.
-			const bool minimizeFirst = ShouldMinimizeBeforeDisplayRelease(device->NeedsDisplayRelease(), device->IsExclusiveFullscreenActive());
+			const bool allowMinimize = ShouldMinimizeOnFullscreenDeactivation(SentinelEnv().hasAmazing);
+			const bool minimizeFirst = allowMinimize && ShouldMinimizeBeforeDisplayRelease(device->NeedsDisplayRelease(), device->IsExclusiveFullscreenActive());
 			if (!minimizeFirst) device->OnFullscreenDeactivated();
 			// Recheck after leaving exclusive mode. A failed style query is not a borderless window.
 			const bool valid = GetWindowInfo(hwnd, &info) != FALSE;
 			if (valid && (info.dwExStyle & WS_EX_TOPMOST) != 0) SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 			if (valid && focus.ShouldExecuteDeferredMinimize(seq, IsWindowVisible(hwnd) != FALSE) &&
 			    (info.dwStyle & WS_CAPTION) == 0 && !IsIconic(hwnd)) {
-				ShowWindow(hwnd, SW_MINIMIZE);
-				device->EnsureTaskbarTab(hwnd, "DeferMin", true);
+				if (allowMinimize) {
+					ShowWindow(hwnd, SW_MINIMIZE);
+					device->EnsureTaskbarTab(hwnd, "DeferMin", true);
+				} else {
+					SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+					device->EnsureTaskbarTab(hwnd, "DeferLower", true);
+				}
 			}
 			if (minimizeFirst) device->OnFullscreenDeactivated();
 		}

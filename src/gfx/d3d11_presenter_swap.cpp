@@ -485,8 +485,12 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 				SetWindowLongW(m_hwnd, GWL_EXSTYLE, (exSt & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
 			if ((exSt & WS_EX_TOPMOST) != 0)
 				SetWindowPos(m_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-			if (!focused && (curSt & WS_CAPTION) == 0u)
-				ShowWindow(m_hwnd, SW_MINIMIZE);
+			if (!focused && (curSt & WS_CAPTION) == 0u) {
+				if (ShouldMinimizeOnFullscreenDeactivation(SentinelEnv().hasAmazing))
+					ShowWindow(m_hwnd, SW_MINIMIZE);
+				else
+					SetWindowPos(m_hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+			}
 		}
 	}
 }
