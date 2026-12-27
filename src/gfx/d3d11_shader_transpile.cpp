@@ -22,6 +22,7 @@ namespace {
 constexpr uint32_t kShaderCacheMagic = 0x4353434Du; // "MCSC"
 constexpr uint32_t kShaderCacheVer   = 18u;
 constexpr uint8_t kStage0SrgbCacheFlag = 8u;
+constexpr uint8_t kVsDepthBiasCacheFlag = 32u;
 constexpr uint32_t kMaxShaderCacheBytes = 64u * 1024u * 1024u;
 
 struct DiskShaderRecHdr {
@@ -202,8 +203,10 @@ void EnsureShaderCacheLoaded()
 									if (h.numInlines > 256u || h.numVsInputs > 32u || dxBytes == 0u || dxBytes > 4u * 1024u * 1024u ||
 									    dxAtBytes > 4u * 1024u * 1024u || off + recBytes > rd)
 										break;
-									// Only pixel shaders that read stage 0 need rebuilding for sRGB world mips.
-									if (h.isPs && (h.samplerMask & 1u) && !(h.flags & kStage0SrgbCacheFlag)) {
+									// Only pixel shaders that read stage 0 need rebuilding for sRGB world mips,
+									// and vertex shaders need rebuilding for exact clip-space D3DRS_DEPTHBIAS (reprojFlags.w).
+									if ((h.isPs && (h.samplerMask & 1u) && !(h.flags & kStage0SrgbCacheFlag)) ||
+									    (!h.isPs && !(h.flags & kVsDepthBiasCacheFlag))) {
 										off += recBytes;
 										continue;
 									}
@@ -282,7 +285,8 @@ void StoreShaderCache(const TranspiledShader &ts)
 	h.minorVer    = ts.minorVer;
 	h.flags       = (ts.usesRelativeConst ? 1u : 0u) | (ts.usesBoolConst ? 2u : 0u) | (ts.wroteFog ? 4u : 0u) |
 	                (ts.usesIntConst ? 16u : 0u) |
-	                ((ts.isPixelShader && (ts.samplerMask & 1u)) ? kStage0SrgbCacheFlag : 0u);
+	                ((ts.isPixelShader && (ts.samplerMask & 1u)) ? kStage0SrgbCacheFlag : 0u) |
+	                (!ts.isPixelShader ? kVsDepthBiasCacheFlag : 0u);
 	h.samplerMask = ts.samplerMask;
 	h.maxConstF   = ts.maxConstF;
 	h.defBoolMask = ts.defBoolMask;
@@ -1214,7 +1218,9 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 		if (out.majorVer < 3u) hlsl += vsWroteCol1 ? "\to.col0 = saturate(o.col0); o.col1 = saturate(o.col1);\n" : "\to.col0 = saturate(o.col0);\n";
 		hlsl += "\tif (reprojFlags.x > 0.5f) oPos = float4(dot(oPos, reprojRow[0]), dot(oPos, reprojRow[1]), dot(oPos, reprojRow[2]), dot(oPos, reprojRow[3]));\n"
 		        "\toPos.xy += asfloat(vsMeta.zw) * oPos.w;\n"
-		        "\to.pos = float4(oPos.x, oPos.y, oPos.w - oPos.z, oPos.w);\n\treturn o;\n}\n";
+		        "\tfloat _mcZRev = oPos.w - oPos.z;\n"
+		        "\tif (reprojFlags.w != 0.0f && oPos.w > 0.0f) { float _mcZb = _mcZRev - reprojFlags.w * oPos.w; if (_mcZRev >= 0.0f && _mcZRev <= oPos.w) _mcZb = clamp(_mcZb, 0.0f, oPos.w); _mcZRev = _mcZb; }\n"
+		        "\to.pos = float4(oPos.x, oPos.y, _mcZRev, oPos.w);\n\treturn o;\n}\n";
 	} else {
 		if (out.samplerMask != 0u)
 			hlsl += "cbuffer D3D9PsTexLight : register(b4) { float4 psTexLight; };\n"

@@ -355,12 +355,20 @@ uint16_t World2DReproj::MatchClusterToAnchor(const Cluster2D &c, bool isRhw, boo
 			} else if (c.minY > ay) {
 				if ((c.minY - ay) > 32.0f) continue;
 			}
+		} else if (kind == kW2DKindVehicle) {
+			// Driver/passenger custom nametags (e.g. Evolve projects veh.pos + 0.25 + 0.045*dist while anchor is at +1.0m)
+			// can sit up to ~140px above or ~64px below the vehicle top anchor when ped is culled/occluded by tinted glass.
+			if (dxBox > 96.0f) continue;
+			if (c.maxY < ay) {
+				if ((ay - c.maxY) > 140.0f) continue;
+				dyBox = (ay - c.maxY) * 0.4f;
+			} else if (c.minY > ay) {
+				if ((c.minY - ay) > 64.0f) continue;
+			}
 		} else {
 			// Arizona projects TOP of nametag: text sits +6..8px below ay, HP/armor bars sit +28..56px below ay.
-			const float maxBx = (kind == kW2DKindCalcScreen) ? (isRhw ? (ancMoving ? 56.0f : 28.0f) : (isVertsOnly ? 96.0f : 150.0f)) : 64.0f;
-			const float maxBy = (kind == kW2DKindCalcScreen)
-				? (isRhw ? ((c.maxY < ay) ? 72.0f : 64.0f) : (isVertsOnly ? 110.0f : ((c.maxY < ay) ? 180.0f : 140.0f)))
-				: 56.0f;
+			const float maxBx = isRhw ? (ancMoving ? 56.0f : 28.0f) : (isVertsOnly ? 96.0f : 150.0f);
+			const float maxBy = isRhw ? ((c.maxY < ay) ? 72.0f : 64.0f) : (isVertsOnly ? 110.0f : ((c.maxY < ay) ? 180.0f : 140.0f));
 			if (dxBox > maxBx || dyBox > maxBy)
 				continue;
 		}
@@ -450,23 +458,43 @@ uint16_t World2DReproj::MatchClusterToAnchor(const Cluster2D &c, bool isRhw, boo
 				return 0u;
 			}
 		}
-		// Both stationary and moving projected Ortho badges (e.g. Evolve custom nametags during sprint/camera turn,
-		// #429/#449299) can have a neighbouring anchor under their embedded icon; coalesce after all HUD vetoes pass.
+		// Both stationary and moving projected Ortho badges (e.g. Evolve custom nametags during sprint/driving,
+		// #429/#449299/#457033) draw embedded icons, top status icons, and right-edge sub-badges consecutively after
+		// their parent pill; coalesce them onto the parent pill's exact anchor so sub-elements never detach in crowds.
 		const uint32_t ancKind = a.flags & 0xFu;
 		const bool movingOrtho = !isStaticHud && m_hasPrevFrame && camMoved;
 		const bool orthoBadgeOk = !isRhw && !isVertsOnly && !inRadarCorner && !inCrosshair &&
-		                          (ancKind == kW2DKindCalcScreen || ancKind == kW2DKindPed) &&
+		                          (ancKind == kW2DKindCalcScreen || ancKind == kW2DKindPed || ancKind == kW2DKindVehicle) &&
 		                          (movingOrtho || (!inTopRightHud && (strictStaticHud || !m_hasPrevFrame)));
-		if (orthoBadgeOk && c.primCount == 2u && !m_matchedRects.empty() && !m_currClusters.empty()) {
-			const auto &parent = m_matchedRects.back();
+		if (orthoBadgeOk && !m_matchedRects.empty() && !m_currClusters.empty()) {
 			const auto &last = m_currClusters.back();
-			const float px = 0.5f * (parent.minX + parent.maxX);
-			const float py = 0.5f * (parent.minY + parent.maxY);
-			if (parent.flags == kOrthoBadge && last.primCount > 12u && last.cx == px && last.cy == py &&
-			    last.w == parent.maxX - parent.minX && last.h == parent.maxY - parent.minY &&
-			    c.minX > parent.minX && c.maxX < px && c.minY > parent.minY && c.maxY < parent.maxY &&
-			    h < last.h && w <= h * 1.35f && fabsf(cy - py) <= 0.25f * h)
-				bestId = parent.anchorId;
+			// Walk back only through immediately preceding <=48x48 sub-elements of the same badge (never across
+			// an unrelated text/badge cluster, preserving the "stale parent cannot grab a later icon" invariant).
+			for (size_t ri = m_matchedRects.size(); ri > 0u; --ri) {
+				const auto &parent = m_matchedRects[ri - 1u];
+				const float pw = parent.maxX - parent.minX, ph = parent.maxY - parent.minY;
+				if (parent.flags != kOrthoBadge) {
+					if (pw <= 48.0f && ph <= 48.0f && (m_matchedRects.size() - ri) < 3u) continue;
+					break;
+				}
+				const float px = 0.5f * (parent.minX + parent.maxX), py = 0.5f * (parent.minY + parent.maxY);
+				const bool isImmediateParent = (ri == m_matchedRects.size() && last.primCount > 12u &&
+				                                last.cx == px && last.cy == py && last.w == pw && last.h == ph);
+				const bool insideIcon = (isImmediateParent && c.primCount == 2u &&
+				                         c.minX > parent.minX && c.maxX < px && c.minY > parent.minY && c.maxY < parent.maxY &&
+				                         h < ph && w <= h * 1.35f && fabsf(cy - py) <= 0.25f * h);
+				const bool edgeSubBadge = (c.primCount <= 64u && w <= 48.0f && h <= 48.0f && w < pw &&
+				                           c.minX >= px && c.minX <= parent.maxX + 18.0f && c.maxX <= parent.maxX + 24.0f &&
+				                           c.minY >= parent.minY - 6.0f && c.maxY <= parent.maxY + 6.0f);
+				const bool topIcon = (c.primCount <= 16u && w <= 48.0f && h <= 48.0f &&
+				                      c.maxX >= parent.minX - 6.0f && c.minX <= parent.maxX + 6.0f &&
+				                      c.maxY >= parent.minY - 8.0f && c.maxY <= parent.minY + 6.0f);
+				const bool topStackedLine = (c.primCount >= 4u && fabsf(cx - px) <= 16.0f &&
+				                             c.maxY >= parent.minY - 36.0f && c.maxY <= parent.minY + 6.0f);
+				if (insideIcon || edgeSubBadge || topIcon || topStackedLine)
+					bestId = parent.anchorId;
+				break;
+			}
 		}
 		if (m_matchedRects.size() < 512u && (!isRhw || (c.primCount >= 2u && w >= 6.0f && h >= 6.0f && h <= 80.0f))) {
 			const uint16_t flags = isRhw ? static_cast<uint16_t>(1u | (c.primCount >= 8u ? 4u : 0u))

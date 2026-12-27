@@ -571,20 +571,28 @@ void TestShaderCacheRestart(ID3D11Device *dev, const std::vector<DWORD> &bc)
 		const uint32_t v18[] = { kShaderCacheMagic, 18u };
 		DiskShaderRecHdr rec{};
 		rec.hash = extra.hash;
+		rec.flags = 32u; // kVsDepthBiasCacheFlag: upgraded VS stays cached across world-mip PS rebuild
 		rec.dxbcBytes = static_cast<uint32_t>(extra.dxbc.size());
 		std::ofstream previous(cache, std::ios::binary | std::ios::trunc);
 		previous.write(reinterpret_cast<const char *>(v18), sizeof(v18));
 		previous.write(reinterpret_cast<const char *>(&rec), sizeof(rec));
 		previous.write(reinterpret_cast<const char *>(extra.dxbc.data()), extra.dxbc.size());
 		rec.hash += 1u;
+		rec.flags = 0u;
 		rec.isPs = 1u;
 		rec.samplerMask = 1u;
 		previous.write(reinterpret_cast<const char *>(&rec), sizeof(rec));
 		previous.write(reinterpret_cast<const char *>(extra.dxbc.data()), extra.dxbc.size());
+		rec.hash += 1u;
+		rec.isPs = 0u;
+		rec.samplerMask = 0u;
+		previous.write(reinterpret_cast<const char *>(&rec), sizeof(rec));
+		previous.write(reinterpret_cast<const char *>(extra.dxbc.data()), extra.dxbc.size());
 		Check(previous.good(), "Write pre-sRGB vertex and pixel fixtures");
 	}
-	Check(TryLookupShaderCache(extra.hash, false, saved), "World mip update discarded the vertex shader cache");
+	Check(TryLookupShaderCache(extra.hash, false, saved), "World mip update discarded the upgraded vertex shader cache");
 	Check(!TryLookupShaderCache(extra.hash + 1u, true, saved), "World mip update reused a stage-0 pixel shader without sRGB support");
+	Check(!TryLookupShaderCache(extra.hash + 2u, false, saved), "Depth-bias update reused a vertex shader without reprojFlags.w support");
 	restart();
 	mc::g_fixtureDir.clear();
 	SetEnvironmentVariableA("LOCALAPPDATA", oldSize ? old : nullptr);

@@ -12,7 +12,7 @@ namespace mc::gfx {
 namespace {
 
 constexpr uint32_t kCacheMagic     = 0x5844434Du; // 'MCDX'
-constexpr uint32_t kCacheVersion   = 5u;
+constexpr uint32_t kCacheVersion   = 6u;
 constexpr uint32_t kMaxEntries     = 2048u;
 constexpr uint32_t kMaxBlobBytes   = 512u * 1024u;
 constexpr size_t   kMaxTotalBytes  = 24u * 1024u * 1024u;

@@ -25,6 +25,7 @@
 #include "gfx/font_atlas.h"
 #include "input/camera_1000hz.h"
 #include "input/raw_input_thread.h"
+#include "retained/im3d_shadow_motion.h"
 #include "retained/leaf_capture.h"
 #include "retained/local_live_pose.h"
 #include "retained/motion_tracker.h"
@@ -469,7 +470,7 @@ void OnMainDeviceReady(mc::gfx::ProxyD3D11Device9 *dev)
 	mc::ui::SetOverlayCursorContext(dev->GameHwnd(), &IsExternalD3DCursorVisibleBridge);
 	dev->SetOverlayCallbacks(&mc::ui::RenderOverlayOnRenderThread, &mc::ui::ShutdownOverlayOnRenderThread);
 	dev->SetHostShutdownCallback(&OnMainDeviceShutdown);
-	dev->SetGtaHostCallbacks(&ReadGtaCamPosBridge);
+	dev->SetGtaHostCallbacks(&ReadGtaCamPosBridge, &mc::retained::ResolveCustomVsVehicleMotionId);
 	mc::gfx::SetWndProcFilter(&mc::ui::HandleOverlayWndProc);
 	mc::sim::InstallRefPoolFix();
 	mc::sim::InstallStaticShadowCache();

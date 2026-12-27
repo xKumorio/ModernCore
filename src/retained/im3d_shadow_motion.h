@@ -7,10 +7,20 @@
 
 namespace mc::retained {
 
-// Called from hkCVehicleRender for every moving vehicle rendered this frame (enables automatic shadow motion
-// attribution even when mods like AmazingNeon bypass CShadows::StoreShadowForVehicle).
-void RecordRenderedVehicleMotion(const void *veh, uint32_t motionId);
+// Called from hkCVehicleRender for every moving vehicle rendered this frame (enables automatic shadow &
+// post-shadow custom-VS underglow/neon motion attribution even outside CVehicle::Render).
+bool RecordRenderedVehicleMotion(const void *veh, uint32_t motionId, uint64_t frameId = 0ull, float *outPos = nullptr);
+void RecordRenderedVehiclePos(float x, float y, float z, uint32_t motionId, uint64_t frameId);
 void RecordRenderedPedMotion(const float pos[3], uint32_t motionId);
+
+// Extracts the world-space origin of a custom-VS WVP matrix in VS c0..c3 (colMajor = HLSL dp4 transpose,
+// !colMajor = row-major mul) by inverting view*proj in double precision.
+bool ExtractCustomVsClipOriginWorld(const float *vsConstF, const D3DMATRIX &view, const D3DMATRIX &proj,
+                                    bool colMajor, float outWorld[3]);
+
+// Matches a transparent custom-VS 3D draw's c0..c3 WVP origin (e.g. Evolve VEHICLENEON / dynamic headlights
+// drawn after CShadows::RenderStoredShadows) against rendered moving vehicles from the current Sim frame.
+uint32_t ResolveCustomVsVehicleMotionId(const float *vsConstF, const D3DMATRIX &view, const D3DMATRIX &proj);
 
 // Builds stored-shadow OBBs from GTA's CShadows::aShadowsStoredToBeRendered (0xC40430) at the start of
 // CShadows::RenderStoredShadows(), matching unhooked slots (e.g. AmazingNeon) against rendered moving vehicles.

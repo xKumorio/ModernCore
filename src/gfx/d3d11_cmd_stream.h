@@ -655,7 +655,8 @@ private:
 	ID3D11Buffer            *GetImmutableMetaCb(uint32_t a, uint32_t b, uint32_t c, uint32_t d = 0u);
 	void                     BindCustomVsReproj(bool isReplay, bool forRhw = false, uint32_t primCount = 0u);
 	void                     UploadVsReprojCb(ID3D11DeviceContext *ctx, ID3D11Buffer *dstCb, const D3DMATRIX &simView, const D3DMATRIX &simProj,
-	                                          const D3DMATRIX &liveView, float projScale, const D3DMATRIX *motionMat, uint32_t *outMaps);
+	                                          const D3DMATRIX &liveView, float projScale, const D3DMATRIX *motionMat, uint32_t *outMaps,
+	                                          float depthBiasF = 0.0f);
 	bool                     NoteDeviceRemovedHr(HRESULT hr) {
 		if (!IsTextureDeviceLoss(hr)) return false;
 		if (SUCCEEDED(m_deviceLostHr)) m_deviceLostHr = hr;
@@ -776,7 +777,9 @@ private:
 	ID3D11Buffer             *m_cbVsReprojClSlots[kMaxClReprojCams] = {};
 	uint32_t                  m_clReprojCamCount = 0u;
 	uint64_t                  m_vsReprojUploadedGen = 0u; uint32_t m_vsReprojMotionId = 0u;
+	float                     m_vsReprojDepthBias = 0.0f; bool m_vsReprojLiveEnabled = false;
 	D3DMATRIX                 m_vsReprojSimView{}, m_vsReprojSimProj{}, m_clReprojSimView[kMaxClReprojCams]{}, m_clReprojSimProj[kMaxClReprojCams]{};
+	float                     m_clReprojDepthBias[kMaxClReprojCams]{};
 	struct IntConstCb {
 		ID3D11Buffer *cb = nullptr;
 		int32_t       uploaded[16 * 4] = {};

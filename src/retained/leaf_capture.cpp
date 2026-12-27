@@ -819,7 +819,9 @@ void __cdecl hkCarEnvMapRenderCB(void *repEntry, void *object, uint8_t type, uin
 	auto *atomic = static_cast<rw::RpAtomic *>(object);
 	const bool extCar = ShouldRouteCurCarToPassthrough(g_dev ? g_dev->CurrentFrameId() : 0ull, reinterpret_cast<uintptr_t>(&hkCarEnvMapRenderCB), atomic);
 	if (!extCar && !g_inAllInOneFallback && g_cfg.retainedDynamic && type == 1u && TryCaptureSeh(atomic, flags, false, false, true)) { g_leafCapturedInNode = true; return; }
-	FlushLeafCaptureIfTransparent();
+	// Flush pending Retained opaque body/interior draws BEFORE passthrough tinted glass / custom car pipes draw,
+	// so alpha-blended Z-writing windows (e.g. Evolve VEHICLETINT) never render in front of or occlude the car interior.
+	FlushLeafCaptureRigidAndSkinned();
 	ScopedPassthroughMotion pm;
 	if (type == 1u) pm.TrackAtomicIf(atomic, false);
 	float sph[4];
@@ -846,8 +848,12 @@ void __fastcall hkCVehicleRender(void *veh, void *edx)
 	ScopedVehicleRenderGuard vehGuard; ScopedExternalCarPipeProbe carProbe(g_dev, veh, reinterpret_cast<uintptr_t>(&hkCarEnvMapRenderCB));
 	ScopedPassthroughMotion pm; uint32_t vMid = 0u;
 	if (veh && g_dev && g_dev->IsRenderingToMainTarget() && IsSubTickInterpActive()) {
-		vMid = MotionTracker::Instance().TrackEntity(veh, g_dev->CurrentFrameId());
-		pm.Push(vMid); RecordRenderedVehicleMotion(veh, vMid);
+		const uint64_t fid = g_dev->CurrentFrameId();
+		vMid = MotionTracker::Instance().TrackEntity(veh, fid);
+		pm.Push(vMid);
+		float vehRootPos[3]{};
+		if (RecordRenderedVehicleMotion(veh, vMid, fid, vehRootPos))
+			World2DAnchorCollector::Instance().RecordVehicleAnchor(vehRootPos, 1.0f, vMid);
 	}
 	ScopedActiveVehMotion activeVeh(veh, vMid);
 	g_origVehicleRender(veh, edx);

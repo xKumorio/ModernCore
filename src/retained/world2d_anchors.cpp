@@ -327,19 +327,19 @@ bool World2DAnchorCollector::FindPrevCalcAnchor(float wx, float wy, float wz,
 	const int gz = static_cast<int>(floorf(wz));
 	// The masked XOR hash allows each X contribution to be reused without changing bucket order.
 	const uint32_t xBuckets[] = {
-		Hash3DCell(gx - 2, 0, 0), Hash3DCell(gx - 1, 0, 0), Hash3DCell(gx, 0, 0),
-		Hash3DCell(gx + 1, 0, 0), Hash3DCell(gx + 2, 0, 0)
+		Hash3DCell(gx - 3, 0, 0), Hash3DCell(gx - 2, 0, 0), Hash3DCell(gx - 1, 0, 0), Hash3DCell(gx, 0, 0),
+		Hash3DCell(gx + 1, 0, 0), Hash3DCell(gx + 2, 0, 0), Hash3DCell(gx + 3, 0, 0)
 	};
-	float bestD2 = 1.75f * 1.75f; // up to 1.75m/tick (covers fast vehicles/scooters & long ticks while rejecting unrelated neighbors)
+	float bestD2 = 3.0f * 3.0f; // up to 3.0m/tick (covers 200-300 km/h driving even on 35-60Hz ticks while velocity-alignment rejects neighbors)
 	const PrevCalcEntry *best = nullptr;
-	for (int dz = -2; dz <= 2; ++dz) {
-		for (int dy = -2; dy <= 2; ++dy) {
+	for (int dz = -3; dz <= 3; ++dz) {
+		for (int dy = -3; dy <= 3; ++dy) {
 			const uint32_t yz = Hash3DCell(0, gy + dy, gz + dz);
 			const uint16_t heads[] = {
-				g.head[xBuckets[0] ^ yz], g.head[xBuckets[1] ^ yz], g.head[xBuckets[2] ^ yz],
-				g.head[xBuckets[3] ^ yz], g.head[xBuckets[4] ^ yz]
+				g.head[xBuckets[0] ^ yz], g.head[xBuckets[1] ^ yz], g.head[xBuckets[2] ^ yz], g.head[xBuckets[3] ^ yz],
+				g.head[xBuckets[4] ^ yz], g.head[xBuckets[5] ^ yz], g.head[xBuckets[6] ^ yz]
 			};
-			if ((heads[0] | heads[1] | heads[2] | heads[3] | heads[4]) == 0u) continue;
+			if ((heads[0] | heads[1] | heads[2] | heads[3] | heads[4] | heads[5] | heads[6]) == 0u) continue;
 			for (const uint16_t head : heads) {
 				for (uint16_t k = head; k != 0u; k = g.next[k]) {
 					const auto &p = m_prevCalcAnchors[k - 1u];

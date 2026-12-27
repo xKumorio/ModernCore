@@ -354,6 +354,7 @@ public:
 	using SimViewPublishFn   = void (*)(const D3DMATRIX &simView, const D3DMATRIX &simProj, uint64_t frameId, bool has3DView, int64_t presentStartQpc);
 	using MenuActiveFn       = bool (*)();
 	using GtaCamPosFn        = bool (*)(float outPos[3]);
+	using CustomVsMotionFn   = uint32_t (*)(const float *vsConstF, const D3DMATRIX &view, const D3DMATRIX &proj);
 
 	struct FrameDrawStats {
 		uint32_t rigid       = 0;
@@ -369,8 +370,9 @@ public:
 	                                          RetainedCallbackFn flushIfLitFn   = nullptr);
 	void                 SetDecoupledCallbacks(D3D11Presenter::LiveViewFn liveViewFn, SimViewPublishFn publishFn,
 	                                           MenuActiveFn menuActiveFn = nullptr);
-	void                 SetGtaHostCallbacks(GtaCamPosFn camPosFn) {
-		m_gtaCamPosFn = camPosFn;
+	void                 SetGtaHostCallbacks(GtaCamPosFn camPosFn, CustomVsMotionFn customVsMotionFn = nullptr) {
+		m_gtaCamPosFn      = camPosFn;
+		m_customVsMotionFn = customVsMotionFn;
 	}
 	void                 SetOverlayCallbacks(D3D11Presenter::OverlayRenderFn renderFn, D3D11Presenter::OverlayShutFn shutFn) {
 		m_presenter.SetOverlayCallbacks(renderFn, shutFn);
@@ -774,6 +776,7 @@ private:
 	SimViewPublishFn          m_simViewPublishFn = nullptr;
 	MenuActiveFn              m_menuActiveFn     = nullptr;
 	GtaCamPosFn               m_gtaCamPosFn      = nullptr;
+	CustomVsMotionFn          m_customVsMotionFn = nullptr;
 	bool                      m_postFxRasterPending = false; // [DeviceApi]
 	bool                      m_postFxRasterStretchTried = false; // [DeviceApi]
 	DWORD                     m_resolvingTid    = 0;

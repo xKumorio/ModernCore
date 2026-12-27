@@ -190,6 +190,13 @@ VsToPs VsFfp3D(FfpVsIn inp)
 	o.pos = mul(posV, mProj); // mProj already holds exact Reversed-Z (near=1.0, far=0.0)
 	// Match the transpiled sky edge without shifting depth-tested world geometry or doubling the sprite offset.
 	bool ortho = viewportZ.z > 0.5f;
+	// Exact D3D9 constant NDC depth bias in D32_FLOAT RevZ (avoids exponent-dependent D3D11 rasterizer DepthBias jumps).
+	if (!ortho && mWorldInvT1.w != 0.0f && o.pos.w > 0.0f) {
+		float zRev = o.pos.z;
+		float zBiased = zRev - mWorldInvT1.w * o.pos.w;
+		if (zRev >= 0.0f && zRev <= o.pos.w) zBiased = clamp(zBiased, 0.0f, o.pos.w);
+		o.pos.z = zBiased;
+	}
 	if (ortho || (flags.x & kStateNoDepthHalfPx) != 0u) {
 		o.pos.x += viewport.z * o.pos.w;
 		o.pos.y -= viewport.w * o.pos.w;

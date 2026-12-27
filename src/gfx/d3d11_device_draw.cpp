@@ -210,7 +210,15 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawPrimitiveUP(D3DPRIMITIVETYPE pt
 	const uint32_t vOff = cmd.AllocArena(vData, vBytes);
 	if (vOff == FrameCmdBuffer::kInvalidArenaOff) return D3D_OK;
 	++m_curStats.passthrough;
+	uint32_t autoMid = 0u;
+	if (m_vs && m_curPassthroughMotionId == 0u && m_customVsMotionFn && m_curRT == m_mainColor &&
+	    m_rs[D3DRS_ZENABLE] != 0u && m_rs[D3DRS_ZWRITEENABLE] == 0u && m_rs[D3DRS_ALPHABLENDENABLE] != 0u &&
+	    fabsf(m_proj._34) > 0.5f && fabsf(m_proj._44) < 0.5f) {
+		autoMid = m_customVsMotionFn(m_vsConstF, m_view, m_proj);
+	}
+	if (autoMid != 0u) cmd.Emit(CmdOp::SetPassthroughMotion, CmdSetPassthroughMotion{ autoMid });
 	cmd.Emit(CmdOp::DrawUP, CmdDrawUP{ pt, primCnt, vOff, vBytes, stride });
+	if (autoMid != 0u) cmd.Emit(CmdOp::SetPassthroughMotion, CmdSetPassthroughMotion{ 0u });
 	// Preserve m_vb[0] in CPU/executor state so RenderWare's CPU stream cache (d3d92drend.c)
 	// is never desynchronized when mods or overlays call DrawPrimitiveUP without a StateBlock.
 	return D3D_OK;
@@ -262,7 +270,15 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawIndexedPrimitiveUP(D3DPRIMITIVE
 	c.vertArenaOff   = vOff;
 	c.vertBytes      = vBytes;
 	c.stride         = stride;
+	uint32_t autoMid = 0u;
+	if (m_vs && m_curPassthroughMotionId == 0u && m_customVsMotionFn && m_curRT == m_mainColor &&
+	    m_rs[D3DRS_ZENABLE] != 0u && m_rs[D3DRS_ZWRITEENABLE] == 0u && m_rs[D3DRS_ALPHABLENDENABLE] != 0u &&
+	    fabsf(m_proj._34) > 0.5f && fabsf(m_proj._44) < 0.5f) {
+		autoMid = m_customVsMotionFn(m_vsConstF, m_view, m_proj);
+	}
+	if (autoMid != 0u) cmd.Emit(CmdOp::SetPassthroughMotion, CmdSetPassthroughMotion{ autoMid });
 	cmd.Emit(CmdOp::DrawIndexedUP, c);
+	if (autoMid != 0u) cmd.Emit(CmdOp::SetPassthroughMotion, CmdSetPassthroughMotion{ 0u });
 	// Preserve m_vb[0] and m_ib so RenderWare's CPU cache (CurrentVertexBuffer / IndexBuffer2D
 	// used by CFont::RenderFontBuffer for ESC menu & HUD) is never silently invalidated.
 	return D3D_OK;

@@ -33,9 +33,10 @@ constexpr uint32_t kMaxVehMotionPos = 128u;
 constexpr uint32_t kMaxShadowBoxes  = 256u;
 
 VehMotionPos    g_vehPos[kMaxVehMotionPos]{};
-uint32_t        g_vehPosCount = 0u;
+uint32_t        g_vehPosCount   = 0u;
+uint64_t        g_vehPosFrameId = UINT64_MAX;
 VehMotionPos    g_pedPos[kMaxVehMotionPos]{};
-uint32_t        g_pedPosCount = 0u;
+uint32_t        g_pedPosCount   = 0u;
 
 ShadowMotionBox g_boxes[kMaxShadowBoxes]{};
 uint32_t        g_boxCount = 0u;
@@ -103,12 +104,115 @@ uint32_t MatchBoxByObb(float px, float py)
 
 } // namespace
 
-void RecordRenderedVehicleMotion(const void *veh, uint32_t motionId)
+void RecordRenderedVehiclePos(float x, float y, float z, uint32_t motionId, uint64_t frameId)
 {
-	if (!veh || motionId == 0u || g_vehPosCount >= kMaxVehMotionPos) return;
-	float x = 0.0f, y = 0.0f, z = 0.0f;
-	if (!ReadEntityPosSeh(veh, x, y, z)) return;
+	if (frameId != 0ull && frameId != g_vehPosFrameId) {
+		g_vehPosFrameId = frameId;
+		g_vehPosCount   = 0u;
+	}
+	if (motionId == 0u || g_vehPosCount >= kMaxVehMotionPos) return;
+	if (!isfinite(x) || !isfinite(y) || !isfinite(z)) return;
 	g_vehPos[g_vehPosCount++] = { x, y, z, motionId };
+}
+
+bool RecordRenderedVehicleMotion(const void *veh, uint32_t motionId, uint64_t frameId, float *outPos)
+{
+	if (frameId != 0ull && frameId != g_vehPosFrameId) {
+		g_vehPosFrameId = frameId;
+		g_vehPosCount   = 0u;
+	}
+	if (!veh) return false;
+	float x = 0.0f, y = 0.0f, z = 0.0f;
+	if (!ReadEntityPosSeh(veh, x, y, z)) return false;
+	if (outPos) { outPos[0] = x; outPos[1] = y; outPos[2] = z; }
+	RecordRenderedVehiclePos(x, y, z, motionId, frameId);
+	return true;
+}
+
+bool ExtractCustomVsClipOriginWorld(const float *vsConstF, const D3DMATRIX &view, const D3DMATRIX &proj,
+                                    bool colMajor, float outWorld[3])
+{
+	if (!vsConstF || !outWorld) return false;
+	static D3DMATRIX s_cView{}, s_cProj{};
+	static double    s_cInvVP[4][4]{};
+	static bool      s_cValid = false, s_cInvOk = false;
+	const bool hit = s_cValid &&
+	                 memcmp(&s_cView, &view, sizeof(D3DMATRIX)) == 0 &&
+	                 memcmp(&s_cProj, &proj, sizeof(D3DMATRIX)) == 0;
+	if (!hit) {
+		double aug[4][8]{};
+		const float *fv = &view._11, *fp = &proj._11;
+		for (int r = 0; r < 4; ++r) {
+			aug[r][4 + r] = 1.0;
+			for (int c = 0; c < 4; ++c)
+				for (int k = 0; k < 4; ++k)
+					aug[r][c] += static_cast<double>(fv[r * 4 + k]) * static_cast<double>(fp[k * 4 + c]);
+		}
+		bool ok = true;
+		for (int i = 0; i < 4; ++i) {
+			int piv = i; double best = fabs(aug[i][i]);
+			for (int r = i + 1; r < 4; ++r) if (fabs(aug[r][i]) > best) { best = fabs(aug[r][i]); piv = r; }
+			if (best < 1e-12) { ok = false; break; }
+			if (piv != i) for (int c = 0; c < 8; ++c) std::swap(aug[i][c], aug[piv][c]);
+			const double d = 1.0 / aug[i][i];
+			for (int c = 0; c < 8; ++c) aug[i][c] *= d;
+			for (int r = 0; r < 4; ++r) if (r != i) {
+				const double f = aug[r][i];
+				for (int c = 0; c < 8; ++c) aug[r][c] -= f * aug[i][c];
+			}
+		}
+		s_cView = view; s_cProj = proj; s_cValid = true; s_cInvOk = ok;
+		if (ok) for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) s_cInvVP[r][c] = aug[r][4 + c];
+	}
+	if (!s_cInvOk) return false;
+	const double clip[4] = {
+		colMajor ? static_cast<double>(vsConstF[3])  : static_cast<double>(vsConstF[12]),
+		colMajor ? static_cast<double>(vsConstF[7])  : static_cast<double>(vsConstF[13]),
+		colMajor ? static_cast<double>(vsConstF[11]) : static_cast<double>(vsConstF[14]),
+		static_cast<double>(vsConstF[15])
+	};
+	if (!isfinite(clip[0]) || !isfinite(clip[1]) || !isfinite(clip[2]) || !isfinite(clip[3])) return false;
+	if (fabs(clip[0]) + fabs(clip[1]) + fabs(clip[2]) + fabs(clip[3]) < 1e-4) return false;
+	double w[4]{};
+	for (int c = 0; c < 4; ++c)
+		for (int k = 0; k < 4; ++k)
+			w[c] += clip[k] * s_cInvVP[k][c];
+	if (!isfinite(w[3]) || fabs(w[3]) < 1e-4) return false;
+	const double invW = 1.0 / w[3];
+	const float wx = static_cast<float>(w[0] * invW);
+	const float wy = static_cast<float>(w[1] * invW);
+	const float wz = static_cast<float>(w[2] * invW);
+	if (!isfinite(wx) || !isfinite(wy) || !isfinite(wz)) return false;
+	outWorld[0] = wx; outWorld[1] = wy; outWorld[2] = wz;
+	return true;
+}
+
+uint32_t ResolveCustomVsVehicleMotionId(const float *vsConstF, const D3DMATRIX &view, const D3DMATRIX &proj)
+{
+	if (!vsConstF || g_vehPosCount == 0u || !IsSubTickInterpActive()) return 0u;
+	auto matchPos = [](const float p[3]) -> uint32_t {
+		uint32_t bestMid = 0u;
+		float    bestD2  = 0.25f; // <= 0.5m match to vehicle matrix origin (Evolve VEHICLENEON is < 1mm)
+		for (uint32_t i = 0u; i < g_vehPosCount; ++i) {
+			const float dx = p[0] - g_vehPos[i].x;
+			const float dy = p[1] - g_vehPos[i].y;
+			const float dz = p[2] - g_vehPos[i].z;
+			const float d2 = dx * dx + dy * dy + dz * dz;
+			if (d2 <= bestD2) {
+				bestD2  = d2;
+				bestMid = g_vehPos[i].motionId;
+			}
+		}
+		return bestMid;
+	};
+	float wp[3]{};
+	if (ExtractCustomVsClipOriginWorld(vsConstF, view, proj, true, wp)) {
+		if (const uint32_t mid = matchPos(wp)) return mid;
+	}
+	if (ExtractCustomVsClipOriginWorld(vsConstF, view, proj, false, wp)) {
+		if (const uint32_t mid = matchPos(wp)) return mid;
+	}
+	return 0u;
 }
 
 void RecordRenderedPedMotion(const float pos[3], uint32_t motionId)
@@ -213,8 +317,9 @@ void BuildStoredShadowMotionBoxes(const uint32_t *slotMotionIds, uint32_t slotCa
 
 void ClearStoredShadowMotionBoxes()
 {
+	// Keep g_vehPos[] alive until the next frame's first hkCVehicleRender so external post-RenderStoredShadows
+	// hooks (e.g. Evolve VEHICLENEON / dynamic headlights) can still attribute moving-vehicle motionId!
 	g_boxCount    = 0u;
-	g_vehPosCount = 0u;
 	g_pedPosCount = 0u;
 }
 

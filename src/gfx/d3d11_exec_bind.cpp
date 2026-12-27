@@ -113,8 +113,10 @@ uint32_t D3D11Executor::RsDirtyBits(uint32_t rs)
 	case D3DRS_CCW_STENCILFAIL: case D3DRS_CCW_STENCILZFAIL: case D3DRS_CCW_STENCILPASS:
 	case D3DRS_CCW_STENCILFUNC:
 		return 0x0200u;
+	case D3DRS_DEPTHBIAS:
+		return 0x0402u;
 	case D3DRS_FILLMODE: case D3DRS_CULLMODE: case D3DRS_SCISSORTESTENABLE:
-	case D3DRS_DEPTHBIAS: case D3DRS_SLOPESCALEDEPTHBIAS: case D3DRS_CLIPPING:
+	case D3DRS_SLOPESCALEDEPTHBIAS: case D3DRS_CLIPPING:
 	case D3DRS_MULTISAMPLEANTIALIAS:
 		return 0x0400u;
 	default:
@@ -510,8 +512,11 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 				FfpVsDrawCB dcb{};
 				dcb.mWorld = effWorld;
 				const uint32_t gpuMid = isPassMotion ? m_curPassthroughMotionId : 0u;
+				float ffpDepthBiasF = 0.0f;
+				memcpy(&ffpDepthBiasF, &m_rs[D3DRS_DEPTHBIAS], 4);
+				if (!isfinite(ffpDepthBiasF)) ffpDepthBiasF = 0.0f;
 				dcb.mWorldInvT0[0] = effWorld._11; dcb.mWorldInvT0[1] = effWorld._21; dcb.mWorldInvT0[2] = effWorld._31; memcpy(&dcb.mWorldInvT0[3], &gpuMid, 4);
-				dcb.mWorldInvT1[0] = effWorld._12; dcb.mWorldInvT1[1] = effWorld._22; dcb.mWorldInvT1[2] = effWorld._32;
+				dcb.mWorldInvT1[0] = effWorld._12; dcb.mWorldInvT1[1] = effWorld._22; dcb.mWorldInvT1[2] = effWorld._32; dcb.mWorldInvT1[3] = ffpDepthBiasF;
 				dcb.mWorldInvT2[0] = effWorld._13; dcb.mWorldInvT2[1] = effWorld._23; dcb.mWorldInvT2[2] = effWorld._33;
 				memcpy(dcb.matDiffuse, &m_material.Diffuse, 16); memcpy(dcb.matAmbient, &m_material.Ambient, 16);
 				memcpy(dcb.matSpecular, &m_material.Specular, 12); dcb.matSpecular[3] = m_material.Power;
