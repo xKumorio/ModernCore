@@ -28,6 +28,7 @@ struct Fixture {
 	friend void SeedRecovery(Fixture, int16_t, int64_t, int64_t, float);
 	friend void Seed(Fixture, int16_t, int64_t, float, float);
 	friend void SeedSnapped(Fixture, int16_t, int64_t, float);
+	friend bool CheckSubCamLeadAcrossOctaQueue(Fixture);
 };
 template<auto Slots, auto Sub, auto Cached>
 struct Access {
@@ -80,6 +81,47 @@ struct Access {
 		sub.periodQpc = pub == kPub + 311200 ? 200000 : kPeriod;
 		sub.prevTargetPos[0] = start;
 		sub.currTargetPos[0] = end;
+	}
+	friend bool CheckSubCamLeadAcrossOctaQueue(Fixture)
+	{
+		// When RenderThread hits a 20-50ms ExecSlow burst, SimThread can advance 3-6 frames ahead
+		// in the 8-slot presenter queue. BuildLiveView must stay on sub instead of dropping useSub
+		// to 0 and snapping camera backwards to stale s (#258/#486140).
+		auto &cam = Camera1000Hz::Instance();
+		cam.*Cached = UINT64_MAX;
+		auto &s = (cam.*Slots)[1];
+		s = {};
+		s.frameId = 1;
+		s.mode = 18;
+		s.hasTarget = s.subTickAllowed = s.mouseIgnored = true;
+		s.snapped = false;
+		s.publishQpc = kPub - 3 * kPeriod;
+		s.simPeriodQpc = kPeriod;
+		s.prevTargetPos[0] = 0.0f;
+		s.currTargetPos[0] = 1.0f;
+		auto &sub = cam.*Sub;
+		sub = {};
+		sub.valid = sub.mouseIgnored = true;
+		sub.mode = 18;
+		sub.publishQpc = kPub;
+		sub.periodQpc = kPeriod;
+		sub.prevTargetPos[0] = 4.0f;
+		sub.currTargetPos[0] = 6.0f;
+		auto evalX = [&](uint64_t lead, float &outX) -> bool {
+			cam.*Cached = UINT64_MAX;
+			sub.baseFrameId = 1u + lead;
+			D3DMATRIX view{};
+			float alpha{}, scale{}, radar{}, pos[3]{};
+			if (!cam.BuildLiveView(view, alpha, scale, radar, kPub + kPeriod / 2, 1)) return false;
+			mc::input::ExtractViewCamPos(view, pos);
+			outX = pos[0];
+			return true;
+		};
+		float x3 = 0.0f, x6 = 0.0f, x7 = 0.0f;
+		if (!evalX(3u, x3) || fabsf(x3 - 5.0f) > 0.01f) { std::printf("FAIL octa lead+3 got %.3f expected 5.0\n", x3); return false; }
+		if (!evalX(6u, x6) || fabsf(x6 - 5.0f) > 0.01f) { std::printf("FAIL octa lead+6 got %.3f expected 5.0\n", x6); return false; }
+		if (!evalX(7u, x7) || fabsf(x7 - 1.0f) > 0.01f) { std::printf("FAIL octa lead+7 got %.3f expected fallback 1.0\n", x7); return false; }
+		return true;
 	}
 };
 template struct Access<&Camera1000Hz::m_snaps, &Camera1000Hz::m_subCam, &Camera1000Hz::m_rtCachedFrameId>;
@@ -660,6 +702,7 @@ int main()
 	errors += !CheckCpuBoundPedLatchNoSelfLockIssue308();
 	errors += !CheckPassthroughNoSkeletonLivePose(Fixture{});
 	errors += !CheckAttachPreVsPostRenderCapturePose(Fixture{});
+	errors += !CheckSubCamLeadAcrossOctaQueue(Fixture{});
 	std::printf("vehicle_stall errors=%d\n", errors);
 	return errors != 0;
 }

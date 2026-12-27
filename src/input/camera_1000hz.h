@@ -327,7 +327,7 @@ public:
 private:
 	Camera1000Hz() = default;
 
-	static constexpr uint32_t kRingSlots  = 4u;
+	static constexpr uint32_t kRingSlots  = 8u; // Matches D3D11Presenter::kNumSlots=8 (prevents ring aliasing & useSub drops on ExecSlow bursts)
 	static constexpr uint32_t kMaxCamMode = 80u;
 
 	struct CalibAxisTrack {

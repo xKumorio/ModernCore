@@ -873,9 +873,11 @@ bool Camera1000Hz::BuildLiveView(D3DMATRIX &outView, float &outSubTickAlpha, flo
 	const float u = s.snapped ? 0.0f : CameraPoseU(alpha, g_cfg.cameraPoseDelay);
 
 	// 500Hz Cbug subtick overlay: strictly monotonic within frameId (never flip back to stale 100Hz s!).
+	// Allow full presenter queue lead (kRingSlots - 2 = 6 frames) so 20-50ms ExecSlow bursts never drop
+	// useSub to 0 and yank the vehicle camera backwards to stale s (#258/#486140).
 	SubCamState sub{};
 	const bool subReady = !s.snapped && s.hasTarget && !s.isFirstPerson && ReadSubCamLockFree(sub, nowQpc) &&
-	                      sub.baseFrameId >= s.frameId && sub.baseFrameId <= s.frameId + 2u && sub.periodQpc > 0;
+	                      sub.baseFrameId >= s.frameId && sub.baseFrameId <= s.frameId + (kRingSlots - 2u) && sub.periodQpc > 0;
 	const bool vehModePair = (IsVehicleTarget(sub.mode) || sub.mode == 55 || sub.mode == 65) &&
 	                         (IsVehicleTarget(s.mode)   || s.mode   == 55 || s.mode   == 65);
 	const bool useSub = subReady && ((sub.mode == s.mode) || ((sub.mode == 4 || sub.mode == 53) && (s.mode == 4 || s.mode == 53)) || vehModePair);
