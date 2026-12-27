@@ -182,8 +182,9 @@ bool ProxyD3D11Device9::StartMapTextureReserve()
 	                                             m_presenter.IsVirtualGpu(), vramMb) &&
 	                m_mapReserve.Start(dev, pages, MapTextureReserve::kMaxBins, maxDim);
 	if (ok && SentinelEnv().hasArizona && vramMb >= 3072u) {
-		// Pre-seed Arizona's top cold-arrival compressed map/crowd tile shapes (28 MiB out of 256 MiB);
-		// filled asynchronously on the background worker at boot and auto-reclaimed if unused (#258/#489974).
+		// Pre-seed Arizona's top cold-arrival compressed map/crowd tile shapes (100 MiB out of 256 MiB,
+		// covering single-frame CR bursts up to 496x 512x512 DXT1 + casino/crowd bursts, #258/#489974/#497711);
+		// filled asynchronously on the background worker at boot and auto-reclaimed if unused.
 		auto seedBc = [&](UINT w, UINT h, DXGI_FORMAT fmt, unsigned count) {
 			D3D11_TEXTURE2D_DESC td{};
 			td.Width = w; td.Height = h; td.MipLevels = 1u; td.ArraySize = 1u;
@@ -191,10 +192,11 @@ bool ProxyD3D11Device9::StartMapTextureReserve()
 			td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 			m_mapReserve.Seed(td, count);
 		};
-		seedBc(512u, 512u, DXGI_FORMAT_BC1_UNORM, 128u);
-		seedBc(512u, 512u, DXGI_FORMAT_BC3_UNORM, 32u);
-		seedBc(256u, 256u, DXGI_FORMAT_BC1_UNORM, 64u);
-		seedBc(256u, 256u, DXGI_FORMAT_BC3_UNORM, 32u);
+		seedBc(512u, 512u, DXGI_FORMAT_BC1_UNORM, 512u);
+		seedBc(512u, 512u, DXGI_FORMAT_BC3_UNORM, 64u);
+		seedBc(256u, 256u, DXGI_FORMAT_BC1_UNORM, 128u);
+		seedBc(256u, 256u, DXGI_FORMAT_BC3_UNORM, 64u);
+		seedBc(128u, 128u, DXGI_FORMAT_BC1_UNORM, 128u);
 	}
 	return ok;
 }
