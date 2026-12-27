@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "shader_cache.h"
 #include "../core/log.h"
+#include "../core/srw_seh_guard.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -151,12 +152,13 @@ bool ShaderCacheLookup(const char *src, size_t len, const char *entry, const cha
 {
 	EnsureLoadedUnlocked();
 	const CacheKey key = HashShaderKey(src, len, entry, profile);
-	AcquireSRWLockShared(&g_lock);
-	auto it = g_map.find(key);
-	const bool found = (it != g_map.end() && !it->second.empty());
-	if (found)
-		outDxbc = it->second;
-	ReleaseSRWLockShared(&g_lock);
+	bool found = false;
+	WithSrwSharedSeh(&g_lock, [&] {
+		auto it = g_map.find(key);
+		found = (it != g_map.end() && !it->second.empty());
+		if (found)
+			outDxbc = it->second;
+	});
 	return found;
 }
 
@@ -166,20 +168,20 @@ void ShaderCacheStore(const char *src, size_t len, const char *entry, const char
 	if (dxbc.empty() || dxbc.size() > kMaxBlobBytes) return;
 	EnsureLoadedUnlocked();
 	const CacheKey key = HashShaderKey(src, len, entry, profile);
-	AcquireSRWLockExclusive(&g_lock);
-	auto it = g_map.find(key);
-	if (it != g_map.end()) {
-		if (it->second != dxbc) {
-			g_totalBytes = g_totalBytes - it->second.size() + dxbc.size();
-			it->second = dxbc;
+	WithSrwExclusiveSeh(&g_lock, [&] {
+		auto it = g_map.find(key);
+		if (it != g_map.end()) {
+			if (it->second != dxbc) {
+				g_totalBytes = g_totalBytes - it->second.size() + dxbc.size();
+				it->second = dxbc;
+				g_dirty = true;
+			}
+		} else if (g_map.size() < kMaxEntries && g_totalBytes + sizeof(EntryHeader) + dxbc.size() <= kMaxTotalBytes) {
+			g_map[key] = dxbc;
+			g_totalBytes += sizeof(EntryHeader) + dxbc.size();
 			g_dirty = true;
 		}
-	} else if (g_map.size() < kMaxEntries && g_totalBytes + sizeof(EntryHeader) + dxbc.size() <= kMaxTotalBytes) {
-		g_map[key] = dxbc;
-		g_totalBytes += sizeof(EntryHeader) + dxbc.size();
-		g_dirty = true;
-	}
-	ReleaseSRWLockExclusive(&g_lock);
+	});
 }
 
 void ShaderCacheFlush()
@@ -189,35 +191,37 @@ void ShaderCacheFlush()
 	wchar_t targetPath[MAX_PATH]{};
 	uint32_t count = 0;
 
-	AcquireSRWLockExclusive(&g_lock);
-	if (!g_dirty || g_cachePath[0] == L'\0' || g_map.empty()) {
-		ReleaseSRWLockExclusive(&g_lock);
-		return;
-	}
-	g_dirty = false;
-	memcpy(targetPath, g_cachePath, sizeof(targetPath));
+	bool shouldFlush = false;
+	WithSrwExclusiveSeh(&g_lock, [&] {
+		if (!g_dirty || g_cachePath[0] == L'\0' || g_map.empty())
+			return;
+		g_dirty = false;
+		memcpy(targetPath, g_cachePath, sizeof(targetPath));
 
-	count = static_cast<uint32_t>(g_map.size());
-	size_t totalBytes = sizeof(FileHeader);
-	for (const auto &kv : g_map)
-		totalBytes += sizeof(EntryHeader) + kv.second.size();
-	out.resize(totalBytes);
-	size_t wOff = 0;
-	FileHeader hdr{ kCacheMagic, kCacheVersion, count, 0u };
-	memcpy(out.data() + wOff, &hdr, sizeof(hdr));
-	wOff += sizeof(hdr);
-	for (const auto &kv : g_map) {
-		EntryHeader eh{
-			kv.first.lo, kv.first.hi,
-			static_cast<uint32_t>(kv.second.size()),
-			SimpleCrc32(kv.second.data(), kv.second.size())
-		};
-		memcpy(out.data() + wOff, &eh, sizeof(eh));
-		wOff += sizeof(eh);
-		memcpy(out.data() + wOff, kv.second.data(), kv.second.size());
-		wOff += kv.second.size();
-	}
-	ReleaseSRWLockExclusive(&g_lock);
+		count = static_cast<uint32_t>(g_map.size());
+		size_t totalBytes = sizeof(FileHeader);
+		for (const auto &kv : g_map)
+			totalBytes += sizeof(EntryHeader) + kv.second.size();
+		out.resize(totalBytes);
+		size_t wOff = 0;
+		FileHeader hdr{ kCacheMagic, kCacheVersion, count, 0u };
+		memcpy(out.data() + wOff, &hdr, sizeof(hdr));
+		wOff += sizeof(hdr);
+		for (const auto &kv : g_map) {
+			EntryHeader eh{
+				kv.first.lo, kv.first.hi,
+				static_cast<uint32_t>(kv.second.size()),
+				SimpleCrc32(kv.second.data(), kv.second.size())
+			};
+			memcpy(out.data() + wOff, &eh, sizeof(eh));
+			wOff += sizeof(eh);
+			memcpy(out.data() + wOff, kv.second.data(), kv.second.size());
+			wOff += kv.second.size();
+		}
+		shouldFlush = true;
+	});
+	if (!shouldFlush)
+		return;
 
 	wchar_t tmpPath[MAX_PATH]{};
 	swprintf_s(tmpPath, _countof(tmpPath), L"%s.%lu.%lu.tmp", targetPath,

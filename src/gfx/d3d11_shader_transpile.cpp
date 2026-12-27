@@ -3,6 +3,7 @@
 #include "../core/debug_activity.h"
 #include "../core/config.h"
 #include "../core/log.h"
+#include "../core/srw_seh_guard.h"
 #include "../core/stall_progress.h"
 
 #include <algorithm>
@@ -90,20 +91,23 @@ class ShaderCompileClaim {
 public:
 	ShaderCompileClaim(uint64_t hash, bool wait) : m_hash(hash)
 	{
-		AcquireSRWLockExclusive(&g_shCompileLock);
-		while (!(m_acquired = g_shCompiling.insert(hash).second) && wait)
-			SleepConditionVariableSRW(&g_shCompileDone, &g_shCompileLock, INFINITE, 0);
-		ReleaseSRWLockExclusive(&g_shCompileLock);
+		WithSrwExclusiveSeh(&g_shCompileLock, [&] {
+			while (!(m_acquired = g_shCompiling.insert(hash).second) && wait)
+				SleepConditionVariableSRW(&g_shCompileDone, &g_shCompileLock, INFINITE, 0);
+		});
 	}
 
-	~ShaderCompileClaim()
+	void Release()
 	{
 		if (!m_acquired) return;
-		AcquireSRWLockExclusive(&g_shCompileLock);
-		g_shCompiling.erase(m_hash);
-		ReleaseSRWLockExclusive(&g_shCompileLock);
+		m_acquired = false;
+		WithSrwExclusiveSeh(&g_shCompileLock, [&] {
+			g_shCompiling.erase(m_hash);
+		});
 		WakeAllConditionVariable(&g_shCompileDone);
 	}
+
+	~ShaderCompileClaim() { Release(); }
 
 	ShaderCompileClaim(const ShaderCompileClaim &) = delete;
 	ShaderCompileClaim &operator=(const ShaderCompileClaim &) = delete;
@@ -142,45 +146,45 @@ bool TrimShaderCache(HANDLE file, size_t validBytes)
 void EnsureShaderCacheLoaded()
 {
 	if (g_shCacheLoaded.load(std::memory_order_acquire)) return;
-	AcquireSRWLockExclusive(&g_shCacheDiskLock);
-	if (g_shCacheLoaded.load(std::memory_order_acquire)) {
-		ReleaseSRWLockExclusive(&g_shCacheDiskLock);
-		return;
-	}
-	std::vector<uint8_t> raw;
 	bool openedReadOnly = false;
+	bool failOpen = false;
 	DWORD openErr = 0, readErr = 0;
 	size_t loadedCount = 0;
-	// Disk load & parsing happen once under g_shCacheDiskLock (outside g_shCacheLock).
-	struct LoadResult {
-		std::unordered_map<uint64_t, CachedShaderBlob> entries;
-		size_t ramBytes = 0;
-		wchar_t path[MAX_PATH]{};
-		bool readOnly = false;
-		bool failedOpen = false;
-		DWORD err1 = 0, err2 = 0;
-	};
-	auto *lr = new LoadResult();
-	BuildShaderCachePath(lr->path, _countof(lr->path));
-		if (lr->path[0] != L'\0') {
-			HANDLE hf = CreateFileW(lr->path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ,
+	bool didLoad = false;
+	WithSrwExclusiveSeh(&g_shCacheDiskLock, [&] {
+		if (g_shCacheLoaded.load(std::memory_order_acquire))
+			return;
+		std::vector<uint8_t> raw;
+		// Disk load & parsing happen once under g_shCacheDiskLock (outside g_shCacheLock).
+		struct LoadResult {
+			std::unordered_map<uint64_t, CachedShaderBlob> entries;
+			size_t ramBytes = 0;
+			wchar_t path[MAX_PATH]{};
+			bool readOnly = false;
+			bool failedOpen = false;
+			DWORD err1 = 0, err2 = 0;
+		};
+		LoadResult lr{};
+		BuildShaderCachePath(lr.path, _countof(lr.path));
+		if (lr.path[0] != L'\0') {
+			HANDLE hf = CreateFileW(lr.path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ,
 			                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 			const bool writable = hf != INVALID_HANDLE_VALUE;
 			if (!writable) {
 				const DWORD err = GetLastError();
 				if (err != ERROR_FILE_NOT_FOUND) {
-					hf = CreateFileW(lr->path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+					hf = CreateFileW(lr.path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
 					                 nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-					lr->path[0] = L'\0';
-					if (hf == INVALID_HANDLE_VALUE) { lr->failedOpen = true; lr->err1 = err; lr->err2 = GetLastError(); }
-					else { lr->readOnly = true; lr->err1 = err; }
+					lr.path[0] = L'\0';
+					if (hf == INVALID_HANDLE_VALUE) { lr.failedOpen = true; lr.err1 = err; lr.err2 = GetLastError(); }
+					else { lr.readOnly = true; lr.err1 = err; }
 				}
 			}
 			if (hf != INVALID_HANDLE_VALUE) {
 				LARGE_INTEGER fsz{};
 				if (GetFileSizeEx(hf, &fsz)) {
 					if (fsz.QuadPart < 8LL || fsz.QuadPart > kMaxShaderCacheBytes) {
-						if (writable && !TrimShaderCache(hf, 0)) lr->path[0] = L'\0';
+						if (writable && !TrimShaderCache(hf, 0)) lr.path[0] = L'\0';
 					} else {
 						raw.resize(static_cast<size_t>(fsz.QuadPart));
 						DWORD rd = 0;
@@ -189,7 +193,7 @@ void EnsureShaderCacheLoaded()
 							memcpy(&magic, raw.data(), 4);
 							memcpy(&ver, raw.data() + 4, 4);
 							if (magic != kShaderCacheMagic || ver != kShaderCacheVer) {
-								if (writable && !TrimShaderCache(hf, 0)) lr->path[0] = L'\0';
+								if (writable && !TrimShaderCache(hf, 0)) lr.path[0] = L'\0';
 							} else {
 								size_t off = 8u;
 								while (off + sizeof(DiskShaderRecHdr) <= rd) {
@@ -211,17 +215,17 @@ void EnsureShaderCacheLoaded()
 										continue;
 									}
 									off += sizeof(h);
-									if (lr->ramBytes + recBytes > kMaxShaderCacheBytes) { off += inlBytes + vsiBytes + dxBytes + dxAtBytes; continue; }
+									if (lr.ramBytes + recBytes > kMaxShaderCacheBytes) { off += inlBytes + vsiBytes + dxBytes + dxAtBytes; continue; }
 									CachedShaderBlob b{};
 									b.hdr = h;
 									if (h.numInlines)  { b.inlineConsts.resize(h.numInlines); memcpy(b.inlineConsts.data(), raw.data() + off, inlBytes); off += inlBytes; }
 									if (h.numVsInputs) { b.vsInputs.resize(h.numVsInputs);    memcpy(b.vsInputs.data(), raw.data() + off, vsiBytes); off += vsiBytes; }
 									b.dxbc.resize(dxBytes); memcpy(b.dxbc.data(), raw.data() + off, dxBytes); off += dxBytes;
 									if (dxAtBytes) { b.dxbcAlphaTest.resize(dxAtBytes); memcpy(b.dxbcAlphaTest.data(), raw.data() + off, dxAtBytes); off += dxAtBytes; }
-									lr->entries[h.hash] = std::move(b);
-									lr->ramBytes += recBytes;
+									lr.entries[h.hash] = std::move(b);
+									lr.ramBytes += recBytes;
 								}
-								if (writable && off < rd && !TrimShaderCache(hf, off)) lr->path[0] = L'\0';
+								if (writable && off < rd && !TrimShaderCache(hf, off)) lr.path[0] = L'\0';
 							}
 						}
 					}
@@ -229,48 +233,50 @@ void EnsureShaderCacheLoaded()
 				CloseHandle(hf);
 			}
 		}
-		loadedCount = lr->entries.size();
-		openedReadOnly = lr->readOnly; openErr = lr->err1; readErr = lr->err2;
-		const bool failOpen = lr->failedOpen;
-		AcquireSRWLockExclusive(&g_shCacheLock);
-		memcpy(g_shCachePath, lr->path, sizeof(g_shCachePath));
-		g_shCacheRamBytes = lr->ramBytes;
-		g_shCache = std::move(lr->entries);
-		g_shCacheLoaded.store(true, std::memory_order_release);
-		ReleaseSRWLockExclusive(&g_shCacheLock);
-		ReleaseSRWLockExclusive(&g_shCacheDiskLock);
-		delete lr;
-		if (failOpen) LogWarn("ShaderCache: disk lookup failed (open=%lu read=%lu)", openErr, readErr);
-		else if (openedReadOnly) LogInfo("ShaderCache: read-only disk cache (open=%lu)", openErr);
-		if (loadedCount > 0u) LogInfo("ShaderCache: loaded %zu precompiled D3D11 shaders from disk", loadedCount);
+		loadedCount = lr.entries.size();
+		openedReadOnly = lr.readOnly; openErr = lr.err1; readErr = lr.err2;
+		failOpen = lr.failedOpen;
+		WithSrwExclusiveSeh(&g_shCacheLock, [&] {
+			memcpy(g_shCachePath, lr.path, sizeof(g_shCachePath));
+			g_shCacheRamBytes = lr.ramBytes;
+			g_shCache = std::move(lr.entries);
+			g_shCacheLoaded.store(true, std::memory_order_release);
+		});
+		didLoad = true;
+	});
+	if (!didLoad) return;
+	if (failOpen) LogWarn("ShaderCache: disk lookup failed (open=%lu read=%lu)", openErr, readErr);
+	else if (openedReadOnly) LogInfo("ShaderCache: read-only disk cache (open=%lu)", openErr);
+	if (loadedCount > 0u) LogInfo("ShaderCache: loaded %zu precompiled D3D11 shaders from disk", loadedCount);
 }
 
 bool TryLookupShaderCache(uint64_t hash, bool isPs, TranspiledShader &out)
 {
 	EnsureShaderCacheLoaded();
-	AcquireSRWLockShared(&g_shCacheLock);
-	auto it = g_shCache.find(hash);
-	const bool hit = (it != g_shCache.end() && (it->second.hdr.isPs != 0) == isPs);
-	if (hit) {
-		const auto &b = it->second;
-		out.isPixelShader     = (b.hdr.isPs != 0);
-		out.majorVer          = b.hdr.majorVer;
-		out.minorVer          = b.hdr.minorVer;
-		out.hash              = b.hdr.hash;
-		out.samplerMask       = b.hdr.samplerMask;
-		out.maxConstF         = b.hdr.maxConstF;
-		out.defBoolMask       = b.hdr.defBoolMask;
-		out.defBoolVal        = b.hdr.defBoolVal;
-		out.usesRelativeConst = (b.hdr.flags & 1u) != 0;
-		out.usesBoolConst     = (b.hdr.flags & 2u) != 0;
-		out.wroteFog          = (b.hdr.flags & 4u) != 0;
-		out.usesIntConst      = (b.hdr.flags & 16u) != 0;
-		out.inlineConsts      = b.inlineConsts;
-		out.vsInputs          = b.vsInputs;
-		out.dxbc              = b.dxbc;
-		out.dxbcAlphaTest     = b.dxbcAlphaTest;
-	}
-	ReleaseSRWLockShared(&g_shCacheLock);
+	bool hit = false;
+	WithSrwSharedSeh(&g_shCacheLock, [&] {
+		auto it = g_shCache.find(hash);
+		hit = (it != g_shCache.end() && (it->second.hdr.isPs != 0) == isPs);
+		if (hit) {
+			const auto &b = it->second;
+			out.isPixelShader     = (b.hdr.isPs != 0);
+			out.majorVer          = b.hdr.majorVer;
+			out.minorVer          = b.hdr.minorVer;
+			out.hash              = b.hdr.hash;
+			out.samplerMask       = b.hdr.samplerMask;
+			out.maxConstF         = b.hdr.maxConstF;
+			out.defBoolMask       = b.hdr.defBoolMask;
+			out.defBoolVal        = b.hdr.defBoolVal;
+			out.usesRelativeConst = (b.hdr.flags & 1u) != 0;
+			out.usesBoolConst     = (b.hdr.flags & 2u) != 0;
+			out.wroteFog          = (b.hdr.flags & 4u) != 0;
+			out.usesIntConst      = (b.hdr.flags & 16u) != 0;
+			out.inlineConsts      = b.inlineConsts;
+			out.vsInputs          = b.vsInputs;
+			out.dxbc              = b.dxbc;
+			out.dxbcAlphaTest     = b.dxbcAlphaTest;
+		}
+	});
 	return hit;
 }
 
@@ -299,30 +305,32 @@ void StoreShaderCache(const TranspiledShader &ts)
 	const size_t inputBytes  = ts.vsInputs.size() * sizeof(D3D9VsInputDecl);
 	const size_t recordBytes = sizeof(h) + inlineBytes + inputBytes + ts.dxbc.size() + ts.dxbcAlphaTest.size();
 	wchar_t diskPath[MAX_PATH]{};
-	AcquireSRWLockExclusive(&g_shCacheLock);
-	if (const auto it = g_shCache.find(ts.hash); it != g_shCache.end()) {
-		const CachedShaderBlob &old = it->second;
-		if (old.hdr.isPs == h.isPs && old.dxbc == ts.dxbc && old.dxbcAlphaTest == ts.dxbcAlphaTest) {
-			ReleaseSRWLockExclusive(&g_shCacheLock);
-			return;
+	bool alreadyCached = false;
+	WithSrwExclusiveSeh(&g_shCacheLock, [&] {
+		if (const auto it = g_shCache.find(ts.hash); it != g_shCache.end()) {
+			const CachedShaderBlob &old = it->second;
+			if (old.hdr.isPs == h.isPs && old.dxbc == ts.dxbc && old.dxbcAlphaTest == ts.dxbcAlphaTest) {
+				alreadyCached = true;
+				return;
+			}
+			// The cached copy was damaged. The loader keeps the last record of a hash, so appending repairs the file.
+			g_shCacheRamBytes -= sizeof(old.hdr) + old.inlineConsts.size() * sizeof(D3D9InlineConst) +
+			                     old.vsInputs.size() * sizeof(D3D9VsInputDecl) + old.dxbc.size() + old.dxbcAlphaTest.size();
+			g_shCache.erase(it);
 		}
-		// The cached copy was damaged. The loader keeps the last record of a hash, so appending repairs the file.
-		g_shCacheRamBytes -= sizeof(old.hdr) + old.inlineConsts.size() * sizeof(D3D9InlineConst) +
-		                     old.vsInputs.size() * sizeof(D3D9VsInputDecl) + old.dxbc.size() + old.dxbcAlphaTest.size();
-		g_shCache.erase(it);
-	}
-	if (g_shCacheRamBytes + recordBytes <= kMaxShaderCacheBytes) {
-		CachedShaderBlob b{};
-		b.hdr           = h;
-		b.inlineConsts  = ts.inlineConsts;
-		b.vsInputs      = ts.vsInputs;
-		b.dxbc          = ts.dxbc;
-		b.dxbcAlphaTest = ts.dxbcAlphaTest;
-		g_shCache[ts.hash] = std::move(b);
-		g_shCacheRamBytes += recordBytes;
-	}
-	memcpy(diskPath, g_shCachePath, sizeof(diskPath));
-	ReleaseSRWLockExclusive(&g_shCacheLock);
+		if (g_shCacheRamBytes + recordBytes <= kMaxShaderCacheBytes) {
+			CachedShaderBlob b{};
+			b.hdr           = h;
+			b.inlineConsts  = ts.inlineConsts;
+			b.vsInputs      = ts.vsInputs;
+			b.dxbc          = ts.dxbc;
+			b.dxbcAlphaTest = ts.dxbcAlphaTest;
+			g_shCache[ts.hash] = std::move(b);
+			g_shCacheRamBytes += recordBytes;
+		}
+		memcpy(diskPath, g_shCachePath, sizeof(diskPath));
+	});
+	if (alreadyCached) return;
 
 	if (diskPath[0] != L'\0') {
 		AcquireSRWLockExclusive(&g_shCacheDiskLock);
@@ -620,6 +628,10 @@ bool IsColdIndexedVertexShader(const DWORD *bc, size_t n)
 	return false;
 }
 
+static bool TranspileD3D9ShaderClaimed(ID3D11Device *dev, const DWORD *bc, size_t dwords, uint64_t hash,
+                                       bool isPs, DWORD ver, bool cacheHit, TranspiledShader &out,
+                                       bool parallelPixelVariants);
+
 bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, TranspiledShader &out,
                          bool parallelPixelVariants)
 {
@@ -642,6 +654,19 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 	}
 	ShaderCompileClaim claim(hash, dev != nullptr);
 	if (!claim.Acquired()) return false;
+	bool ok = false;
+	// Under /EHs-c-, an OOM (0xE06D7363) during HLSL/DXBC generation skips ~ShaderCompileClaim();
+	// releasing the claim in SEH __finally ensures other threads never deadlock on g_shCompileDone (#499079).
+	WithSehFinally(
+		[&] { ok = TranspileD3D9ShaderClaimed(dev, bc, dwords, hash, isPs, ver, cacheHit, out, parallelPixelVariants); },
+		[&] { claim.Release(); });
+	return ok;
+}
+
+static bool TranspileD3D9ShaderClaimed(ID3D11Device *dev, const DWORD *bc, size_t dwords, uint64_t hash,
+                                       bool isPs, DWORD ver, bool cacheHit, TranspiledShader &out,
+                                       bool parallelPixelVariants)
+{
 	// A renderer request may have arrived while startup prewarm was producing this entry.
 	if (!cacheHit && TryLookupShaderCache(hash, isPs, out) && CreateTranspiledShader(dev, out, true)) return true;
 

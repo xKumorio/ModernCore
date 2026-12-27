@@ -3,6 +3,7 @@
 
 #include "../core/config.h"
 #include "../core/log.h"
+#include "../core/srw_seh_guard.h"
 
 #include <atomic>
 #include <bit>
@@ -149,35 +150,38 @@ bool StoreTextureBackup(TextureBackup &backup, const void *data, size_t bytes, T
 	uint32_t capacity = 0u;
 	const uint32_t cls = QuantizeBackupClass(size, capacity);
 	const uint8_t ki = static_cast<uint8_t>(kind);
-	AcquireSRWLockExclusive(&g_lock);
-	g_everStored.store(true, std::memory_order_release);
-	const bool samePool = backup.Valid() && backup.chunk < g_chunkCount && g_chunkKind[backup.chunk] == ki;
-	if (!samePool || backup.capacity != capacity) FreeLocked(backup);
-	bool ok = backup.Valid() || AllocLocked(backup, capacity, cls, kind);
-	if (ok) {
-		uint8_t *view = MapChunkLocked(backup.chunk);
-		if (view) {
-			memcpy(view + backup.offset, data, size);
-			backup.size = size;
-		} else {
-			FreeLocked(backup);
-			ok = false;
+	bool ok = false, warn = false, report = false;
+	uint32_t poolChunks = 0u;
+	StoreCost cost{};
+	WithSrwExclusiveSeh(&g_lock, [&] {
+		g_everStored.store(true, std::memory_order_release);
+		const bool samePool = backup.Valid() && backup.chunk < g_chunkCount && g_chunkKind[backup.chunk] == ki;
+		if (!samePool || backup.capacity != capacity) FreeLocked(backup);
+		ok = backup.Valid() || AllocLocked(backup, capacity, cls, kind);
+		if (ok) {
+			uint8_t *view = MapChunkLocked(backup.chunk);
+			if (view) {
+				memcpy(view + backup.offset, data, size);
+				backup.size = size;
+			} else {
+				FreeLocked(backup);
+				ok = false;
+			}
 		}
-	}
-	PoolState &pool = g_pools[ki];
-	const bool warn = !ok && !pool.warned;
-	if (warn) pool.warned = true;
-	const uint32_t poolChunks = pool.chunkCount;
-	QueryPerformanceCounter(&end);
-	const int64_t ticks = end.QuadPart - start.QuadPart;
-	++g_cost.count;
-	g_cost.bytes += ok ? size : 0u;
-	g_cost.ticks += ticks;
-	if (ticks > g_cost.worst) g_cost.worst = ticks;
-	const StoreCost cost = g_cost;
-	const bool report = cost.count == cost.reportAt;
-	if (report) g_cost.reportAt *= 4u;
-	ReleaseSRWLockExclusive(&g_lock);
+		PoolState &pool = g_pools[ki];
+		warn = !ok && !pool.warned;
+		if (warn) pool.warned = true;
+		poolChunks = pool.chunkCount;
+		QueryPerformanceCounter(&end);
+		const int64_t ticks = end.QuadPart - start.QuadPart;
+		++g_cost.count;
+		g_cost.bytes += ok ? size : 0u;
+		g_cost.ticks += ticks;
+		if (ticks > g_cost.worst) g_cost.worst = ticks;
+		cost = g_cost;
+		report = cost.count == cost.reportAt;
+		if (report) g_cost.reportAt *= 4u;
+	});
 	if (report) {
 		LARGE_INTEGER freq{};
 		QueryPerformanceFrequency(&freq);
@@ -205,32 +209,34 @@ bool PatchTextureBackup(TextureBackup &backup, uint32_t totalSize, uint32_t offs
 	uint32_t capacity = 0u;
 	const uint32_t cls = QuantizeBackupClass(totalSize, capacity);
 	const uint8_t ki = static_cast<uint8_t>(kind);
-	AcquireSRWLockExclusive(&g_lock);
-	g_everStored.store(true, std::memory_order_release);
-	const bool reuse = backup.Valid() && backup.chunk < g_chunkCount && g_chunkKind[backup.chunk] == ki &&
-	                   backup.size == totalSize && backup.capacity == capacity;
-	if (!reuse) FreeLocked(backup);
-	bool ok = reuse || AllocLocked(backup, capacity, cls, kind);
-	if (ok) {
-		uint8_t *view = MapChunkLocked(backup.chunk);
-		if (view) {
-			uint8_t *dst = view + backup.offset;
-			if (!reuse) {
-				if (offset > 0u) memset(dst, 0, offset);
-				if (offset + bytes < totalSize) memset(dst + offset + bytes, 0, totalSize - offset - bytes);
+	bool ok = false, warn = false;
+	uint32_t poolChunks = 0u;
+	WithSrwExclusiveSeh(&g_lock, [&] {
+		g_everStored.store(true, std::memory_order_release);
+		const bool reuse = backup.Valid() && backup.chunk < g_chunkCount && g_chunkKind[backup.chunk] == ki &&
+		                   backup.size == totalSize && backup.capacity == capacity;
+		if (!reuse) FreeLocked(backup);
+		ok = reuse || AllocLocked(backup, capacity, cls, kind);
+		if (ok) {
+			uint8_t *view = MapChunkLocked(backup.chunk);
+			if (view) {
+				uint8_t *dst = view + backup.offset;
+				if (!reuse) {
+					if (offset > 0u) memset(dst, 0, offset);
+					if (offset + bytes < totalSize) memset(dst + offset + bytes, 0, totalSize - offset - bytes);
+				}
+				memcpy(dst + offset, data, bytes);
+				backup.size = totalSize;
+			} else {
+				if (!reuse) FreeLocked(backup);
+				ok = false;
 			}
-			memcpy(dst + offset, data, bytes);
-			backup.size = totalSize;
-		} else {
-			if (!reuse) FreeLocked(backup);
-			ok = false;
 		}
-	}
-	PoolState &pool = g_pools[ki];
-	const bool warn = !ok && !pool.warned;
-	if (warn) pool.warned = true;
-	const uint32_t poolChunks = pool.chunkCount;
-	ReleaseSRWLockExclusive(&g_lock);
+		PoolState &pool = g_pools[ki];
+		warn = !ok && !pool.warned;
+		if (warn) pool.warned = true;
+		poolChunks = pool.chunkCount;
+	});
 	if (warn) {
 		LogWarn("TextureBackup: no room for %s after %u MB, further %s are not saved",
 		        kind == TextureBackupKind::Buffer ? "buffers" : "textures",
@@ -263,9 +269,9 @@ bool LoadTextureBackup(const TextureBackup &backup, void *out, size_t bytes)
 void FreeTextureBackup(TextureBackup &backup)
 {
 	if (!g_everStored.load(std::memory_order_acquire)) return;
-	AcquireSRWLockExclusive(&g_lock);
-	FreeLocked(backup);
-	ReleaseSRWLockExclusive(&g_lock);
+	WithSrwExclusiveSeh(&g_lock, [&] {
+		FreeLocked(backup);
+	});
 }
 
 size_t TextureBackupReservedBytes()

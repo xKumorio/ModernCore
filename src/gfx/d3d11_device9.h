@@ -18,6 +18,7 @@
 #include "recent_buffer_uploads.h"
 #include "reset_dispatch.h"
 #include "../core/skin_shader_prewarm.h"
+#include "../core/srw_seh_guard.h"
 #include "world2d_reproj.h"
 
 #include <atomic>
@@ -379,10 +380,10 @@ public:
 	}
 	void                 SetHostShutdownCallback(void (*fn)()) { m_hostShutdownFn = fn; }
 	uint32_t             DeviceGen() const { return m_deviceGen.load(std::memory_order_acquire); }
-	void                 RegisterLiveShadowSurf(D11Surface9 *s) { AcquireSRWLockExclusive(&m_liveResLock); m_liveShadowSurfs.insert(s); ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 UnregisterLiveShadowSurf(D11Surface9 *s) { AcquireSRWLockExclusive(&m_liveResLock); m_liveShadowSurfs.erase(s); ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 RegisterLiveSurf(D11Surface9 *s) { AcquireSRWLockExclusive(&m_liveResLock); m_liveSurfs.insert(s); ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 UnregisterLiveSurf(D11Surface9 *s) { AcquireSRWLockExclusive(&m_liveResLock); m_liveSurfs.erase(s); ReleaseSRWLockExclusive(&m_liveResLock); }
+	void                 RegisterLiveShadowSurf(D11Surface9 *s) { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveShadowSurfs.insert(s); }); }
+	void                 UnregisterLiveShadowSurf(D11Surface9 *s) { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveShadowSurfs.erase(s); }); }
+	void                 RegisterLiveSurf(D11Surface9 *s) { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveSurfs.insert(s); }); }
+	void                 UnregisterLiveSurf(D11Surface9 *s) { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveSurfs.erase(s); }); }
 	float                MeasuredRenderFps() const { return m_presenter.MeasuredRenderFps(); }
 	float                TakeMaxFrameDtMs() { return m_presenter.TakeMaxFrameDtMs(); }
 	uint32_t             TakeReplayCount() { return m_presenter.TakeReplayCount(); }
@@ -423,18 +424,18 @@ public:
 	uint32_t             CustomShaderBindSeq() const { return m_custShaderBindSeq; }
 	bool                 IsRenderingToMainTarget() const { return m_curRT != nullptr && m_curRT == m_mainColor; }
 	DWORD                AmbientColor() const { return m_rs[D3DRS_AMBIENT]; }
-	void                 RegisterLiveTexture(D11Texture9 *t)        { AcquireSRWLockExclusive(&m_liveResLock); m_liveTextures.insert(t); ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 UnregisterLiveTexture(D11Texture9 *t)      { AcquireSRWLockExclusive(&m_liveResLock); m_liveTextures.erase(t);  ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 RegisterLiveCube(D11CubeTexture9 *c)       { AcquireSRWLockExclusive(&m_liveResLock); m_liveCubes.insert(c);    ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 UnregisterLiveCube(D11CubeTexture9 *c)     { AcquireSRWLockExclusive(&m_liveResLock); m_liveCubes.erase(c);     ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 RegisterLiveVb(D11VertexBuffer9 *b)        { AcquireSRWLockExclusive(&m_liveResLock); m_liveVbs.insert(b);      ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 UnregisterLiveVb(D11VertexBuffer9 *b)      { AcquireSRWLockExclusive(&m_liveResLock); m_liveVbs.erase(b);       ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 RegisterLiveIb(D11IndexBuffer9 *b)         { AcquireSRWLockExclusive(&m_liveResLock); m_liveIbs.insert(b);      ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 UnregisterLiveIb(D11IndexBuffer9 *b)       { AcquireSRWLockExclusive(&m_liveResLock); m_liveIbs.erase(b);       ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 RegisterLiveVs(D11VertexShader9 *s)        { AcquireSRWLockExclusive(&m_liveResLock); m_liveVs.insert(s);       ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 UnregisterLiveVs(D11VertexShader9 *s)      { AcquireSRWLockExclusive(&m_liveResLock); m_liveVs.erase(s);        ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 RegisterLivePs(D11PixelShader9 *s)         { AcquireSRWLockExclusive(&m_liveResLock); m_livePs.insert(s);       ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 UnregisterLivePs(D11PixelShader9 *s)       { AcquireSRWLockExclusive(&m_liveResLock); m_livePs.erase(s);        ReleaseSRWLockExclusive(&m_liveResLock); }
+	void                 RegisterLiveTexture(D11Texture9 *t)        { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveTextures.insert(t); }); }
+	void                 UnregisterLiveTexture(D11Texture9 *t)      { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveTextures.erase(t); }); }
+	void                 RegisterLiveCube(D11CubeTexture9 *c)       { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveCubes.insert(c); }); }
+	void                 UnregisterLiveCube(D11CubeTexture9 *c)     { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveCubes.erase(c); }); }
+	void                 RegisterLiveVb(D11VertexBuffer9 *b)        { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveVbs.insert(b); }); }
+	void                 UnregisterLiveVb(D11VertexBuffer9 *b)      { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveVbs.erase(b); }); }
+	void                 RegisterLiveIb(D11IndexBuffer9 *b)         { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveIbs.insert(b); }); }
+	void                 UnregisterLiveIb(D11IndexBuffer9 *b)       { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveIbs.erase(b); }); }
+	void                 RegisterLiveVs(D11VertexShader9 *s)        { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveVs.insert(s); }); }
+	void                 UnregisterLiveVs(D11VertexShader9 *s)      { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveVs.erase(s); }); }
+	void                 RegisterLivePs(D11PixelShader9 *s)         { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_livePs.insert(s); }); }
+	void                 UnregisterLivePs(D11PixelShader9 *s)       { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_livePs.erase(s); }); }
 	const RetainedRenderStates &SnapshotRetainedRenderStates();
 	D11Texture9         *ValidateProxyTexture(IDirect3DTexture9 *tex);
 	D11Texture9         *ResolveExternalTexture(IDirect3DTexture9 *rawTex, IDirect3DDevice9 *rwDev, bool &outSwapped,

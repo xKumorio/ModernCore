@@ -13,6 +13,7 @@
 #include "../core/log.h"
 #include "../core/local_live_pose_iface.h"
 #include "../core/sentinel.h"
+#include "../core/srw_seh_guard.h"
 #include "../core/telemetry.h"
 
 #include <algorithm>
@@ -716,11 +717,11 @@ bool D3D11Presenter::EnqueueStaticTexUpload(D11Surface9 *owner, ID3D11Texture2D 
 	owner->AddInflightUpload();
 	owner->AddRefPrivate();
 	StaticTexUpload op{ owner, tex, bufPtr, sharedBlk, subres, x, y, w, h, rowPitch, bytes, isBC, ownsData };
-	AcquireSRWLockExclusive(&m_staticUpLock);
-	PushStaticUploadLocked(op);
-	m_staticUpBytes.fetch_add(bytes, std::memory_order_relaxed);
-	m_hasStaticUploads.store(true, std::memory_order_release);
-	ReleaseSRWLockExclusive(&m_staticUpLock);
+	WithSrwExclusiveSeh(&m_staticUpLock, [&] {
+		PushStaticUploadLocked(op);
+		m_staticUpBytes.fetch_add(bytes, std::memory_order_relaxed);
+		m_hasStaticUploads.store(true, std::memory_order_release);
+	});
 	SetEvent(m_evWake);
 	return true;
 }
@@ -743,11 +744,11 @@ bool D3D11Presenter::EnqueueStaticTexUploadConverted(D11Surface9 *owner, ID3D11T
 	owner->AddInflightUpload();
 	owner->AddRefPrivate();
 	StaticTexUpload op{ owner, tex, copy, nullptr, subres, x, y, w, h, rowPitch, bytes, false, true };
-	AcquireSRWLockExclusive(&m_staticUpLock);
-	PushStaticUploadLocked(op);
-	m_staticUpBytes.fetch_add(bytes, std::memory_order_relaxed);
-	m_hasStaticUploads.store(true, std::memory_order_release);
-	ReleaseSRWLockExclusive(&m_staticUpLock);
+	WithSrwExclusiveSeh(&m_staticUpLock, [&] {
+		PushStaticUploadLocked(op);
+		m_staticUpBytes.fetch_add(bytes, std::memory_order_relaxed);
+		m_hasStaticUploads.store(true, std::memory_order_release);
+	});
 	SetEvent(m_evWake);
 	return true;
 }

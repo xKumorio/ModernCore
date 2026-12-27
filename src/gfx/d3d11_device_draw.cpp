@@ -8,6 +8,7 @@
 #include "../input/camera_1000hz.h"
 #include "../core/debug_diag.h"
 #include "../core/log.h"
+#include "../core/srw_seh_guard.h"
 
 #include <math.h>
 #include <string.h>
@@ -759,9 +760,9 @@ void ProxyD3D11Device9::SetRadarTransform(float cx, float cy, float rx, float ry
 void ProxyD3D11Device9::RecordRetainedEvictTex(uint64_t texKey)
 {
 	m_extTexCacheGen.fetch_add(1u, std::memory_order_relaxed);
-	AcquireSRWLockExclusive(&m_evictLock);
-	m_pendingEvicts.push_back(texKey);
-	ReleaseSRWLockExclusive(&m_evictLock);
+	WithSrwExclusiveSeh(&m_evictLock, [&] {
+		m_pendingEvicts.push_back(texKey);
+	});
 }
 
 namespace {
