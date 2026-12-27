@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "sentinel.h"
-#include "../gfx/device_loss_policy.h"
 #include "config.h"
+#include "tdr_policy.h"
 #include "crash_record.h"
 #include "issue_reporter.h"
 #include "log.h"

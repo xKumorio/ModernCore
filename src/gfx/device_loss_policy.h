@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #pragma once
 
+#include "../core/tdr_policy.h"
+
 #include <d3d9.h>
 #include <stdint.h>
 #include <wchar.h>
@@ -170,16 +172,6 @@ inline constexpr size_t ComputeDeferredReleaseBatchLimit(size_t pendingCount,
 	if (freeVaMb > 0u && freeVaMb < softVaMb)
 		return (pendingCount > 512u) ? 0u : 256u;
 	return (pendingCount > 512u) ? 256u : 64u;
-}
-
-// Target degrade level after >=2 GPU TDRs within 60s.
-// Stepping L5 -> L4 only disables WorldTextGpu (leaving Replay + RetainedGpu at 100% load),
-// so skip directly to L3 (Coupled Retained, no GPU Replay) from L4/L5.
-inline constexpr uint32_t ComputeTdrDemoteLevel(uint32_t currentLevel) noexcept
-{
-	if (currentLevel >= 4u)
-		return 3u;
-	return (currentLevel > 1u) ? (currentLevel - 1u) : 1u;
 }
 
 // Classifies high-EU Intel Gen12+ adapters (Iris Xe 80-96 EU, Arc) vs low-EU Intel UHD iGPUs.
