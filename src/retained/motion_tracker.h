@@ -48,7 +48,7 @@ public:
 	// Resets frame table on device reset.
 	void ResetAll();
 
-	// Resolves nearest moving entity whose velocity aligns with (corDx, corDy, corDz): dot > 0 and |corDelta - vehDelta| < 0.7 m.
+	// Resolves nearest moving entity whose velocity aligns with (corDx, corDy, corDz) (cos >= 0.70, speed-scaled tolerance).
 	uint32_t FindNearestMovingMotionIdByVelocity(float wx, float wy, float wz,
 	                                             float corDx, float corDy, float corDz, float maxDistSq) const;
 	// Checks whether motionId's rigid-body displacement at worldPos aligns with 1-tick (corDx, corDy, corDz) (uPrev-aware).

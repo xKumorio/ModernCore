@@ -847,6 +847,11 @@ bool MotionTracker::MotionIdMatchesVelocityAtPoint(uint32_t motionId, const floa
 {
 	if (!worldPos || motionId == 0u || motionId >= m_deltas.size())
 		return false;
+	const float c2 = corDx * corDx + corDy * corDy + corDz * corDz;
+	// Near-stationary anchors (< 5 mm, e.g. stationary nametag Z-drift from dist * 0.0475 as local ped runs)
+	// must never hijack a nearby running ped or passing car's velocity (#457).
+	if (c2 < 2.5e-5f)
+		return false;
 	const auto &gd = m_deltas[motionId];
 	const float r[3] = { worldPos[0] - gd.pivot[0], worldPos[1] - gd.pivot[1], worldPos[2] - gd.pivot[2] };
 	auto checkVel = [&](const float negD[3], const float bq[4]) -> bool {
@@ -855,9 +860,16 @@ bool MotionTracker::MotionIdMatchesVelocityAtPoint(uint32_t motionId, const floa
 		const float vx = -negD[0] + (r[0] - rPrev[0]);
 		const float vy = -negD[1] + (r[1] - rPrev[1]);
 		const float vz = -negD[2] + (r[2] - rPrev[2]);
-		if (corDx * vx + corDy * vy + corDz * vz <= 0.0f) return false;
+		const float v2 = vx * vx + vy * vy + vz * vz;
+		if (v2 < 2.5e-5f) return false;
+		const float dot = corDx * vx + corDy * vy + corDz * vz;
+		if (dot <= 0.0f || dot * dot < 0.49f * c2 * v2) return false;
 		const float ddx = corDx - vx, ddy = corDy - vy, ddz = corDz - vz;
-		return (ddx * ddx + ddy * ddy + ddz * ddz) < 0.49f;
+		const float err2 = ddx * ddx + ddy * ddy + ddz * ddz;
+		float maxErr = 0.45f * sqrtf((c2 > v2) ? c2 : v2);
+		if (maxErr < 0.025f) maxErr = 0.025f;
+		else if (maxErr > 0.70f) maxErr = 0.70f;
+		return err2 < maxErr * maxErr && err2 < c2;
 	};
 	if (checkVel(gd.negDeltaPos, gd.backQuat)) return true;
 	// PatchHandoffUPrev accumulates recursive IIR carry into m_deltas; compare exact uncarried 1-tick rawNegDelta too.
@@ -870,6 +882,8 @@ uint32_t MotionTracker::FindNearestMovingMotionIdByVelocity(float wx, float wy, 
                                                             float corDx, float corDy, float corDz, float maxDistSq) const
 {
 	if (!m_hasMoving || m_deltas.size() <= 1u)
+		return 0u;
+	if (corDx * corDx + corDy * corDy + corDz * corDz < 2.5e-5f)
 		return 0u;
 	uint32_t bestId = 0u;
 	float bestD2 = maxDistSq;

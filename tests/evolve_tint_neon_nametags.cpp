@@ -22,6 +22,7 @@
 #include "gfx/world2d_reproj.h"
 #include "input/camera_1000hz.h"
 #include "retained/im3d_shadow_motion.h"
+#include "retained/motion_tracker.h"
 #include "retained/world2d_anchors.h"
 
 #include <cmath>
@@ -467,6 +468,46 @@ void TestEvolveNametagCoalescingAndVehicleAnchor()
 	ctx->Release(); d3dDev->Release();
 }
 
+void TestMotionVelocityMatchRejectsStationaryAndOrthogonalNametags()
+{
+	auto &mt = mc::retained::MotionTracker::Instance();
+	mt.ResetAll();
+	const uint64_t fid = 42u;
+	// Running local ped moving +7 cm/tick in X with -3 mm Z bob.
+	const float runnerPos[3] = { 10.0f, 20.0f, 1.0f };
+	const float runnerNeg[3] = { -0.070f, 0.0f, 0.003f };
+	const uint32_t runnerMid = mt.AddTranslationMotion(fid, runnerPos, runnerNeg);
+	Check(runnerMid != 0u, "Runner motion slot allocated");
+
+	// Stationary remote player's nametag 2 m away shifts -3 mm or -6 mm in Z from dist * 0.0475 as local ped runs (#457).
+	const float staticTagPos[3] = { 12.0f, 20.0f, 2.2f };
+	Check(!mt.MotionIdMatchesVelocityAtPoint(runnerMid, staticTagPos, 0.0f, 0.0f, -0.003f),
+	      "Stationary nametag 3mm Z-drift must not hijack running ped motion");
+	Check(!mt.MotionIdMatchesVelocityAtPoint(runnerMid, staticTagPos, 0.0f, 0.0f, -0.006f),
+	      "Stationary nametag 6mm Z-drift must not hijack orthogonal running ped motion");
+
+	// Walking remote ped (+1.5 cm/tick) must not hijack a sprinting ped (+7 cm/tick) in the same direction.
+	Check(!mt.MotionIdMatchesVelocityAtPoint(runnerMid, staticTagPos, 0.015f, 0.0f, 0.0f),
+	      "Slow walking nametag must not hijack sprinting ped motion");
+
+	// Diagonal runner (+4 cm X, +5 cm Y) must not hijack a ped running purely in X (+7 cm X).
+	Check(!mt.MotionIdMatchesVelocityAtPoint(runnerMid, staticTagPos, 0.040f, 0.050f, 0.0f),
+	      "Diagonal nametag (>45 deg off) must not hijack X-axis runner");
+
+	// True co-moving nametag above the running ped matches cleanly.
+	Check(mt.MotionIdMatchesVelocityAtPoint(runnerMid, runnerPos, 0.070f, 0.005f, -0.002f),
+	      "Co-moving nametag matches its own running ped");
+
+	// High-speed car nametag (+1.50 m X, +0.20 m Y) matches its own car (+1.45 m X, +0.15 m Y).
+	const float carPos[3] = { 50.0f, 20.0f, 1.5f };
+	const float carNeg[3] = { -1.45f, -0.15f, 0.0f };
+	const uint32_t carMid = mt.AddTranslationMotion(fid, carPos, carNeg);
+	Check(carMid != 0u && mt.MotionIdMatchesVelocityAtPoint(carMid, carPos, 1.50f, 0.20f, 0.01f),
+	      "High-speed vehicle nametag matches its own vehicle");
+
+	mt.ResetAll();
+}
+
 } // namespace
 
 int main()
@@ -474,6 +515,7 @@ int main()
 	TestExactClipSpaceDepthBiasOnWarp();
 	TestCustomVsVehicleNeonMotionAttribution();
 	TestEvolveNametagCoalescingAndVehicleAnchor();
+	TestMotionVelocityMatchRejectsStationaryAndOrthogonalNametags();
 	if (g_failures == 0) printf("PASS: evolve_tint_neon_nametags\n");
 	return g_failures;
 }
