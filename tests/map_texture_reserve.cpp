@@ -156,17 +156,21 @@ static bool TestArizonaBurstAndLargeShape(ID3D11Device *gpu)
 		}
 	}
 	flushWarp();
-	// 6. Verify Seed() pre-warms cold compressed bursts on the first EndFrame() with zero prior misses (#258/#489974).
-	bool seedOk = false;
+	// 6. Verify Seed() pre-warms cold compressed bursts on the first EndFrame() with zero prior misses (#258/#489974),
+	//    and compact <= 2-page shapes scale past legacy kBatch=512 up to kBatch=1024 (#258/#498529 CR 890-tex burst).
+	bool seedOk = false, cr1024Ok = false;
 	{
 		MapTextureReserve seeded;
-		if (seeded.Start(gpu, 1024u, MapTextureReserve::kMaxBins, 1024u)) {
+		if (seeded.Start(gpu, 2048u, MapTextureReserve::kMaxBins, 1024u)) {
 			const D3D11_TEXTURE2D_DESC d512{ 512u, 512u, 1u, 1u, DXGI_FORMAT_BC1_UNORM, {1, 0},
 			                                 D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+			const D3D11_TEXTURE2D_DESC d128{ 128u, 128u, 1u, 1u, DXGI_FORMAT_BC1_UNORM, {1, 0},
+			                                 D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
 			seeded.Seed(d512, 64u);
+			seeded.Seed(d128, 896u);
 			seeded.EndFrame(false);
 			WaitForThreadpoolWorkCallbacks(seeded.*Work::value, FALSE);
-			unsigned sHits = 0u;
+			unsigned sHits = 0u, c1024Hits = 0u;
 			for (UINT i = 0; i < 64u; ++i) {
 				ID3D11Texture2D *tex = nullptr;
 				ID3D11ShaderResourceView *srv = nullptr, *mip0 = nullptr;
@@ -175,12 +179,21 @@ static bool TestArizonaBurstAndLargeShape(ID3D11Device *gpu)
 				if (srv) srv->Release();
 				if (tex) tex->Release();
 			}
+			for (UINT i = 0; i < 896u; ++i) {
+				ID3D11Texture2D *tex = nullptr;
+				ID3D11ShaderResourceView *srv = nullptr, *mip0 = nullptr;
+				if (seeded.Take(d128, tex, srv, mip0) == mc::MapReserveResult::Ready) ++c1024Hits;
+				if (mip0) mip0->Release();
+				if (srv) srv->Release();
+				if (tex) tex->Release();
+			}
 			seedOk = (sHits == 64u);
+			cr1024Ok = (c1024Hits == 896u);
 		}
 	}
-	std::printf("Arizona expanded reserve: burst=%u/128 large1024=%d tiny2x2=%d shape72=%d crowd384=%d crEscalate=%d seed64=%d\n",
-	            burstHits, largeHit, tinyHit, shape72Hit, crowdOk, crEscalateOk, seedOk);
-	return burstHits == 128u && largeHit && tinyHit && shape72Hit && crowdOk && crEscalateOk && seedOk;
+	std::printf("Arizona expanded reserve: burst=%u/128 large1024=%d tiny2x2=%d shape72=%d crowd384=%d crEscalate=%d seed64=%d cr896=%d\n",
+	            burstHits, largeHit, tinyHit, shape72Hit, crowdOk, crEscalateOk, seedOk, cr1024Ok);
+	return burstHits == 128u && largeHit && tinyHit && shape72Hit && crowdOk && crEscalateOk && seedOk && cr1024Ok;
 }
 
 static bool TestReserveReassignment(ID3D11Device *gpu, bool exhaustPages)
@@ -396,11 +409,12 @@ int main(int argc, char **argv)
 	for (auto *t : b) if (t) t->Release();
 	presenter.*Gpu::value = nullptr;
 	dev->Release();
-	{
-		ID3D11DeviceContext *ic = nullptr;
-		warp->GetImmediateContext(&ic);
-		if (ic) { ic->ClearState(); ic->Flush(); ic->Release(); }
-	}
+	// Release the WARP device so its 32-bit software backing heap from the 1024-texture Arizona boot seed is freed
+	// before running the follow-up reassignment and expanded burst suites (real GPUs keep BC1 in VRAM, not CPU VA).
+	warp->Release();
+	warp = nullptr;
+	if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+	                              D3D11_SDK_VERSION, &warp, nullptr, nullptr))) return 1;
 	ok &= TestReserveReassignment(warp, false);
 	ok &= TestReserveReassignment(warp, true);
 	ok &= TestArizonaBurstAndLargeShape(warp);

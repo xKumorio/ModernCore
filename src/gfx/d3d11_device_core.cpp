@@ -176,14 +176,14 @@ bool ProxyD3D11Device9::StartMapTextureReserve()
 	// Reserve textures stay on the rendering adapter, including when another adapter presents them.
 	// Arizona streams 100-380 mixed DXT1/DXT3/DXT5/BGRA8 textures per burst across 30+ shapes (#258, #390502).
 	const uint32_t vramMb = m_presenter.AdapterVramMb();
-	const unsigned pages  = (vramMb >= 3072u) ? 4096u : ((vramMb >= 2048u) ? 1024u : 512u); // 256/64/32 MiB (32-bit DXGI caps 4GB+ to 3072 MB)
+	const unsigned pages  = (vramMb >= 3072u) ? 5120u : ((vramMb >= 2048u) ? 1024u : 512u); // 320/64/32 MiB (32-bit DXGI caps 4GB+ to 3072 MB)
 	const unsigned maxDim = (vramMb >= 3072u) ? 1024u : 512u;
 	const bool ok = MapTextureReserve::Supported(dev, SentinelEnv().hasArizona || SentinelEnv().hasEvolve,
 	                                             m_presenter.IsVirtualGpu(), vramMb) &&
 	                m_mapReserve.Start(dev, pages, MapTextureReserve::kMaxBins, maxDim);
 	if (ok && SentinelEnv().hasArizona && vramMb >= 3072u) {
-		// Pre-seed Arizona's top cold-arrival compressed map/crowd tile shapes (100 MiB out of 256 MiB,
-		// covering single-frame CR bursts up to 496x 512x512 DXT1 + casino/crowd bursts, #258/#489974/#497711);
+		// Pre-seed Arizona's top cold-arrival compressed map/crowd tile shapes (164 MiB out of 320 MiB,
+		// covering single-frame CR bursts up to 890x 512x512 DXT1 + casino/crowd bursts, #258/#497711/#498529);
 		// filled asynchronously on the background worker at boot and auto-reclaimed if unused.
 		auto seedBc = [&](UINT w, UINT h, DXGI_FORMAT fmt, unsigned count) {
 			D3D11_TEXTURE2D_DESC td{};
@@ -192,7 +192,7 @@ bool ProxyD3D11Device9::StartMapTextureReserve()
 			td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 			m_mapReserve.Seed(td, count);
 		};
-		seedBc(512u, 512u, DXGI_FORMAT_BC1_UNORM, 512u);
+		seedBc(512u, 512u, DXGI_FORMAT_BC1_UNORM, 1024u);
 		seedBc(512u, 512u, DXGI_FORMAT_BC3_UNORM, 64u);
 		seedBc(256u, 256u, DXGI_FORMAT_BC1_UNORM, 128u);
 		seedBc(256u, 256u, DXGI_FORMAT_BC3_UNORM, 64u);

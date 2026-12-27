@@ -30,7 +30,7 @@ public:
 
 	static constexpr unsigned kMaxBins = 96u;
 	static constexpr unsigned kMaxOverflow = 32u;
-	static constexpr unsigned kBatch = 512u;
+	static constexpr unsigned kBatch = 1024u;
 
 	bool Start(ID3D11Device *dev, unsigned budgetPages = 256u, unsigned maxBins = 16u, unsigned maxDim = 512u)
 	{
@@ -193,8 +193,8 @@ private:
 	{
 		const unsigned pages = Pages(bin.desc);
 		// Cap per-bin stock on larger textures while allowing dense compressed map tiles (e.g. 512x512 BC1 m1 = 2 pages,
-		// Arizona CR bursts of 150-250+ textures in one frame, #258/#451064) and 512x512 BGRA8 sign bursts (#258/#459727).
-		const unsigned maxForShape = (pages >= 32u) ? 8u : ((pages >= 16u) ? 32u : ((pages >= 8u) ? 64u : kBatch));
+		// Arizona CR single-frame bursts up to ~890 textures, #258/#451064/#498529) and 512x512 BGRA8 sign bursts.
+		const unsigned maxForShape = (pages >= 32u) ? 8u : ((pages >= 16u) ? 32u : ((pages >= 8u) ? 64u : ((pages >= 4u) ? 512u : kBatch)));
 		const unsigned targetGoal = (std::min)(goal, maxForShape);
 		if (targetGoal <= bin.goal) return;
 		const unsigned added = (std::min)(targetGoal - bin.goal, m_freePages / pages);
