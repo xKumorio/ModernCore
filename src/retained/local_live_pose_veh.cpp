@@ -4,6 +4,7 @@
 
 #include "core/math_consts.h"
 #include "core/patch.h"
+#include "core/gta_addrs.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -13,7 +14,6 @@
 namespace mc::retained {
 namespace {
 
-constexpr uintptr_t kPlayerInFocusAddr   = 0x00B7CD74u;
 constexpr uintptr_t kPlayersArrayPedAddr = 0x00B7CD98u;
 constexpr uintptr_t kLocalPedPtrAddr     = 0x00B6F5F0u;
 constexpr uint32_t  kMaxVehOccupants     = 64u;
@@ -176,7 +176,7 @@ void RefreshOccupantsSeh(const rw::RwFrame *localVehRoot)
 	g_hasLocalVehPos = false;
 	__try {
 		const uint8_t *localPed = nullptr;
-		const uint8_t idx = *reinterpret_cast<const uint8_t *>(kPlayerInFocusAddr);
+		const uint8_t idx = *reinterpret_cast<const uint8_t *>(gta::kPlayerInFocus);
 		if (idx < 2u)
 			localPed = *reinterpret_cast<const uint8_t *const *>(kPlayersArrayPedAddr + static_cast<size_t>(idx) * 0x190u);
 		if (!localPed) localPed = *reinterpret_cast<const uint8_t *const *>(kLocalPedPtrAddr);
