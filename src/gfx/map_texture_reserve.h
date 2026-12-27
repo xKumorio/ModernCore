@@ -91,6 +91,37 @@ public:
 
 	unsigned Hits() const { return m_hits; }
 
+	// [SimThread] Pre-register high-frequency compressed streaming shapes so the first EndFrame()
+	// warms them asynchronously on the background worker during boot before the first map burst (#258).
+	void Seed(const D3D11_TEXTURE2D_DESC &td, unsigned count)
+	{
+		if (!m_work || !count || m_disabled.load(std::memory_order_acquire)) return;
+		if (!IsSupportedFormat(td.Format) || td.Usage != D3D11_USAGE_DEFAULT ||
+		    td.ArraySize != 1 || td.CPUAccessFlags || td.SampleDesc.Count != 1 || td.SampleDesc.Quality ||
+		    !td.Width || !td.Height || td.Width > m_maxDim || td.Height > m_maxDim || !td.MipLevels)
+			return;
+		AcquireSRWLockExclusive(&m_lock);
+		if (!m_disabled.load(std::memory_order_acquire)) {
+			Bin *available = nullptr, *match = nullptr;
+			for (unsigned i = 0; i < m_binCount; ++i) {
+				auto &bin = m_bins[i];
+				if (&bin == m_replace.victim) continue;
+				if (SameShape(bin.desc, td)) { match = &bin; break; }
+				if (!bin.desc.Width && !available) available = &bin;
+			}
+			if (!match && available) {
+				match = available;
+				match->desc = td;
+			}
+			if (match) {
+				match->lastUse = ++m_lastUse;
+				Grow(*match, (std::min)(count, kBatch));
+				if (match->ready < match->goal) m_dirty = true;
+			}
+		}
+		ReleaseSRWLockExclusive(&m_lock);
+	}
+
 	// [SimThread] Publish demand after submission, outside the burst that measured it.
 	void EndFrame(bool trim)
 	{
