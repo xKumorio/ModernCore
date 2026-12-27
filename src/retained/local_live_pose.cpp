@@ -29,7 +29,6 @@ bool MatchLocalPedPointInternal(const float (*capBonePos)[3], uint32_t boneCount
                                 const float worldPos[3], bool hasPrev, const float prevWorld[3], uint8_t &outBoneIdx);
 namespace {
 
-constexpr uintptr_t kPlayerInFocusAddr   = 0x00B7CD74u;
 constexpr uintptr_t kPlayersArrayPedAddr = 0x00B7CD98u;
 constexpr int32_t   kBoneTagRightHand    = 24;
 using RwFrameGetLtmFn = rw::RwMatrix *(__cdecl *)(rw::RwFrame *);
@@ -307,7 +306,7 @@ inline void StoreBoneTransposed3x4(const rw::RwMatrix &m, float *dst)
 
 inline const void *GetLocalPedClump()
 {
-	const uint8_t idx = *reinterpret_cast<const uint8_t *>(kPlayerInFocusAddr);
+	const uint8_t idx = *reinterpret_cast<const uint8_t *>(gta::kPlayerInFocus);
 	if (idx >= 2u) return nullptr;
 	const uint8_t *ped = *reinterpret_cast<const uint8_t *const *>(kPlayersArrayPedAddr + static_cast<size_t>(idx) * 0x190u);
 	return ped ? *reinterpret_cast<const void *const *>(ped + 0x18u) : nullptr;
@@ -323,7 +322,7 @@ inline const rw::RwFrame *GetLocalPedRootFrame()
 
 inline const rw::RwFrame *GetLocalVehRootFrame()
 {
-	const uint8_t idx = *reinterpret_cast<const uint8_t *>(kPlayerInFocusAddr);
+	const uint8_t idx = *reinterpret_cast<const uint8_t *>(gta::kPlayerInFocus);
 	if (idx >= 2u) return nullptr;
 	const uint8_t *ped = *reinterpret_cast<const uint8_t *const *>(kPlayersArrayPedAddr + static_cast<size_t>(idx) * 0x190u);
 	if (!ped) return nullptr;
