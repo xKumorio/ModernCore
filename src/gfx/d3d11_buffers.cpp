@@ -163,11 +163,12 @@ HRESULT STDMETHODCALLTYPE D11VertexBuffer9::Lock(UINT Offset, UINT SizeToLock, v
 	}
 	if (m_cpuBuf.size() < m_desc.Size) {
 		if (!CpuMirrorFits(m_desc.Size, "vertex buffer lock")) { *ppbData = nullptr; return D3DERR_OUTOFVIDEOMEMORY; }
-		// D3DUSAGE_WRITEONLY write locks only upload [Offset, Offset+span) on Unlock(), so GPU readback is redundant (#159).
-		const bool writeOnlyWrite = ((m_desc.Usage & D3DUSAGE_WRITEONLY) != 0u) && ((Flags & D3DLOCK_READONLY) == 0u);
+		// D3DUSAGE_WRITEONLY only forbids CPU reads; RenderWare still performs overlapping sparse-stride
+		// attribute updates (e.g. _rxD3D9ReInstance prelight color writes without rewriting pos/UV, #339).
+		// Zero-filling an overlapping non-DISCARD lock wipes untouched vertex positions/UVs to 0.
 		const bool needPreserve = !IsDynamic() && m_dev && m_buf &&
 		                          (((Flags & D3DLOCK_READONLY) != 0 && m_everUploaded) ||
-		                           (!writeOnlyWrite && overlaps && (Flags & D3DLOCK_DISCARD) == 0));
+		                           (overlaps && (Flags & D3DLOCK_DISCARD) == 0));
 		if (m_uploadTicket || needPreserve) {
 			bool restored = false;
 			if (needPreserve && m_backupComplete && TextureBackupSize(m_backup) == m_desc.Size) {
@@ -446,10 +447,9 @@ HRESULT STDMETHODCALLTYPE D11IndexBuffer9::Lock(UINT Offset, UINT SizeToLock, vo
 	if (m_cpuBuf.size() < m_desc.Size) {
 		if (!CpuMirrorFits(m_desc.Size, "index buffer lock")) { *ppbData = nullptr; return D3DERR_OUTOFVIDEOMEMORY; }
 		const bool overlaps = m_everUploaded && (Offset < m_writtenHi) && (Offset + span > m_writtenLo);
-		const bool writeOnlyWrite = ((m_desc.Usage & D3DUSAGE_WRITEONLY) != 0u) && ((Flags & D3DLOCK_READONLY) == 0u);
 		const bool needPreserve = !IsDynamic() && m_dev && m_buf &&
 		                          (((Flags & D3DLOCK_READONLY) != 0 && m_everUploaded) ||
-		                           (!writeOnlyWrite && overlaps && (Flags & D3DLOCK_DISCARD) == 0));
+		                           (overlaps && (Flags & D3DLOCK_DISCARD) == 0));
 		if (m_uploadTicket || needPreserve) {
 			bool restored = false;
 			if (needPreserve && m_backupComplete && TextureBackupSize(m_backup) == m_desc.Size) {

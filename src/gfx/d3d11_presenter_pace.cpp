@@ -705,7 +705,7 @@ bool D3D11Presenter::EnqueueStaticTexUpload(D11Surface9 *owner, ID3D11Texture2D 
 	uint8_t *bufPtr = nullptr; RawByteBuf::SharedBlock *sharedBlk = nullptr; bool ownsData = true;
 	if (!cb.empty() && srcBytes >= cb.data() && srcBytes + bytes <= cb.data() + cb.size() && bytes * 2u >= cb.size()) {
 		if ((sharedBlk = owner->CpuBuf().retainShare()) != nullptr) {
-			bufPtr = const_cast<uint8_t *>(srcBytes); ownsData = false; owner->AddInflightUpload();
+			bufPtr = const_cast<uint8_t *>(srcBytes); ownsData = false;
 		}
 	}
 	if (!sharedBlk) {
@@ -713,6 +713,7 @@ bool D3D11Presenter::EnqueueStaticTexUpload(D11Surface9 *owner, ID3D11Texture2D 
 		if (!bufPtr) return false;
 		memcpy(bufPtr, data, bytes);
 	}
+	owner->AddInflightUpload();
 	owner->AddRefPrivate();
 	StaticTexUpload op{ owner, tex, bufPtr, sharedBlk, subres, x, y, w, h, rowPitch, bytes, isBC, ownsData };
 	AcquireSRWLockExclusive(&m_staticUpLock);
@@ -739,6 +740,7 @@ bool D3D11Presenter::EnqueueStaticTexUploadConverted(D11Surface9 *owner, ID3D11T
 	if (!copy)
 		return false;
 	ConvertForUpload(srcFmt, src, srcPitch, copy, static_cast<int>(rowPitch), w, h);
+	owner->AddInflightUpload();
 	owner->AddRefPrivate();
 	StaticTexUpload op{ owner, tex, copy, nullptr, subres, x, y, w, h, rowPitch, bytes, false, true };
 	AcquireSRWLockExclusive(&m_staticUpLock);
@@ -779,7 +781,8 @@ void D3D11Presenter::DrainStaticTexUploads(int64_t budgetQpc, bool interleaveRep
 			}
 		}
 		if (op.ownsData) delete[] op.data;
-		else { if (op.sharedBlk) op.sharedBlk->Release(); if (op.owner) op.owner->ReleaseInflightUpload(); }
+		else if (op.sharedBlk) op.sharedBlk->Release();
+		if (op.owner) op.owner->ReleaseInflightUpload();
 		m_staticUpBytes.fetch_sub(op.bytes, std::memory_order_relaxed);
 		if (op.owner) op.owner->ReleasePrivate();
 
@@ -818,7 +821,8 @@ void D3D11Presenter::DiscardStaticTexUploads()
 	for (size_t i = 0; i < count && cap > 0u; ++i) {
 		auto &op = local[(head + i) % cap];
 		if (op.ownsData) delete[] op.data;
-		else { if (op.sharedBlk) op.sharedBlk->Release(); if (op.owner) op.owner->ReleaseInflightUpload(); }
+		else if (op.sharedBlk) op.sharedBlk->Release();
+		if (op.owner) op.owner->ReleaseInflightUpload();
 		if (op.owner) op.owner->ReleasePrivate();
 	}
 }

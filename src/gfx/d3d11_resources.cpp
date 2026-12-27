@@ -599,7 +599,7 @@ void ProxyD3D11Device9::RecyclePooledTex(const Tex2DPoolKey &key, ID3D11Texture2
 		DeferRelease(tex);
 		return;
 	}
-	const uint64_t retire = m_frameId.load(std::memory_order_relaxed) + 5ull;
+	const uint64_t retire = m_frameId.load(std::memory_order_relaxed) + static_cast<uint64_t>(D3D11Presenter::kNumSlots) + 1ull;
 	Tex2DPoolEntry evicted[16];
 	size_t evictCount = 0;
 	for (;;) {

@@ -292,7 +292,11 @@ __forceinline uintptr_t LiveModelInfoPtrs(uintptr_t &cached) noexcept
 	const auto *pGet = reinterpret_cast<const uint8_t *>(0x00403DA4u);
 	if (pGet[0] == 0x8Bu && pGet[1] == 0x04u && pGet[2] == 0x85u) {
 		uintptr_t liveArr = 0; memcpy(&liveArr, pGet + 3, 4);
-		if (liveArr >= 0x10000u) cached = liveArr;
+		if (liveArr >= 0x10000u && liveArr != cached) {
+			cached = liveArr;
+			const int32_t probedCnt = ProbeModelInfoTable().count;
+			if (probedCnt > g_modelInfoMaxCount) g_modelInfoMaxCount = probedCnt;
+		}
 	}
 	return cached;
 }

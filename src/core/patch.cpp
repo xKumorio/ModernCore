@@ -960,13 +960,27 @@ ModelInfoTable ProbeModelInfoTable()
 	if (SafeReadBytes(reinterpret_cast<const void *>(gta::kModelInfoMovzxOp), &op, 1))
 		t.uint16Index = (op == 0xB7u);
 
-	uint16_t cmpOp = 0;
-	int32_t  cnt   = 0;
-	if (SafeReadBytes(reinterpret_cast<const void *>(gta::kModelInfoCountCmpOp), &cmpOp, 2) &&
-	    cmpOp == 0xF981u &&
-	    SafeReadBytes(reinterpret_cast<const void *>(gta::kModelInfoCountImm), &cnt, 4) &&
-	    cnt >= 1000 && cnt <= 524288) {
-		t.count = cnt;
+	auto probeCmpLimit = [](uintptr_t opAddr, uintptr_t immAddr, int32_t &outCnt) -> bool {
+		uint16_t cmpOp = 0;
+		int32_t  cnt   = 0;
+		if (SafeReadBytes(reinterpret_cast<const void *>(opAddr), &cmpOp, 2) &&
+		    cmpOp == 0xF981u &&
+		    SafeReadBytes(reinterpret_cast<const void *>(immAddr), &cnt, 4) &&
+		    cnt >= 1000 && cnt <= 524288) {
+			outCnt = cnt;
+			return true;
+		}
+		return false;
+	};
+	int32_t cntGet = 0, cntHash = 0;
+	const bool hasGet  = probeCmpLimit(gta::kModelInfoCountCmpOp, gta::kModelInfoCountImm, cntGet);
+	const bool hasHash = probeCmpLimit(gta::kModelInfoHashCountCmpOp, gta::kModelInfoHashCountImm, cntHash);
+	if (hasGet || hasHash) {
+		const int32_t a = hasGet ? cntGet : 0;
+		const int32_t b = hasHash ? cntHash : 0;
+		t.count = (a >= b) ? a : b;
+		if (t.ptrs != reinterpret_cast<void **>(gta::kModelInfoPtrsDefault) && t.uint16Index && t.count <= 20000)
+			t.count = 65535;
 	} else if (t.ptrs != reinterpret_cast<void **>(gta::kModelInfoPtrsDefault)) {
 		t.count = 65535;
 	}
