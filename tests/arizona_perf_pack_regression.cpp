@@ -112,6 +112,11 @@ void TestBoolSkipInsertWrapper()
 	Check(!mc::sim::IsSampInsertHookOwner("$fastman92limitAdjuster.asi+0x5000"), "FLA rejected");
 	Check(!mc::sim::IsSampInsertHookOwner("my_samp.dll_fake+0x10"), "suffix-spoofed owner rejected");
 	Check(!mc::sim::IsSampInsertHookOwner(nullptr), "null owner rejected");
+
+	Check(!mc::sim::ShouldBypassInsertEntityTarget(true, false, "stock"), "stock 0x734570 kept intact (preserves mid-function patches & arizona wrappers)");
+	Check(mc::sim::ShouldBypassInsertEntityTarget(false, true, "samp.dll+0xA1234"), "samp.dll jump bypassed");
+	Check(!mc::sim::ShouldBypassInsertEntityTarget(false, false, "samp.dll+0xA1234"), "non-jump samp.dll not bypassed");
+	Check(!mc::sim::ShouldBypassInsertEntityTarget(false, true, "arizona.asi+0x1CDF0"), "arizona.asi jump not bypassed");
 }
 
 void TestFastReadAndAsyncBudget()

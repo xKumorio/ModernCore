@@ -129,6 +129,16 @@ inline bool IsSampInsertHookOwner(const char *owner) noexcept
 	return false;
 }
 
+// True when bypassing 0x00734570 at its 4 GTA call sites is both beneficial and safe (#339):
+// only when 0x00734570 already has samp.dll's 7B SMC entry jump. When 0x00734570 is stock at
+// byte 0, there is no entry SMC hook to avoid (and mid-function patches at +0x0C..+0x7C or
+// external call-site wrappers like arizona.asi+0x1CDF0 stay 100% intact while still hitting our
+// 0x00733910 HkInsertSorted hook).
+inline bool ShouldBypassInsertEntityTarget(bool isStockHead, bool isJump, const char *owner) noexcept
+{
+	return !isStockHead && isJump && IsSampInsertHookOwner(owner);
+}
+
 // Installs SSE2 CCamera::IsSphereVisible, FLA-safe fused CEntity::GetIsOnScreen,
 // prefetched trig-free CRenderer::ScanSectorList / ScanBigBuildingList / SetupBigBuildingVisibility,
 // and finger-indexed CLinkList<AlphaObjectInfo>::InsertSorted (0x733910).

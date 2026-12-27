@@ -262,12 +262,15 @@ int InstallRendererPreAndInsertOpt(uintptr_t modelInfoPtrs, bool unsignedId, voi
 	}
 
 	// 2. Patch the 4 GTA call sites to CVisibilityPlugins::InsertEntityIntoSortedList (0x734570)
-	//    ONLY when 0x734570 itself is stock GTA:SA or a verified samp.dll CObject hook (#339).
-	//    Never bypass non-samp hooks at 0x734570 (e.g. arizona.asi / core.asi / FLA custom building hooks).
+	//    ONLY when 0x734570 has a verified samp.dll entry jump (7B SMC hook, #339).
+	//    When 0x734570 is stock at entry, calling it directly costs ~5 ns, still invokes our
+	//    0x733910 HkInsertSorted hook, and preserves mid-function patches (+0x14, FLA) and
+	//    external call-site wrappers (arizona.asi+0x1CDF0) untouched.
 	int insSites   = 0;
 	int insChained = 0;
 	int insTaken   = 0;
 	char targetDesc[160] = "unreadable";
+	bool targetIsStock = false;
 	bool targetSafeToBypass = false;
 	static constexpr uint8_t kStockInsertEnt[7] = { 0x83, 0xEC, 0x18, 0x8B, 0x4C, 0x24, 0x20 };
 	uint8_t targetHead[7]{};
@@ -275,12 +278,13 @@ int InstallRendererPreAndInsertOpt(uintptr_t modelInfoPtrs, bool unsignedId, voi
 		g_insertTargetB0 = targetHead[0];
 		if (memcmp(targetHead, kStockInsertEnt, sizeof(kStockInsertEnt)) == 0) {
 			strcpy_s(targetDesc, "stock");
-			targetSafeToBypass = true;
+			targetIsStock = true;
+			targetSafeToBypass = ShouldBypassInsertEntityTarget(true, false, targetDesc);
 		} else {
 			const auto tp = ProbeSite(targetHead, 5u, 0x00734570u);
 			targetDesc[0] = '\0';
 			AppendModForAddr(targetDesc, sizeof(targetDesc), tp.target ? tp.target : 0x00734570u);
-			targetSafeToBypass = (tp.shape == mc::SiteShape::kJump && IsSampInsertHookOwner(targetDesc));
+			targetSafeToBypass = ShouldBypassInsertEntityTarget(false, tp.shape == mc::SiteShape::kJump, targetDesc);
 		}
 	}
 	if (g_fnInsertSorted && targetSafeToBypass) {
@@ -331,7 +335,7 @@ int InstallRendererPreAndInsertOpt(uintptr_t modelInfoPtrs, bool unsignedId, voi
 			LogWarn("RendererOpt [Pre/Ins]: call site 0x%08X not patched - %s (%s)",
 			        static_cast<unsigned>(at), mc::SiteShapeNote(probe.shape), owner);
 		}
-	} else if (g_fnInsertSorted) {
+	} else if (g_fnInsertSorted && !targetIsStock) {
 		LogWarn("RendererOpt [Pre/Ins]: 0x00734570 owned by %s - keeping original InsertEntity call sites", targetDesc);
 	}
 	if (insSites > 0) done |= (insSites << 4);
