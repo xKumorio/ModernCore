@@ -39,6 +39,16 @@ inline bool InStreamingView(bool &wideScan, bool &widePhase, Check onScreen)
 	return visible;
 }
 
+// Runs the final 3D effects pass with widePhase intact, then ends the wide replay frustum before
+// Render2dStuff() and EndScene() so 2D HUD / nametag visibility checks (e.g. samp.dll CPlayerTags
+// calling CEntity::GetIsOnScreen) never report behind-camera peds as on-screen (#462).
+template <typename RenderEffectsFn>
+inline void FinishWidePhaseAfterEffects(bool &widePhase, RenderEffectsFn renderEffects)
+{
+	renderEffects();
+	widePhase = false;
+}
+
 // samp.dll hooks CRenderer::AddEntityToRenderList, drops server objects there and pre-renders them itself, but only
 // while they are inside the real frustum. An object kept only by the replay guard then gets no PreRender at all and
 // its 2dfx lights go out. Returns true when the caller has to treat such an object as off-screen, like vanilla does.

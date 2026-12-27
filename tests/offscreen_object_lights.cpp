@@ -41,6 +41,26 @@ int main()
 			}
 		}
 	}
+	// Issue #462: wide replay frustum must stay active during RenderEffects (3D coronas/shadows)
+	// and end before Render2dStuff/EndScene so behind-camera peds do not pass CEntity::GetIsOnScreen().
+	{
+		bool widePhase = true;
+		bool behindVisibleInEffects = false;
+		auto pedOnScreen = [&](float forward) {
+			return forward > 0.0f || (widePhase && fabsf(forward) <= frustum.nearShellR);
+		};
+		mc::sim::FinishWidePhaseAfterEffects(widePhase, [&] {
+			behindVisibleInEffects = pedOnScreen(-3.0f);
+		});
+		if (!behindVisibleInEffects) {
+			printf("FAIL #462 widePhase cleared too early during RenderEffects\n");
+			++failures;
+		}
+		if (widePhase || pedOnScreen(-3.0f) || !pedOnScreen(5.0f)) {
+			printf("FAIL #462 widePhase leaked past RenderEffects into 2D/EndScene\n");
+			++failures;
+		}
+	}
 	printf("offscreen_object_lights: %s (%d)\n", failures ? "FAILED" : "PASSED", failures);
 	return failures != 0;
 }

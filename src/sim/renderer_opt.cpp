@@ -66,6 +66,7 @@ using ModelGetTypeFn      = uint8_t(__fastcall *)(uint8_t *mi, void *edx);
 using ModelGetTimeInfoFn  = uint8_t *(__fastcall *)(uint8_t *mi, void *edx);
 using EntityDeleteRwFn    = void(__fastcall *)(uint8_t *ent, void *edx);
 using EntityCreateRwFn    = void(__fastcall *)(uint8_t *ent, void *edx);
+using IdleVoidFn          = void(__cdecl *)();
 
 constexpr uintptr_t kIsSphereVisMat       = 0x420C40u;
 constexpr uintptr_t kIsSphereVis2         = 0x420D40u;
@@ -139,6 +140,14 @@ bool             g_inExtraLodScan        = false;
 uint16_t         g_lastGuardScanCode     = 0xFFFFu;
 uint16_t         g_lastGuardLodScanCode  = 0xFFFFu;
 ReplayFrustum    g_wide; // [SimThread] Updated once per sector scan.
+IdleVoidFn       g_origIdleRenderEffects = nullptr;
+
+void __cdecl HkIdleRenderEffects()
+{
+	FinishWidePhaseAfterEffects(g_wideRenderPhase, [] {
+		if (g_origIdleRenderEffects) g_origIdleRenderEffects();
+	});
+}
 
 inline int32_t Rel32(const void *from, const void *to)
 {
@@ -1032,10 +1041,29 @@ void InstallRendererOpt(bool retainedReady)
 	const bool okPreRnd = (preRes & 1) != 0;
 	if (okPreRnd) ++hooked;
 
-	LogInfo("RendererOpt: %d/8 hooks active (Sph=%d/%d OnScr=%d BigVis=%d ScanSec=%d ScanBig=%d AlphaSort=%d PreRnd=%d FLA=%d)",
+	// 8. End wide replay frustum right after RenderEffects() so Render2dStuff() and EndScene()
+	// (samp.dll CPlayerTags -> CEntity::GetIsOnScreen, MoonLoader isCharOnScreen) use the real frustum (#462).
+	bool okEndWide = false;
+	uint8_t effCall[5]{};
+	if (SafeReadBytes(reinterpret_cast<const void *>(gta::kIdleRenderEffectsCall), effCall, 5) && effCall[0] == 0xE8u) {
+		const uintptr_t effTarget = ResolveCallTarget(gta::kIdleRenderEffectsCall);
+		if (IsExecutableCodeAddr(effTarget)) {
+			g_origIdleRenderEffects = reinterpret_cast<IdleVoidFn>(effTarget);
+			uint8_t patch[5] = { 0xE8u };
+			const int32_t rel = Rel32(reinterpret_cast<const void *>(gta::kIdleRenderEffectsCall),
+			                          reinterpret_cast<const void *>(&HkIdleRenderEffects));
+			memcpy(patch + 1, &rel, 4);
+			if (PatchBytes(gta::kIdleRenderEffectsCall, effCall, patch, 5))
+				okEndWide = true;
+			else
+				g_origIdleRenderEffects = nullptr;
+		}
+	}
+
+	LogInfo("RendererOpt: %d/8 hooks active (Sph=%d/%d OnScr=%d BigVis=%d ScanSec=%d ScanBig=%d AlphaSort=%d PreRnd=%d EndWide=%d FLA=%d)",
 	        hooked, okSphMat ? 1 : 0, okSph2 ? 1 : 0, okOnScreen ? 1 : 0,
 	        okBigVis ? 1 : 0, okScanSec ? 1 : 0, okScanBig ? 1 : 0, okInsert ? 1 : 0, okPreRnd ? 1 : 0,
-	        (g_modelInfoPtrsOnScreen != 0xA9B0C8u) ? 1 : 0);
+	        okEndWide ? 1 : 0, (g_modelInfoPtrsOnScreen != 0xA9B0C8u) ? 1 : 0);
 }
 
 void SetRendererOptWidePhase(bool active)

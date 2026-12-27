@@ -604,6 +604,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::EndScene()
 	const bool trace = !s_started.load(std::memory_order_relaxed) &&
 	                   !s_started.exchange(true, std::memory_order_relaxed) && StartupDiagnosticsEnabled();
 	if (trace) LogInfo("DIAG: first EndScene entered detour=%d", m_detourEndScene != nullptr);
+	// End the wide replay frustum before any external EndScene hook (samp.dll CPlayerTags, MoonLoader,
+	// SAMPFUNCS) calls CEntity::GetIsOnScreen so behind-camera peds never project inverted HP bars (#462).
+	mc::sim::SetRendererOptWidePhase(false);
 	FlushRetainedIfPending();
 	static thread_local bool t_inEndScene = false;
 	if (m_detourEndScene && !t_inEndScene) {
