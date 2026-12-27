@@ -166,8 +166,8 @@ build.bat offline   :: offline-сборка -> build\offline\ModernCore(tg @soft
 ```text
 src/
   core/  конфиг, логи, boot sentinel, авто-деградация (L0-L5), хуки SA-MP, профайлер  (72 файла, 16,707 строк)
-  gfx/  D3D9Bridge, D3D11.1 executor, транспилятор шейдеров, Mega-Draw, Hi-Z, HBAO, кэш HUD  (123 файла, 48,138 строк)
-  input/  поток RawInput 1000 Гц, орбита камеры и математика переходов прицела  (9 файлов, 2,827 строк)
+  gfx/  D3D9Bridge, D3D11.1 executor, транспилятор шейдеров, Mega-Draw, Hi-Z, HBAO, кэш HUD  (123 файла, 48,137 строк)
+  input/  поток RawInput 1000 Гц, орбита камеры и математика переходов прицела  (9 файлов, 2,828 строк)
   retained/  перехват RenderWare (здания, авто, скины, Im3D, World2D-якоря)  (39 файлов, 13,280 строк)
   sim/  decoupled loop, subtick, SSE2 математика, O(1) хеш моделей, CPU-оптимизации  (43 файла, 11,136 строк)
   ui/  внутриигровое меню F12 и D3D11 HUD-оверлей  (10 файлов, 3,932 строки)

@@ -183,7 +183,7 @@ float EvalHorizonSample(float2 uv, uint2 mipDimU, float mipScaleF, uint mip,
 	float falloff = saturate((radiusMeters - d) * invFalloffSpan);
 	falloff *= falloff;
 	float fgDelta = max(0.0, pC.z - zS);
-	float thickAtten = 1.0 - 0.65 * saturate((fgDelta - radiusMeters * 0.55) * invThickSpan);
+	float thickAtten = 1.0 - 0.85 * saturate((fgDelta - radiusMeters * 0.60) * invThickSpan);
 	float rawCos = dot(v, V) * invD;
 	return max(curMaxCos, lerp(initCos, rawCos, falloff * thickAtten));
 }
@@ -288,7 +288,7 @@ void ComputeGtaoCs(uint2 aoPx, int numSlices, int numSteps) {
 	float radiusSq       = radiusMeters * radiusMeters;
 	float falloffStart   = radiusMeters * 0.20;
 	float invFalloffSpan = 1.0 / max(radiusMeters - falloffStart, 1e-4);
-	float invThickSpan   = 1.0 / max(radiusMeters * 0.70, 1e-4);
+	float invThickSpan   = 1.0 / max(radiusMeters * 0.65, 1e-4);
 	float visSum = 0.0;
 	float wSum   = 0.0;
 
@@ -350,8 +350,8 @@ void ComputeGtaoCs(uint2 aoPx, int numSlices, int numSteps) {
 	float vis = saturate(visSum / max(wSum, 1e-4));
 	float nearFade = saturate((zC - 0.30) * 3.0);
 	float distFade = saturate((fadeEnd - zC) / max(fadeEnd - fadeStart, 1.0)) * nearFade;
-	// Direct sRGB-calibrated occlusion curve: 1.00 on flat planes, ~0.50-0.58 in 90-deg corners,
-	// ~0.20-0.28 in deep crevices without crushing darks to flat black.
+	// Direct sRGB-calibrated occlusion curve: 1.00 on flat planes, natural ~0.55-0.65 in 90-deg corners,
+	// ~0.34-0.42 in deep crevices without crushing bright snow or dark geometry to flat black.
 	float shaped = lerp(aoFloor, 1.0, pow(vis, aoPower));
 	float ao = lerp(1.0, shaped, distFade);
 	uAoOut[aoPx] = float2(ao, PackEdges(edges));
@@ -574,12 +574,10 @@ float RevZToViewZ(float revZ) {
 	return min(revZParams.x / max(revZ + revZParams.y, 1e-6), 10000.0);
 }
 
-// Nearest depth across all MSAA subsamples (max revZ in Reversed-Z): prevents white sky fringes on edges.
-float LoadMsaaNearestViewZ(int2 px, uint numSamples) {
-	float best = gDepthMs.Load(px, 0).r;
-	for (uint s = 1u; s < numSamples; ++s)
-		best = max(best, gDepthMs.Load(px, int(s)).r);
-	return RevZToViewZ(best);
+// Sample subsample 0 for MSAA depth: avoids dilating 1/8-covered foreground silhouettes
+// (poles, trees, car edges) into 7/8-sky pixels as dark halos while keeping 8x faster prefilter.
+float LoadMsaaViewZ(int2 px) {
+	return RevZToViewZ(gDepthMs.Load(px, 0).r);
 }
 
 float DepthMipFilter(float z0, float z1, float z2, float z3) {
@@ -600,8 +598,6 @@ groupshared float gsPrefilterMsZ[8][8];
 
 [numthreads(8, 8, 1)]
 void CsPrefilterDepthMs(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID) {
-	uint msW = 0u, msH = 0u, numSamples = 1u;
-	gDepthMs.GetDimensions(msW, msH, numSamples);
 	uint2 base = dtid.xy * 2u;
 	uint2 maxP = fullSizeU - 1u;
 	int2 p00 = int2(min(base + uint2(0u, 0u), maxP));
@@ -609,10 +605,10 @@ void CsPrefilterDepthMs(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupT
 	int2 p01 = int2(min(base + uint2(0u, 1u), maxP));
 	int2 p11 = int2(min(base + uint2(1u, 1u), maxP));
 
-	float z00 = LoadMsaaNearestViewZ(p00, numSamples);
-	float z10 = LoadMsaaNearestViewZ(p10, numSamples);
-	float z01 = LoadMsaaNearestViewZ(p01, numSamples);
-	float z11 = LoadMsaaNearestViewZ(p11, numSamples);
+	float z00 = LoadMsaaViewZ(p00);
+	float z10 = LoadMsaaViewZ(p10);
+	float z01 = LoadMsaaViewZ(p01);
+	float z11 = LoadMsaaViewZ(p11);
 
 	if (base.x < fullSizeU.x && base.y < fullSizeU.y)             uLinZ0[base]                  = z00;
 	if (base.x + 1u < fullSizeU.x && base.y < fullSizeU.y)        uLinZ0[base + uint2(1u, 0u)]  = z10;
@@ -717,10 +713,10 @@ void FillHbaoCb(HbaoCb &cb, const D3DMATRIX &proj, float effScale, float revA, f
 	cb.fullSizeU[1]    = rtH;
 	cb.aoSizeU[0]      = aoW;
 	cb.aoSizeU[1]      = aoH;
-	cb.radiusMeters    = highQ ? 1.75f : 1.45f;
-	cb.aoPower         = highQ ? 1.50f : 1.30f;
-	cb.aoFloor         = highQ ? 0.20f : 0.28f;
-	cb.maxRadFrac      = highQ ? 0.125f : 0.095f;
+	cb.radiusMeters    = highQ ? 1.45f : 1.25f;
+	cb.aoPower         = highQ ? 1.40f : 1.25f;
+	cb.aoFloor         = highQ ? 0.28f : 0.34f;
+	cb.maxRadFrac      = highQ ? 0.095f : 0.075f;
 	const float baseEnd   = highQ ? 150.0f : 130.0f;
 	const float baseStart = highQ ? 70.0f  : 55.0f;
 	const float safeFog   = isfinite(fogEnd) ? fogEnd : 0.0f;

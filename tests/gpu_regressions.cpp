@@ -1195,8 +1195,9 @@ void TestSuiteH_AmbientOcclusion(ID3D11Device *dev, ID3D11DeviceContext *ctx)
 			}
 		}
 		const int maxAllowed = (quality == 1) ? 215 : 195;
-		Check(darkest < maxAllowed && skyPure && noZeroNaN,
-		      "HBAO q%u crisp contact shadow, unobscured sky, zero NaN skyline (min=%d sky=%d noZero=%d)",
+		const int minAllowed = (quality == 1) ? 85 : 70;
+		Check(darkest < maxAllowed && darkest >= minAllowed && skyPure && noZeroNaN,
+		      "HBAO q%u crisp non-crushed contact shadow, unobscured sky, zero NaN skyline (min=%d sky=%d noZero=%d)",
 		      quality, darkest, int(skyPure), int(noZeroNaN));
 		// Floating foreground box at z=2.5m in front of z=14m wall must NOT cast a dark halo onto the wall.
 		const int haloBg = ref.empty() ? 0 : int(ref[55 * w + 48].r);
@@ -1295,38 +1296,52 @@ void TestSuiteH_AmbientOcclusion(ID3D11Device *dev, ID3D11DeviceContext *ctx)
 		      "HBAO NaN projection skipped cleanly");
 	}
 
-	// MSAA 4x test for BOTH quality 1 (Med) and quality 2 (High), verifying blend & alpha intact.
+	// MSAA 8x + R32G8X24_TYPELESS (R32_FLOAT_X8X24_TYPELESS) test matching real hardware depth-stencil
+	// for BOTH quality 1 (Med) and quality 2 (High), immediate + ReplayCL, verifying blend & alpha intact.
 	ctx->ClearState();
+	UINT msQ8 = 0;
+	const UINT msCnt = (SUCCEEDED(dev->CheckMultisampleQualityLevels(DXGI_FORMAT_R32G8X24_TYPELESS, 8, &msQ8)) && msQ8 > 0) ? 8u : 4u;
 	ID3D11Texture2D *msColor = nullptr, *msDepth = nullptr;
 	ID3D11RenderTargetView *msRtv = nullptr;
 	ID3D11DepthStencilView *msDsv = nullptr;
 	ID3D11ShaderResourceView *msSrv = nullptr;
 	td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
 	td.BindFlags = D3D11_BIND_RENDER_TARGET;
-	td.SampleDesc.Count = 4;
+	td.SampleDesc.Count = msCnt;
 	dev->CreateTexture2D(&td, nullptr, &msColor);
 	if (msColor) dev->CreateRenderTargetView(msColor, nullptr, &msRtv);
-	td.Format = DXGI_FORMAT_R32_TYPELESS;
+	td.Format = DXGI_FORMAT_R32G8X24_TYPELESS;
 	td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_DEPTH_STENCIL;
 	dev->CreateTexture2D(&td, nullptr, &msDepth);
 	if (msDepth) {
 		D3D11_DEPTH_STENCIL_VIEW_DESC ds{};
-		ds.Format = DXGI_FORMAT_D32_FLOAT;
+		ds.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
 		ds.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DMS;
 		dev->CreateDepthStencilView(msDepth, &ds, &msDsv);
 		D3D11_SHADER_RESOURCE_VIEW_DESC view{};
-		view.Format = DXGI_FORMAT_R32_FLOAT;
+		view.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
 		view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMS;
 		dev->CreateShaderResourceView(msDepth, &view, &msSrv);
 	}
-	Check(msRtv && msDsv && msSrv, "HBAO MSAA4x resources");
+	Check(msRtv && msDsv && msSrv, "HBAO MSAA%ux R32G8X24 resources", msCnt);
 	if (msRtv && msDsv && msSrv && color) {
 		ctx->ClearDepthStencilView(msDsv, D3D11_CLEAR_DEPTH, viewZToRevZ(4.0f), 0);
 		for (UINT q = 1; q <= 2; ++q) {
 			std::vector<Rgba8> ref, actual;
 			for (int i = 0; i < 2; ++i) {
 				ctx->ClearRenderTargetView(msRtv, white);
-				pass.Apply(ctx, msRtv, msDsv, msSrv, vp, w, h, proj, 1.0f, q, 150.0f, false, nullptr, nullptr, i == 0);
+				if (i == 0) {
+					pass.Apply(ctx, msRtv, msDsv, msSrv, vp, w, h, proj, 1.0f, q, 150.0f, false, nullptr, nullptr, true);
+				} else {
+					bool used = false, abort = false;
+					pass.Apply(deferred, msRtv, msDsv, msSrv, vp, w, h, proj, 1.0f, q, 150.0f, true, &used, &abort);
+					ID3D11CommandList *cl = nullptr;
+					deferred->FinishCommandList(FALSE, &cl);
+					Check(used && !abort && cl, "HBAO q%u MSAA%ux replay recorded", q, msCnt);
+					uint32_t maps = 0;
+					pass.UpdateReplayClCbs(ctx, 1.0f, true, &maps);
+					if (cl) { ctx->ExecuteCommandList(cl, FALSE); cl->Release(); }
+				}
 				ctx->OMSetRenderTargets(0, nullptr, nullptr);
 				ctx->ResolveSubresource(color, 0, msColor, 0, DXGI_FORMAT_R8G8B8A8_UNORM);
 				Check(ReadbackTex2D(dev, ctx, color, w, h, i ? actual : ref), "HBAO MSAA readback");
@@ -1334,7 +1349,7 @@ void TestSuiteH_AmbientOcclusion(ID3D11Device *dev, ID3D11DeviceContext *ctx)
 			bool ok = !actual.empty() && actual.size() == ref.size();
 			for (size_t i = 0; ok && i < actual.size(); ++i)
 				ok = NearCol(actual[i], ref[i].r, ref[i].g, ref[i].b, 1) && actual[i].a == 102;
-			Check(ok, "HBAO q%u MSAA4x blend and alpha intact", q);
+			Check(ok, "HBAO q%u MSAA%ux R32G8X24 immediate+replay blend and alpha intact", q, msCnt);
 		}
 	}
 	ctx->ClearState();

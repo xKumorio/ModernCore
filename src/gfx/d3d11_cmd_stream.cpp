@@ -105,7 +105,8 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 	bool mtHit = false;
 	if (keepReplay) {
 		// Offscreen flush never renders to mainRtv and must not overwrite m_cachedMtInfo for the pinned Replay slot.
-	} else if (isReplay && m_cachedMtSeq == buf.FrameSeq() && m_cachedMtRtv == mainRtv) {
+	} else if (isReplay && m_cachedMtSeq == buf.FrameSeq() && m_cachedMtRtv == mainRtv &&
+	           m_cachedMtAoActive == (g_cfg.ambientOcclusion > 0u)) {
 		mtInfo = m_cachedMtInfo;
 		mtHit  = true;
 	}
@@ -118,7 +119,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 		mainRtv->GetResource(&mainColorRes);
 	if (!keepReplay && !mtHit) {
 		mtInfo = AnalyzeMainTarget(buf, mainRtv, mainColorRes, !isReplay);
-		if (!isReplay) { m_cachedMtInfo = mtInfo; m_cachedMtSeq = buf.FrameSeq(); m_cachedMtRtv = mainRtv; }
+		if (!isReplay) { m_cachedMtInfo = mtInfo; m_cachedMtSeq = buf.FrameSeq(); m_cachedMtRtv = mainRtv; m_cachedMtAoActive = (g_cfg.ambientOcclusion > 0u); }
 	}
 	const bool effReusesOff = mtInfo.reusesOffscreenRt && !(isReplay && mtInfo.smallOffReuseOk);
 	const bool effBindsMain2 = (isReplay && !effReusesOff) ? mtInfo.replayBindsMainAsSrv : mtInfo.bindsMainAsSrv;

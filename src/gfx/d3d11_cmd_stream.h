@@ -1102,6 +1102,7 @@ private:
 	MainTargetInfo                m_cachedMtInfo{};
 	uint64_t                      m_cachedMtSeq         = UINT64_MAX;
 	ID3D11RenderTargetView       *m_cachedMtRtv         = nullptr;
+	bool                          m_cachedMtAoActive    = false;
 
 	// Multi-slot VsFrameCB & PassMotionCB descriptors + Native ID3D11CommandList Replay Cache
 	struct VsFrameSlotDesc {

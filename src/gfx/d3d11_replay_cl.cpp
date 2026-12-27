@@ -249,6 +249,7 @@ void D3D11Executor::InvalidateReplayCache()
 	m_cbReplayCursor      = 0;
 	m_cachedMtSeq         = UINT64_MAX;
 	m_cachedMtRtv         = nullptr;
+	m_cachedMtAoActive    = false;
 	m_hudLayers[0].valid  = false;
 	m_hudLayers[1].valid  = false;
 	m_hudCapturing        = false;

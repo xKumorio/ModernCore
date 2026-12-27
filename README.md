@@ -166,8 +166,8 @@ Built with `/W4 /WX /GR- /EHs-c-`.
 ```text
 src/
   core/  config, logging, boot sentinel, auto-degrade (L0-L5), SA-MP hooks, profiler  (72 files, 16,707 lines)
-  gfx/  D3D9Bridge, D3D11.1 executor, shader transpiler, Mega-Draw, Hi-Z, HBAO, HUD cache  (123 files, 48,138 lines)
-  input/  1000 Hz RawInput thread, camera orbit & aim transition math  (9 files, 2,827 lines)
+  gfx/  D3D9Bridge, D3D11.1 executor, shader transpiler, Mega-Draw, Hi-Z, HBAO, HUD cache  (123 files, 48,137 lines)
+  input/  1000 Hz RawInput thread, camera orbit & aim transition math  (9 files, 2,828 lines)
   retained/  RenderWare leaf capture (buildings, cars, skinned peds, Im3D, World2D anchors)  (39 files, 13,280 lines)
   sim/  decoupled loop, subtick engine, SSE2 math, O(1) model hash, CPU optimizations  (43 files, 11,136 lines)
   ui/  in-game F12 menu & D3D11 telemetry HUD  (10 files, 3,932 lines)

@@ -466,15 +466,16 @@ void Camera1000Hz::PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &sim
 		m_emaPeriodQpc = nomPeriod; m_interpOriginQpc = nowLi.QuadPart; m_nomLockStreak = m_slowStreak = 0;
 	}
 	m_lastNomPeriodQpc = nomPeriod;
-	// Lock to exact nomPeriod when Sim keeps up; fast-attack + 4-tick return hysteresis when CPU-bound.
-	const int64_t onTargetHi = (nomPeriod * 27LL) / 25LL;
+	// Lock to exact nomPeriod when Sim keeps up (+2% slack); fast-attack + 4-tick return hysteresis when CPU-bound
+	// so mildly CPU-bound 93-99 Hz Sim tracks real dt instead of clamping flat at alpha=1.0 on every tick.
+	const int64_t onTargetHi = (nomPeriod * 51LL) / 50LL;
 	const int64_t maxValidDt = (std::max)(nomPeriod * 6LL, freqLi.QuadPart / 4LL);
 	const int64_t dt = (m_hasPrev && m_prevPublishQpc > 0) ? nowLi.QuadPart - m_prevPublishQpc : 0;
 	if (dt > 0) {
 		if (dt >= nomPeriod / 2 && dt <= onTargetHi) {
 			m_slowStreak = 0;
 			if (m_emaPeriodQpc <= 0 || m_emaPeriodQpc == nomPeriod) m_emaPeriodQpc = nomPeriod;
-			else if (++m_nomLockStreak >= 2u) { m_emaPeriodQpc = nomPeriod; m_nomLockStreak = 0; }
+			else if (++m_nomLockStreak >= 4u) { m_emaPeriodQpc = nomPeriod; m_nomLockStreak = 0; }
 			else m_emaPeriodQpc = (std::max)(nomPeriod, (m_emaPeriodQpc + dt) / 2);
 		} else if (dt > onTargetHi && dt <= maxValidDt) {
 			m_nomLockStreak = 0; if (m_slowStreak < 255u) ++m_slowStreak;
