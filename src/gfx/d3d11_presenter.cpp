@@ -1215,20 +1215,8 @@ void D3D11Presenter::ThreadLoop()
 		if (hasWork && wi.slot >= 0 && wi.slot < kNumSlots) {
 			if (wi.readbackQueued) m_readbackSubmit = {wi.readbackQueued, ReadbackQpc()};
 			RenderHeartbeat();
-			// Keep the complete previous world live until this submission can bind its real VS.
-			auto &cmd = m_cmdBufs[wi.slot];
-			if (cmd.HasPendingVs()) {
-				m_awaitingPendingVs.store(true, std::memory_order_release);
-				if (m_evQueuePop) SetEvent(m_evQueuePop);
-				while (cmd.HasPendingVs() && wi.allowReplay && wi.colorSrv && !wi.isMinimized && !syncWaiting &&
-				       m_replaySlot >= 0 && m_cachedFocused && g_cfg.decoupledTick &&
-				       SentinelLevel() >= DegradeLevel::kL4UniversalUltra &&
-				       !m_stop.load(std::memory_order_acquire) && !m_deviceRemoved.load(std::memory_order_acquire)) {
-					if (!ExecuteDecoupledReplay(true, true)) break;
-					RenderHeartbeat();
-				}
-				m_awaitingPendingVs.store(false, std::memory_order_release);
-			}
+			// Cold indexed VS draws on main RT skip individually in BindPipelineForDraw while compiling
+			// asynchronously, so never stall the frame queue or pending sync readbacks waiting on D3DCompile.
 			DrainStaticTexUploads(0, !syncWaiting);
 			ExecutePresent(wi);
 			m_slotEvents.Complete(wi.executed);

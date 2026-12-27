@@ -562,7 +562,7 @@ void D3D11Executor::FlushSimDynPrimBatch(uint32_t &passDrawCnt)
 	if (m_simBatchVerts > 0u && !m_simBatchCpu.empty()) {
 		if (m_gpuProfActive) {
 			const bool onOff  = (m_execMainRtv && m_curRtv != m_execMainRtv);
-			const bool isCust = (m_vs && m_vs->Compiled().vs) || (m_ps && m_ps->Compiled().ps);
+			const bool isCust = (m_vs && m_vs->HasCompiledOrPending()) || (m_ps && m_ps->Compiled().ps);
 			SwitchGpuProfBucket(onOff ? GpuProfBucket::Off : (isCust ? GpuProfBucket::Cust : GpuProfBucket::Ffp));
 		}
 		uint32_t baseV = 0u;
@@ -678,7 +678,7 @@ bool D3D11Executor::TryPromoteSimDrawPrim(const FrameCmdBuffer &buf, uint32_t cm
 			m_simBatchActive = true; m_simBatchStride = stride; m_simBatchVerts = outVerts; m_simBatchKey = curKey;
 			m_simBatchW2dRhw = IsRhwPosAtZero(m_vdecl, m_fvf); m_simBatchW2dSc = (m_rs[D3DRS_SCISSORTESTENABLE] != 0u); m_simBatchW2dScRect = m_scissor;
 			const bool scFull = !m_simBatchW2dSc || (m_scissor.left <= 2 && m_scissor.top <= 2 && m_scissor.right >= static_cast<LONG>(m_curRtW) - 2 && m_scissor.bottom >= static_cast<LONG>(m_curRtH) - 2);
-			m_simBatchW2dOk = !m_w2dSuppress && m_simBatchW2dRhw && !(m_vs && m_vs->Compiled().vs) && (!m_execMainRtv || m_curRtv == m_execMainRtv) && (m_radarMode == 0u) && (m_rs[D3DRS_ZENABLE] == 0u) && scFull;
+			m_simBatchW2dOk = !m_w2dSuppress && m_simBatchW2dRhw && !(m_vs && m_vs->HasCompiledOrPending()) && (!m_execMainRtv || m_curRtv == m_execMainRtv) && (m_radarMode == 0u) && (m_rs[D3DRS_ZENABLE] == 0u) && scFull;
 			m_lastCoalesceIdx = m_dynPrimCache.size();
 			m_dynPrimCache.push_back({ cmdOff, 0u, outVerts, stride, drawMask, moonTag });
 			m_canCoalesceDynPrim = true;
@@ -974,7 +974,7 @@ void D3D11Executor::DumpDrawState(const char *opName, D3DPRIMITIVETYPE pt, uint3
 		m_vp.X, m_vp.Y, m_vp.Width, m_vp.Height,
 		m_rs[D3DRS_SCISSORTESTENABLE] ? 1u : 0u, m_scissor.left, m_scissor.top, m_scissor.right, m_scissor.bottom,
 		isRhw ? 1 : 0, static_cast<unsigned>(m_fvf), m_vdecl ? 1 : 0,
-		(!isRhw && m_vs && m_vs->Compiled().vs) ? "CUST" : (isRhw ? "FFP_RHW" : "FFP_3D"),
+		(!isRhw && m_vs && m_vs->HasCompiledOrPending()) ? (m_vs->Pending() ? "PEND" : "CUST") : (isRhw ? "FFP_RHW" : "FFP_3D"),
 		(m_ps && m_ps->Compiled().ps) ? "CUST" : "FFP",
 		static_cast<void *>(m_tex[0]), static_cast<void *>(m_tex[1]),
 		m_tss[0][D3DTSS_COLOROP], m_tss[0][D3DTSS_COLORARG1], m_tss[0][D3DTSS_COLORARG2],

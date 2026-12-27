@@ -434,7 +434,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 		const bool zOff = !scanZEnable || (!scanZWrite && scanZFunc == D3DCMP_ALWAYS);
 		if (!zOff || scanStencilEn) return false;
 		const bool isRhw = scanDecl ? scanDecl->HasPositionT() : ((scanFvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW);
-		if ((!isRhw && scanVs && scanVs->Compiled().vs) || (scanPs && scanPs->Compiled().ps)) return false;
+		if ((!isRhw && scanVs && scanVs->HasCompiledOrPending()) || (scanPs && scanPs->Compiled().ps)) return false;
 		if (!isRhw && !isOrtho2d(scanProj)) return false;
 		if (scanCwe != 0xFu && scanCwe != 0x7u) return false;
 		bool blendOk = !scanAlphaBlend;
@@ -490,7 +490,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 			auto observe = [&](const auto &draw) {
 				const bool rhw = scanDecl ? scanDecl->HasPositionT() : ((scanFvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW);
 				const bool sprite = scanOnMain && rhw && !scanZEnable && !scanZWrite && !scanRadarMode &&
-				                    !(scanVs && scanVs->Compiled().vs) && !(scanPs && scanPs->Compiled().ps) &&
+				                    !(scanVs && scanVs->HasCompiledOrPending()) && !(scanPs && scanPs->Compiled().ps) &&
 				                    (draw.primType == D3DPT_TRIANGLEFAN || draw.primType == D3DPT_TRIANGLELIST) &&
 				                    draw.primCount > 0u && draw.primCount <= 2u;
 				moonLayers.Observe(cmdOff, sprite, scanTexRes[0] != nullptr, scanSrcBlend, scanDestBlend);
@@ -820,7 +820,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 				if (st.cfRejected || st.cfSawMainWrite || st.cfQuadCount >= 2u || !scanOnMain) failMask |= 0x001u;
 				if (scanTexRes[0] != st.dstTex || scanRadarMode != 0u || scanPassMotionId != 0u) failMask |= 0x002u;
 				const bool isRhwCf = scanDecl ? scanDecl->HasPositionT() : ((scanFvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW);
-				if ((!isRhwCf && scanVs && scanVs->Compiled().vs) || (scanPs && scanPs->Compiled().ps)) failMask |= 0x004u;
+				if ((!isRhwCf && scanVs && scanVs->HasCompiledOrPending()) || (scanPs && scanPs->Compiled().ps)) failMask |= 0x004u;
 				if (!ptOk || c.primCount != 2u) failMask |= 0x008u;
 				if (scanFvf != 0x144u || scanStride0 != 28u || (scanDecl && !scanDecl->UsesOnlyStream0())) failMask |= 0x010u;
 				if (scanZEnable || scanZWrite || scanStencilEn || scanScissorEn || scanSpecEn) failMask |= 0x020u;

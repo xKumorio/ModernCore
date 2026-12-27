@@ -903,6 +903,11 @@ public:
 	HRESULT STDMETHODCALLTYPE GetFunction(void *pData, UINT *pSizeOfData) override;
 
 	bool Pending() const { return m_job && !m_job->ready.load(std::memory_order_acquire); }
+	bool HasCompiledOrPending() const {
+		if (!m_job) return m_compiled.vs != nullptr;
+		if (!m_job->ready.load(std::memory_order_acquire)) return true;
+		return m_job->result.vs != nullptr;
+	}
 	const TranspiledShader &Compiled() const {
 		if (!m_job) return m_compiled;
 		while (Pending()) WaitForSingleObject(m_job->done, INFINITE);

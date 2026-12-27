@@ -192,6 +192,17 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 		declHash = static_cast<uint64_t>(m_fvf) | 0x8000000000000000ull;
 	}
 
+	// Non-blocking async VS compilation (#258/#484733): never stall RenderThread or SimThread
+	// waiting 150-250ms for a cold indexed skin/accessory shader during live main-RT 3D rendering.
+	// Skip only this individual draw until the background D3DCompile job finishes; offscreen RT
+	// bakes (m_execMainRtv == nullptr or m_curRtv != m_execMainRtv) still wait synchronously.
+	const bool onMainRtPending = (m_execMainRtv != nullptr && m_curRtv == m_execMainRtv);
+	if (!isRhw && onMainRtPending && m_vs && m_vs->Pending()) {
+		if (m_recordingReplayCl) { m_clAbort = true; m_clAbortReason = "pendingVs"; }
+		m_intConstsLost = true;
+		return;
+	}
+
 	const bool useCustomVs = !isRhw && (m_vs && m_vs->Compiled().vs); // D3D9: XYZRHW always bypasses custom VS
 	const bool useCustomPs = (m_ps && m_ps->Compiled().ps);
 	const uint32_t psSamplers = useCustomPs ? m_ps->Compiled().samplerMask & kPixelSamplerMask : 0u;

@@ -197,7 +197,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 
 	auto profPassthrough = [&](bool isStrip = false) {
 		const bool onOff  = (m_execMainRtv && m_curRtv != m_execMainRtv);
-		const bool isCust = (m_vs && m_vs->Compiled().vs) || (m_ps && m_ps->Compiled().ps);
+		const bool isCust = (m_vs && m_vs->HasCompiledOrPending()) || (m_ps && m_ps->Compiled().ps);
 		if (m_gpuProfActive) SwitchGpuProfBucket(onOff ? GpuProfBucket::Off : (isCust ? GpuProfBucket::Cust : GpuProfBucket::Ffp));
 		if (!isReplay && !keepReplay && IsDebugSessionActive()) DebugSessionRecordPassthrough(IsRhwPosAtZero(m_vdecl, m_fvf), isCust, (m_tex[1] != nullptr && m_tss[1][D3DTSS_COLOROP] > D3DTOP_DISABLE), isStrip, onOff);
 	};
@@ -222,7 +222,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 	const bool wantRecordCl = isReplay && m_driverCmdLists && m_defCtx && !m_replayCl &&
 	                          (m_replayClSeqCount >= 1u || hudCnt == 0u) && (m_replayClFailedSeq != buf.FrameSeq()) &&
 	                          (effectiveMainRtv != nullptr) && !dumping &&
-	                          !anyRepHudCapture &&
+	                          !anyRepHudCapture && !buf.HasPendingVs() &&
 	                          (!liveViewOverride || !m_retainedReady || m_retained.IsReplayViewInWideGuard(*liveViewOverride, projScale));
 	ID3D11DeviceContext  *savedImmCtx  = nullptr;
 	ID3D11DeviceContext1 *savedImmCtx1 = nullptr;

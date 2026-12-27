@@ -1153,8 +1153,8 @@ void World2DReproj::UploadDeltaCb(ID3D11DeviceContext *ctx, const D3DMATRIX &liv
 
 bool D3D11Executor::PrepareW2dTag(uint32_t primCnt, bool isVOnly, bool dumpRej, bool &outIsRhw, bool &outScissor, D3DMATRIX &outWvp) const
 {
-	if ((m_vs && m_vs->Compiled().vs) || (m_execMainRtv && m_curRtv != m_execMainRtv)) {
-		if (dumpRej) mc::DebugDumpLine("  W2D_REJ[idx] p=%u custVs=%d offRt=%d", primCnt, (m_vs && m_vs->Compiled().vs) ? 1 : 0, (m_execMainRtv && m_curRtv != m_execMainRtv) ? 1 : 0);
+	if ((m_vs && m_vs->HasCompiledOrPending()) || (m_execMainRtv && m_curRtv != m_execMainRtv)) {
+		if (dumpRej) mc::DebugDumpLine("  W2D_REJ[idx] p=%u custVs=%d offRt=%d", primCnt, (m_vs && m_vs->HasCompiledOrPending()) ? 1 : 0, (m_execMainRtv && m_curRtv != m_execMainRtv) ? 1 : 0);
 		return false;
 	}
 	if (m_w2dSuppress || m_radarMode != 0u || m_rs[D3DRS_ZENABLE] != 0u) {
