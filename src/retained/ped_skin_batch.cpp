@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "ped_skin_batch.h"
+#include "geometry_cache.h"
 #include "ped_skin_pack.h"
 #include "rw_quat_math.h"
 #include "vertex_alpha.h"
@@ -290,7 +291,12 @@ const CachedSkinnedGeometry *PedSkinBatcher::GetOrExtract(mc::gfx::ProxyD3D11Dev
 		}
 	}, &vctx);
 
+	uint32_t maxExpanded = 0u;
+	if (!ComputeBoundedExpandedIndices(*mh, m_maxIndices, maxExpanded))
+		return nullptr;
+
 	m_scratchIndices.clear();
+	m_scratchIndices.reserve(maxExpanded);
 	const rw::RpMesh *rwMeshes = rw::FirstMesh(mh);
 	const bool isStrip = (mh->flags & rw::kRpMeshHeaderTristrip) != 0;
 	const bool isFan   = (mh->flags & rw::kRpMeshHeaderTrifan) != 0;

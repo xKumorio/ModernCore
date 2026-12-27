@@ -11,6 +11,34 @@ namespace mc::gfx { class ProxyD3D11Device9; }
 
 namespace mc::retained {
 
+// Computes the exact upper bound on expanded 32-bit triangle-list indices across all submeshes,
+// rejecting corrupt or overflowing RpMeshHeader / RpMesh::numIndices before allocating scratch
+// buffers (e.g. #485802: 2.64 GB corrupt IB triggering bad_alloc SEH and L5 -> L2 demotion).
+inline bool ComputeBoundedExpandedIndices(const rw::RpMeshHeader &mh, uint32_t maxAllowedIndices,
+                                          uint32_t &outMaxExpanded) noexcept
+{
+	outMaxExpanded = 0u;
+	if (mh.numMeshes == 0u || mh.numMeshes > 4096u || (mh.flags & rw::kRpMeshHeaderLinelist) != 0u)
+		return false;
+	const bool isStripOrFan = (mh.flags & (rw::kRpMeshHeaderTristrip | rw::kRpMeshHeaderTrifan)) != 0u;
+	const rw::RpMesh *meshes = rw::FirstMesh(&mh);
+	uint64_t sum = 0u;
+	for (uint16_t m = 0u; m < mh.numMeshes; ++m) {
+		const uint32_t n = meshes[m].numIndices;
+		if (n < 3u) continue;
+		if (!meshes[m].indices) return false;
+		const uint64_t expanded = isStripOrFan
+			? (static_cast<uint64_t>(n - 2u) * 3ull)
+			: (static_cast<uint64_t>(n / 3u) * 3ull);
+		if (expanded > maxAllowedIndices || sum + expanded > maxAllowedIndices)
+			return false;
+		sum += expanded;
+	}
+	if (sum == 0u) return false;
+	outMaxExpanded = static_cast<uint32_t>(sum);
+	return true;
+}
+
 struct CachedSubmesh {
 	uint32_t indexStart     = 0;
 	uint32_t indexCount     = 0;
