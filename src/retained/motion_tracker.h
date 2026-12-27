@@ -91,6 +91,8 @@ private:
 		float     dispPad         = 0.0f;
 		float     prevNegDelta[3] = {};
 		float     prevBackQuat[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+		float     rawNegDelta[3]  = {};
+		float     rawBackQuat[4]  = { 0.0f, 0.0f, 0.0f, 1.0f };
 		bool      hasPrevDelta    = false;
 		bool      wheelDelegated  = false;
 		uintptr_t delegatedKey          = 0;

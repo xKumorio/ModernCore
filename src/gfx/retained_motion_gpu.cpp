@@ -155,10 +155,21 @@ void RetainedGpuRenderer::ApplyLiveLocalMotionOverrides(ID3D11DeviceContext *ctx
 {
 	ID3D11DeviceContext *ctx = ctxOverride ? ctxOverride : m_ctx;
 	const uint32_t fSeq = (frameSeqOverride != 0u) ? frameSeqOverride : m_curFrameSeq;
-	if (!ctx || m_motionCpuBase.size() <= 1u || !mc::retained::HasLocalLivePoseForFrame(fSeq))
+	if (!ctx || m_motionCpuBase.size() <= 1u)
 		return;
 	ID3D11Buffer *buf = m_motionBuf[m_ringIdx];
 	if (!buf) return;
+	if (!mc::retained::HasLocalLivePoseForFrame(fSeq)) {
+		if (!m_motionHasLiveOverrides) return;
+		m_motionCpuCache = m_motionCpuBase;
+		D3D11_MAPPED_SUBRESOURCE ms{};
+		if (SUCCEEDED(ctx->Map(buf, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms)) && ms.pData) {
+			memcpy(ms.pData, m_motionCpuCache.data(), m_motionCpuCache.size() * sizeof(GpuMotionDelta));
+			ctx->Unmap(buf, 0);
+		}
+		m_motionHasLiveOverrides = false;
+		return;
+	}
 
 	int64_t evalQpc = mc::input::Camera1000Hz::Instance().LastRtEvalQpc();
 	if (evalQpc <= 0) {

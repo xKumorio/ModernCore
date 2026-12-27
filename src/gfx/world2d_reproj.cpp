@@ -432,10 +432,15 @@ uint16_t World2DReproj::MatchClusterToAnchor(const Cluster2D &c, bool isRhw, boo
 		}
 		const float ad2 = adx * adx + ady * ady;
 		const bool anchorMoved = ancOffPrev || (hasAncDelta && ad2 >= 0.64f);
+		const bool ancMoving3d = ((a.negDeltaPos[0] * a.negDeltaPos[0] + a.negDeltaPos[1] * a.negDeltaPos[1] + a.negDeltaPos[2] * a.negDeltaPos[2]) > 1e-4f) ||
+		                         ((a.flags & (kW2DFlagLocalVeh | kW2DFlagLocalPed)) != 0u);
 		if (isStaticHud) {
 			const bool edgeHud = (c.minX > 0.72f * fw || c.maxX < 0.28f * fw || c.minY < 0.14f * fh || c.maxY > 0.78f * fh);
-			if (anchorMoved || (!fromRhwParent && strictStaticHud && camMoved && edgeHud)) {
-				if (outProvenHud && camMoved && strictStaticHud && anchorMoved) *outProvenHud = 1u;
+			// A car matching our speed sits at the same screen pixel; require >=2px divergence before poisoning provenHud
+			// in the central 3D area so 0.8px head-bob never kills a moving vehicle nametag.
+			const bool divEnough = (edgeHud || !ancMoving3d) ? anchorMoved : (ancOffPrev || (hasAncDelta && ad2 >= 4.0f));
+			if (divEnough || (!fromRhwParent && strictStaticHud && camMoved && edgeHud)) {
+				if (outProvenHud && camMoved && strictStaticHud && divEnough) *outProvenHud = 1u;
 				return 0u;
 			}
 		}
@@ -496,7 +501,7 @@ uint16_t World2DReproj::MatchClusterToAnchor(const Cluster2D &c, bool isRhw, boo
 				break;
 			}
 		}
-		if (m_matchedRects.size() < 512u && (!isRhw || (c.primCount >= 2u && w >= 6.0f && h >= 6.0f && h <= 80.0f))) {
+		if (m_matchedRects.size() < 512u && (!isRhw || (c.primCount >= 2u && w >= 6.0f && h >= 4.0f && h <= 80.0f))) {
 			const uint16_t flags = isRhw ? static_cast<uint16_t>(1u | (c.primCount >= 8u ? 4u : 0u))
 			                             : ((orthoBadgeOk && c.primCount > 12u && w > h) ? kOrthoBadge : 0u);
 			m_matchedRects.push_back({ c.minX, c.minY, c.maxX, c.maxY, bestId, flags });

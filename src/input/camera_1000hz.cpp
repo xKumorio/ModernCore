@@ -254,7 +254,7 @@ void BuildViewMatrix(const float pos[3], const float right[3], const float up[3]
 void GetModePitchLimits(int16_t mode, float currPitch, float &minPit, float &maxPit)
 {
 	if (mode == 4) { minPit = -1.35f; maxPit = 0.65f; }
-	else if (mode == 3 || mode == 18 || mode == 22) { minPit = -0.85f; maxPit = 0.65f; }
+	else if (mode == 3 || mode == 18 || mode == 22 || mode == 55 || mode == 65) { minPit = -0.85f; maxPit = 0.65f; }
 	else { minPit = -1.45f; maxPit = 1.45f; }
 	if (currPitch < minPit) minPit = currPitch; if (currPitch > maxPit) maxPit = currPitch;
 }
@@ -873,7 +873,9 @@ bool Camera1000Hz::BuildLiveView(D3DMATRIX &outView, float &outSubTickAlpha, flo
 	SubCamState sub{};
 	const bool subReady = !s.snapped && s.hasTarget && !s.isFirstPerson && ReadSubCamLockFree(sub, nowQpc) &&
 	                      sub.baseFrameId >= s.frameId && sub.baseFrameId <= s.frameId + 2u && sub.periodQpc > 0;
-	const bool useSub = subReady && ((sub.mode == s.mode) || ((sub.mode == 4 || sub.mode == 53) && (s.mode == 4 || s.mode == 53)));
+	const bool vehModePair = (IsVehicleTarget(sub.mode) || sub.mode == 55 || sub.mode == 65) &&
+	                         (IsVehicleTarget(s.mode)   || s.mode   == 55 || s.mode   == 65);
+	const bool useSub = subReady && ((sub.mode == s.mode) || ((sub.mode == 4 || sub.mode == 53) && (s.mode == 4 || s.mode == 53)) || vehModePair);
 	m_rtLastSnapped = s.snapped || (useSub && sub.snapped); m_rtLastSnapFallback = s.snapped; float uCam = u;
 	if (useSub) {
 		const float rawSubA = static_cast<float>(static_cast<double>(nowQpc - sub.publishQpc) / static_cast<double>(sub.periodQpc));

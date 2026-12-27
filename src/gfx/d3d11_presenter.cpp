@@ -1230,8 +1230,16 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		else if (ShouldPresenterWaitForCap(cap, simPacedHz)) allowPresent = WaitForPresentSlot(m_presentSchedule, false);
 		if (allowPresent) {
 			const bool wantRef = prepSkipped || ((m_lastGpuMs < 6.0f) && ((willRefreshSim && simDirectBb) || (canPinReplay && hasLive && simDirectBb && !m_exec.IsVirtualGpu() && m_lastRenderMs >= 1.2f)));
+			const int64_t prevRefPresQpc = m_lastPresentQpc;
 			if (wantRef && RefreshStaleSimPresent(wi, simCanDirectBb, !gpuQEnded)) {
-				m_localEmaSimTotMs = 0.0f;
+				// RefreshStaleSimPresent already ran the first Replay-style pass (and primed ReplayCL) for this Sim slot:
+				// mark m_replayExecForSim = 1 and track its real eval->Present latency so REP#1 does not jump evalLeadQpc
+				// ahead of REP#2+ and trigger ClampEvalQpc pose freezes every Sim cycle.
+				m_replayExecForSim = 1u;
+				if (cap == 0u && m_lastPresentQpc != prevRefPresQpc && m_lastPresentQpc > t1.QuadPart) {
+					const float refTotMs = (std::min)(static_cast<float>(static_cast<double>(m_lastPresentQpc - t1.QuadPart) * m_qpcToMs), 16.0f);
+					m_localEmaSimTotMs = (m_localEmaSimTotMs <= 0.0f) ? refTotMs : (m_localEmaSimTotMs * 0.85f + refTotMs * 0.15f);
+				}
 				gpuQEnded = true;
 			} else {
 				bool fbDirect = simDirectBb;

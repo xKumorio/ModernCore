@@ -596,7 +596,7 @@ void __cdecl GuardPreRenderWater()
 		SyncLocalRootsPreRender(hasVeh, !isSwim, false, &slopeBak);
 		auto &cam = mc::input::Camera1000Hz::Instance();
 		cam.PublishSubtickCamera(per, true);
-		const int64_t camPub = cam.LastSubPublishQpc(), camPer = cam.LastSubPeriodQpc();
+		const int64_t camPub = cam.LastSubAcceptedPublishQpc(), camPer = cam.LastSubAcceptedPeriodQpc();
 		const bool camAccepted = (camPub >= preT0 && camPer > 0), camSnap = cam.LastSubSnapped();
 		mc::retained::SetLocalPreRenderRejected(!camAccepted);
 		if (camAccepted) {
@@ -1195,12 +1195,23 @@ void __cdecl HookedIdle(void *param)
 	const uint32_t effBaseHz = ResolveSubtickBaseHz(simHz, capFps);
 	const bool wantDown = g_cfg.decoupledTick && (param != nullptr) && (simHz > 0u) && (capFps > 0u) && (simHz > capFps);
 	// Cap physics subticks for sniper (<=60 Hz, #314) and vehicle/swimming (<=100 Hz); full PedTick resumes on foot.
-	const bool vehicle = GetLocalOrContactVeh(GetLocalPlayerPed()) != nullptr;
+	uint8_t *lpVeh = GetLocalPlayerPed();
+	const void *curVeh = GetLocalOrContactVeh(lpVeh);
+	const bool vehicle = (curVeh != nullptr);
+	bool passengerInDrivenVeh = false;
+	if (lpVeh && curVeh) {
+		__try {
+			const bool inVehSeat = ((*reinterpret_cast<const uint32_t *>(lpVeh + 0x46C) & 0x100u) != 0u) && (*reinterpret_cast<void *const *>(lpVeh + 0x58C) == curVeh);
+			const void *drv = *reinterpret_cast<void *const *>(static_cast<const uint8_t *>(curVeh) + 0x460);
+			passengerInDrivenVeh = inVehSeat && drv != nullptr && drv != lpVeh;
+		} __except (EXCEPTION_EXECUTE_HANDLER) { passengerInDrivenVeh = false; }
+	}
 	const uint32_t effPedHz = ResolveEffectivePedHz(pedTickHz, vehicle, IsLocalPedSwimmingOnFoot(), IsLocalPedUsingSniperImpl());
 	const float measHz = DecoupledLoop::Instance().MeasuredSimHz();
 	const bool streamGrace = CheckTeleportOrAreaStreamGrace(now0);
 	const bool canSubDown  = wantDown && !streamGrace && CanRunSubtickNow(false);
-	const bool canSubPed   = !streamGrace && CanRunSubtickNow(true);
+	// Never dead-reckon another player's network-synced vehicle in renderless subticks (bypasses samp.dll 0x53BEE0 net sync).
+	const bool canSubPed   = !streamGrace && !passengerInDrivenVeh && CanRunSubtickNow(true);
 	if (!canSubPed || simHz == 0u) g_cpuPedLatch.Reset();
 	const bool cpuBoundPed = (simHz > 0u) && canSubPed && g_cpuPedLatch.Update(
 		now0, g_qpcFreq, g_lastFullIdleDurQpc, effBaseHz, effPedHz, measHz, WasWorldBudgetClampedRecently());
@@ -1304,9 +1315,9 @@ void __cdecl HookedIdle(void *param)
 	RunPlayerPostSimStep();
 	auto &cam = mc::input::Camera1000Hz::Instance();
 	cam.PublishSubtickCamera(gridInterval);
-	const int64_t rawSubPub = cam.LastSubPublishQpc();
+	const int64_t rawSubPub = cam.LastSubAcceptedPublishQpc();
 	if (rawSubPub >= simStart) {
-		const int64_t subPer = cam.LastSubPeriodQpc();
+		const int64_t subPer = cam.LastSubAcceptedPeriodQpc();
 		mc::retained::PublishLocalLivePose((subPer > 0) ? subPer : gridInterval, true, rawSubPub, false, cam.LastSubSnapped());
 	}
 	const int64_t subDur = QpcNow() - simStart;
@@ -1314,7 +1325,7 @@ void __cdecl HookedIdle(void *param)
 	const PlayerSyncSnapshot curSnap = CapturePlayerSyncSnapshot();
 	const bool needsSync = NeedsLocalSync(g_lastSyncedSnap, curSnap);
 	bool inVeh = false;
-	if (modePedTick) {
+	if (modePedTick && !passengerInDrivenVeh) {
 		const uint8_t *lp = GetLocalPlayerPed();
 		if (lp) inVeh = ((*reinterpret_cast<const uint32_t *>(lp + 0x46C) & 0x100u) != 0u) && (*reinterpret_cast<void *const *>(lp + 0x58C) != nullptr);
 	}

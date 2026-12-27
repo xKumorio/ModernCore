@@ -354,7 +354,7 @@ public:
 	using SimViewPublishFn   = void (*)(const D3DMATRIX &simView, const D3DMATRIX &simProj, uint64_t frameId, bool has3DView, int64_t presentStartQpc);
 	using MenuActiveFn       = bool (*)();
 	using GtaCamPosFn        = bool (*)(float outPos[3]);
-	using CustomVsMotionFn   = uint32_t (*)(const float *vsConstF, const D3DMATRIX &view, const D3DMATRIX &proj);
+	using CustomVsMotionFn   = uint32_t (*)(const float *vsConstF, const D3DMATRIX &view, const D3DMATRIX &proj, uint64_t frameId);
 
 	struct FrameDrawStats {
 		uint32_t rigid       = 0;

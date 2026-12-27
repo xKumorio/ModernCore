@@ -46,6 +46,9 @@ public:
 namespace mc::retained {
 MotionTracker::MotionTracker() = default;
 MotionTracker &MotionTracker::Instance() { static MotionTracker mt; return mt; }
+uint32_t MotionTracker::FindNearestMovingMotionIdByVelocity(float, float, float, float, float, float, float) const { return 0u; }
+bool MotionTracker::GetDeltaNegPosAtPoint(uint32_t, const float[3], float[3]) const { return false; }
+bool IsLocalVehicleMotionId(uint32_t) { return false; }
 bool HasLocalLivePose() { return false; }
 bool MatchLocalVehOccupantPoint(const float[3]) { return false; }
 bool MatchLocalVehPoint(const float[3]) { return false; }

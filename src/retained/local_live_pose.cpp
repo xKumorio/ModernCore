@@ -587,7 +587,9 @@ void BeginLocalLiveMotionFrame(const rw::RwFrame *localVehRoot)
 	g_mreg.vehRoot = localVehRoot; g_mreg.attachCount = 0; g_mreg.vehCount = 0; g_mreg.hasCapVeh = false; g_reg.hasCapBones = false; g_reg.hasCapPedRoot = false;
 	RefreshLocalVehOccupants(localVehRoot);
 	if (localVehRoot) { __try { g_mreg.hasCapVeh = SampleFramePose(localVehRoot, g_mreg.capVeh); } __except (EXCEPTION_EXECUTE_HANDLER) { g_mreg.hasCapVeh = false; } }
-	if (!g_preSyncedVeh && !g_preRenderRejected && g_mreg.hasCapVeh && mc::sim::IsSubtickEngineActive() && !IsLocalLivePosePendingExit() && g_active.load(std::memory_order_relaxed)) {
+	if (!g_preSyncedVeh && !g_preRenderRejected && g_mreg.hasCapVeh && mc::sim::IsSubtickEngineActive() &&
+	    !IsLocalLivePosePendingExit() && g_active.load(std::memory_order_relaxed) &&
+	    mc::input::Camera1000Hz::Instance().LastSubAcceptedPublishQpc() > 0) {
 		int64_t pubQpc = 0, perQpc = 0; ResolvePrePubTime(pubQpc, perQpc);
 		const uint32_t s = SeqlockWriteBegin();
 		AdvanceVehSnapLocked(g_mreg.capVeh, pubQpc, perQpc, perQpc > 0);
@@ -600,7 +602,8 @@ void BeginLocalLiveMotionFrame(const rw::RwFrame *localVehRoot)
 		if (g_reg.hasCapPedRoot) {
 			g_reg.lastRoot = g_reg.capPedRoot; g_reg.hasLastRoot = true;
 			if (!g_preSyncedPed && !g_preRenderRejected && mc::sim::IsSubtickEngineActive() &&
-			    !IsLocalLivePosePendingExit() && g_active.load(std::memory_order_relaxed)) {
+			    !IsLocalLivePosePendingExit() && g_active.load(std::memory_order_relaxed) &&
+			    mc::input::Camera1000Hz::Instance().LastSubAcceptedPublishQpc() > 0) {
 				int64_t pubQpc = 0, perQpc = 0; ResolvePrePubTime(pubQpc, perQpc);
 				const uint32_t s = SeqlockWriteBegin();
 				AdvancePedSnapLocked(&g_reg.capPedRoot, 1u, pubQpc, perQpc, perQpc > 0, false, true);

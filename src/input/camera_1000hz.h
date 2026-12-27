@@ -84,11 +84,11 @@ inline void InterpolateCameraTarget(int16_t mode, const float prev[3], const flo
 		out[i] = curr[i] + (prev[i] - curr[i]) * u;
 }
 
-// Large aircraft (AT-400, Andromada, custom jets in far V zoom) orbit past 40 m (e.g. 45.6 m in #258/#462717).
-// Rejecting those as rej=3 froze SubCam while LocalLivePose kept interpolating, teleporting the plane relative to camera.
+// Large aircraft (AT-400, Andromada, custom jets in far V zoom) and drive-by cameras (55/65) can orbit past 40 m.
+// Rejecting those as rej=3 froze SubCam while LocalLivePose kept interpolating, teleporting the vehicle relative to camera.
 inline constexpr float MaxSubtickCameraArmSq(int16_t mode) noexcept
 {
-	return (mode == 3 || mode == 15 || mode == 18 || mode == 22) ? 6400.0f : 1600.0f;
+	return (mode == 3 || mode == 15 || mode == 18 || mode == 22 || mode == 55 || mode == 65) ? 6400.0f : 1600.0f;
 }
 
 inline int64_t UpdatePreRenderGapEmaQpc(int64_t emaQpc, int64_t dtQpc, int64_t nomPer)
@@ -248,6 +248,8 @@ public:
 	bool    LastSimSnapped() const { return m_prevSnap.snapped; }
 	int64_t LastSubPublishQpc() const { return m_subLast.valid ? m_subLast.publishQpc : 0; }
 	int64_t LastSubPeriodQpc() const { return m_subLast.valid ? m_subLast.periodQpc : 0; }
+	int64_t LastSubAcceptedPublishQpc() const { return m_subCam.valid ? m_subCam.publishQpc : 0; }
+	int64_t LastSubAcceptedPeriodQpc() const { return m_subCam.valid ? m_subCam.periodQpc : 0; }
 	bool    LastSubSnapped() const { return m_subLast.valid && m_subLast.snapped; }
 
 	// [SimThread] Hook callback immediately after CPad::UpdateMouse drains DirectInput8.

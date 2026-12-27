@@ -29,7 +29,7 @@ struct ShadowMotionBox {
 	uint32_t motionId;
 };
 
-constexpr uint32_t kMaxVehMotionPos = 128u;
+constexpr uint32_t kMaxVehMotionPos = 256u;
 constexpr uint32_t kMaxShadowBoxes  = 256u;
 
 VehMotionPos    g_vehPos[kMaxVehMotionPos]{};
@@ -45,18 +45,28 @@ bool ReadEntityPosSeh(const void *veh, float &ox, float &oy, float &oz)
 {
 	__try {
 		const auto *e = static_cast<const uint8_t *>(veh);
+		// Prefer CVehicle::m_matrix->pos (+0x14 -> +0x30) when valid: matches Evolve VEHICLENEON's exact [edi+0x14] matrix
+		// without stale RwFrame LTM lag. Fall back to RwFrameGetLtm(root) when m_matrix is absent.
+		const auto *mat = *reinterpret_cast<const uint8_t *const *>(e + 0x14u);
+		if (mat && reinterpret_cast<uintptr_t>(mat) >= 0x10000u) {
+			const float *p = reinterpret_cast<const float *>(mat + 0x30u);
+			ox = p[0]; oy = p[1]; oz = p[2];
+			if (isfinite(ox) && isfinite(oy) && isfinite(oz)) return true;
+		}
 		const auto *rwObj = *reinterpret_cast<const rw::RwObject *const *>(e + 0x18u);
 		if (rwObj && reinterpret_cast<uintptr_t>(rwObj) >= 0x10000u &&
 		    rwObj->parent && reinterpret_cast<uintptr_t>(rwObj->parent) >= 0x10000u) {
 			const auto *fr = static_cast<const rw::RwFrame *>(rwObj->parent);
 			const auto *root = (fr->root && reinterpret_cast<uintptr_t>(fr->root) >= 0x10000u) ? fr->root : fr;
-			ox = root->ltm.pos.x; oy = root->ltm.pos.y; oz = root->ltm.pos.z;
-			return isfinite(ox) && isfinite(oy) && isfinite(oz);
+			const rw::RwMatrix *ltm = rw::IsFrameLtmClean(root)
+				? &root->ltm
+				: reinterpret_cast<rw::RwMatrix *(__cdecl *)(rw::RwFrame *)>(mc::gta::kRwFrameGetLtm)(const_cast<rw::RwFrame *>(root));
+			if (ltm) {
+				ox = ltm->pos.x; oy = ltm->pos.y; oz = ltm->pos.z;
+				return isfinite(ox) && isfinite(oy) && isfinite(oz);
+			}
 		}
-		const auto *mat = *reinterpret_cast<const uint8_t *const *>(e + 0x14u);
-		const float *p = (mat && reinterpret_cast<uintptr_t>(mat) >= 0x10000u)
-			? reinterpret_cast<const float *>(mat + 0x30u)
-			: reinterpret_cast<const float *>(e + 0x04u);
+		const float *p = reinterpret_cast<const float *>(e + 0x04u);
 		ox = p[0]; oy = p[1]; oz = p[2];
 		return isfinite(ox) && isfinite(oy) && isfinite(oz);
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -110,8 +120,14 @@ void RecordRenderedVehiclePos(float x, float y, float z, uint32_t motionId, uint
 		g_vehPosFrameId = frameId;
 		g_vehPosCount   = 0u;
 	}
-	if (motionId == 0u || g_vehPosCount >= kMaxVehMotionPos) return;
-	if (!isfinite(x) || !isfinite(y) || !isfinite(z)) return;
+	if (motionId == 0u || !isfinite(x) || !isfinite(y) || !isfinite(z)) return;
+	for (uint32_t i = 0u; i < g_vehPosCount; ++i) {
+		if (g_vehPos[i].motionId == motionId) {
+			g_vehPos[i].x = x; g_vehPos[i].y = y; g_vehPos[i].z = z;
+			return;
+		}
+	}
+	if (g_vehPosCount >= kMaxVehMotionPos) return;
 	g_vehPos[g_vehPosCount++] = { x, y, z, motionId };
 }
 
@@ -187,12 +203,14 @@ bool ExtractCustomVsClipOriginWorld(const float *vsConstF, const D3DMATRIX &view
 	return true;
 }
 
-uint32_t ResolveCustomVsVehicleMotionId(const float *vsConstF, const D3DMATRIX &view, const D3DMATRIX &proj)
+uint32_t ResolveCustomVsVehicleMotionId(const float *vsConstF, const D3DMATRIX &view, const D3DMATRIX &proj,
+                                        uint64_t frameId)
 {
 	if (!vsConstF || g_vehPosCount == 0u || !IsSubTickInterpActive()) return 0u;
+	if (frameId != 0ull && g_vehPosFrameId != frameId) return 0u;
 	auto matchPos = [](const float p[3]) -> uint32_t {
 		uint32_t bestMid = 0u;
-		float    bestD2  = 0.25f; // <= 0.5m match to vehicle matrix origin (Evolve VEHICLENEON is < 1mm)
+		float    bestD2  = 1.0f; // <= 1.0m match (Evolve VEHICLENEON is <1mm; camera-biased VEHICLETINT/parts <=0.5m)
 		for (uint32_t i = 0u; i < g_vehPosCount; ++i) {
 			const float dx = p[0] - g_vehPos[i].x;
 			const float dy = p[1] - g_vehPos[i].y;

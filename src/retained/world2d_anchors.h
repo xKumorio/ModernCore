@@ -28,7 +28,7 @@ public:
 	// Called in PublishSimViewToCamera AFTER MotionTracker::PatchHandoffUPrev.
 	void FinalizeAndSubmit(mc::gfx::ProxyD3D11Device9 *dev,
 	                       const D3DMATRIX &simView, const D3DMATRIX &simProj,
-	                       uint32_t vpW, uint32_t vpH, float uPrev);
+	                       uint32_t vpW, uint32_t vpH, float uPrev, bool camSnapped = false);
 
 	// Internal entry point for CSprite::CalcScreenCoors hook.
 	void RecordCalcScreenAnchor(float wx, float wy, float wz, float sx, float sy, float depthZ);

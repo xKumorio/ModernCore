@@ -353,8 +353,9 @@ void D3D11Executor::BindCustomVsReproj(bool /*isReplay*/, bool forRhw, uint32_t 
 	                      (m_fvf == 0x142u || m_fvf == 0x102u) && (!m_curRtRes || m_texRes[0] != m_curRtRes));
 	const bool onMainRt = (!m_execMainRtv || m_curRtv == m_execMainRtv);
 	const bool onMainCamOff = !onMainRt && m_world2d.MatchesMain3DCam(m_curRtW, m_curRtH, m_view, m_proj);
+	const bool hasTrackedMotion = (!forRhw && m_curPassthroughMotionId != 0u && m_retainedReady);
 	const bool want = (m_replayLiveView != nullptr) && (onMainRt || onMainCamOff) && isPersp && !isIdV &&
-	                  (forRhw ? (!m_w2dSuppress && m_radarMode == 0u && ((m_rs[D3DRS_ZENABLE] != 0u && m_rs[D3DRS_ZFUNC] != D3DCMP_ALWAYS) || (m_rs[D3DRS_ALPHABLENDENABLE] != 0u && m_rs[D3DRS_DESTBLEND] == D3DBLEND_ONE))) : (m_curDsv != nullptr && (isRealZTest || isSky3d || onMainCamOff)));
+	                  (forRhw ? (!m_w2dSuppress && m_radarMode == 0u && ((m_rs[D3DRS_ZENABLE] != 0u && m_rs[D3DRS_ZFUNC] != D3DCMP_ALWAYS) || (m_rs[D3DRS_ALPHABLENDENABLE] != 0u && m_rs[D3DRS_DESTBLEND] == D3DBLEND_ONE))) : (m_curDsv != nullptr && (isRealZTest || isSky3d || onMainCamOff || hasTrackedMotion)));
 	ID3D11Buffer *target = (want || depthBiasF != 0.0f) ? m_cbVsReprojLive : m_cbVsReprojIdent;
 	if (!want && depthBiasF != 0.0f) {
 		if (m_recordingReplayCl) {

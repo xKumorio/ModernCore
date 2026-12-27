@@ -327,19 +327,21 @@ bool World2DAnchorCollector::FindPrevCalcAnchor(float wx, float wy, float wz,
 	const int gz = static_cast<int>(floorf(wz));
 	// The masked XOR hash allows each X contribution to be reused without changing bucket order.
 	const uint32_t xBuckets[] = {
-		Hash3DCell(gx - 3, 0, 0), Hash3DCell(gx - 2, 0, 0), Hash3DCell(gx - 1, 0, 0), Hash3DCell(gx, 0, 0),
-		Hash3DCell(gx + 1, 0, 0), Hash3DCell(gx + 2, 0, 0), Hash3DCell(gx + 3, 0, 0)
+		Hash3DCell(gx - 4, 0, 0), Hash3DCell(gx - 3, 0, 0), Hash3DCell(gx - 2, 0, 0), Hash3DCell(gx - 1, 0, 0),
+		Hash3DCell(gx, 0, 0),     Hash3DCell(gx + 1, 0, 0), Hash3DCell(gx + 2, 0, 0), Hash3DCell(gx + 3, 0, 0),
+		Hash3DCell(gx + 4, 0, 0)
 	};
-	float bestD2 = 3.0f * 3.0f; // up to 3.0m/tick (covers 200-300 km/h driving even on 35-60Hz ticks while velocity-alignment rejects neighbors)
+	float bestD2 = 4.0f * 4.0f; // up to 4.0m/tick (covers 150 mph even down to 16.7Hz ticks)
 	const PrevCalcEntry *best = nullptr;
-	for (int dz = -3; dz <= 3; ++dz) {
-		for (int dy = -3; dy <= 3; ++dy) {
+	for (int dz = -4; dz <= 4; ++dz) {
+		for (int dy = -4; dy <= 4; ++dy) {
 			const uint32_t yz = Hash3DCell(0, gy + dy, gz + dz);
 			const uint16_t heads[] = {
 				g.head[xBuckets[0] ^ yz], g.head[xBuckets[1] ^ yz], g.head[xBuckets[2] ^ yz], g.head[xBuckets[3] ^ yz],
-				g.head[xBuckets[4] ^ yz], g.head[xBuckets[5] ^ yz], g.head[xBuckets[6] ^ yz]
+				g.head[xBuckets[4] ^ yz], g.head[xBuckets[5] ^ yz], g.head[xBuckets[6] ^ yz], g.head[xBuckets[7] ^ yz],
+				g.head[xBuckets[8] ^ yz]
 			};
-			if ((heads[0] | heads[1] | heads[2] | heads[3] | heads[4] | heads[5] | heads[6]) == 0u) continue;
+			if ((heads[0] | heads[1] | heads[2] | heads[3] | heads[4] | heads[5] | heads[6] | heads[7] | heads[8]) == 0u) continue;
 			for (const uint16_t head : heads) {
 				for (uint16_t k = head; k != 0u; k = g.next[k]) {
 					const auto &p = m_prevCalcAnchors[k - 1u];
@@ -370,7 +372,7 @@ matched:
 
 void World2DAnchorCollector::FinalizeAndSubmit(mc::gfx::ProxyD3D11Device9 *dev,
                                                const D3DMATRIX &simView, const D3DMATRIX &simProj,
-                                               uint32_t vpW, uint32_t vpH, float uPrev)
+                                               uint32_t vpW, uint32_t vpH, float uPrev, bool camSnapped)
 {
 	if (!m_installed || !dev || vpW == 0u || vpH == 0u) {
 		ResetFrame();
@@ -380,7 +382,7 @@ void World2DAnchorCollector::FinalizeAndSubmit(mc::gfx::ProxyD3D11Device9 *dev,
 	const auto &mt = MotionTracker::Instance();
 	const bool spikeClear = (uPrev < 0.0f);
 	const float effU = spikeClear ? 0.0f : ((uPrev > 0.98f) ? 0.98f : uPrev);
-	if (vpW != m_lastVpW || vpH != m_lastVpH)
+	if (vpW != m_lastVpW || vpH != m_lastVpH || camSnapped)
 		m_prevCalcAnchors.clear();
 	m_lastVpW = vpW;
 	m_lastVpH = vpH;
@@ -468,6 +470,21 @@ void World2DAnchorCollector::FinalizeAndSubmit(mc::gfx::ProxyD3D11Device9 *dev,
 					mid = p.motionId;
 				}
 			}
+			// If occupant ped was culled behind tinted glass, velocity-verify against local vehicle anchor too.
+			if ((mid == 0u || !IsLocalVehicleMotionId(mid)) && foundPrev && prevD2 >= 2.5e-5f) {
+				const float corDx = c.worldPos[0] - prevW[0], corDy = c.worldPos[1] - prevW[1], corDz = c.worldPos[2] - prevW[2];
+				float bestVehD2 = 6.25f;
+				for (const auto &v : m_vehAnchors) {
+					if (v.motionId == 0u || !IsLocalVehicleMotionId(v.motionId)) continue;
+					const float vdx = v.worldPos[0] - c.worldPos[0], vdy = v.worldPos[1] - c.worldPos[1];
+					const float vd2 = vdx * vdx + vdy * vdy;
+					if (vd2 < bestVehD2 && fabsf(v.worldPos[2] - c.worldPos[2]) < 3.0f &&
+					    mt.MotionIdMatchesVelocityAtPoint(v.motionId, c.worldPos, corDx, corDy, corDz)) {
+						bestVehD2 = vd2;
+						mid = v.motionId;
+					}
+				}
+			}
 		}
 		float nextPrevNeg[3]{};
 		bool nextHasPrevDelta = false;
@@ -495,7 +512,7 @@ void World2DAnchorCollector::FinalizeAndSubmit(mc::gfx::ProxyD3D11Device9 *dev,
 				nextHasPrevDelta = true;
 			}
 		}
-		if (foundPrev && (prevD2 <= 0.75f * 0.75f || mid != 0u || (a.negDeltaPos[0] != 0.0f || a.negDeltaPos[1] != 0.0f || a.negDeltaPos[2] != 0.0f))) {
+		if (foundPrev && (prevD2 <= 1.50f * 1.50f || mid != 0u || (a.negDeltaPos[0] != 0.0f || a.negDeltaPos[1] != 0.0f || a.negDeltaPos[2] != 0.0f))) {
 			a.prevScreenPos[0] = prevS[0];
 			a.prevScreenPos[1] = prevS[1];
 			a.flags |= 0x10u; // hasPrevScreen

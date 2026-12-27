@@ -15,10 +15,12 @@
 #pragma comment(lib, "winhttp.lib")
 
 #include "core/config.h"
+#include "core/local_live_pose_iface.h"
 #include "gfx/d3d11_cmd_stream.h"
 #include "gfx/d3d11_device9.h"
 #include "gfx/d3d_util.h"
 #include "gfx/world2d_reproj.h"
+#include "input/camera_1000hz.h"
 #include "retained/im3d_shadow_motion.h"
 #include "retained/world2d_anchors.h"
 
@@ -320,8 +322,22 @@ void TestCustomVsVehicleNeonMotionAttribution()
 	mc::retained::RecordRenderedVehiclePos(1250.0f, -870.0f, 15.75f, 88u, 1001ull);
 	// Post-CShadows::RenderStoredShadows hooks (Evolve VEHICLENEON) run AFTER ClearStoredShadowMotionBoxes()!
 	mc::retained::ClearStoredShadowMotionBoxes();
-	Check(mc::retained::ResolveCustomVsVehicleMotionId(cCol, view, proj) == 77u,
+	Check(mc::retained::ResolveCustomVsVehicleMotionId(cCol, view, proj, 1001ull) == 77u,
 	      "Custom-VS neon draw after ClearStoredShadowMotionBoxes resolves exact vehicle motionId");
+	Check(mc::retained::ResolveCustomVsVehicleMotionId(cCol, view, proj, 1002ull) == 0u,
+	      "Custom-VS neon draw rejects stale previous-frame vehicle positions");
+
+	// Slightly camera-shifted VEHICLETINT origin (0.6m) still resolves to vehicle 77.
+	D3DMATRIX tintW = vehW;
+	tintW._41 += 0.6f;
+	const D3DMATRIX tintWvp = MulMat4(tintW, vp);
+	float tintCol[16]{};
+	const float *ftw = &tintWvp._11;
+	for (int r = 0; r < 4; ++r)
+		for (int c = 0; c < 4; ++c)
+			tintCol[c * 4 + r] = ftw[r * 4 + c];
+	Check(mc::retained::ResolveCustomVsVehicleMotionId(tintCol, view, proj, 1001ull) == 77u,
+	      "Camera-shifted VEHICLETINT draw within 1.0m resolves vehicle motionId");
 
 	// Unrelated static world matrix far away must NOT falsely steal a vehicle's motionId.
 	D3DMATRIX farW = IdentityMat();
@@ -332,8 +348,14 @@ void TestCustomVsVehicleNeonMotionAttribution()
 	for (int r = 0; r < 4; ++r)
 		for (int c = 0; c < 4; ++c)
 			farCol[c * 4 + r] = ffw[r * 4 + c];
-	Check(mc::retained::ResolveCustomVsVehicleMotionId(farCol, view, proj) == 0u,
+	Check(mc::retained::ResolveCustomVsVehicleMotionId(farCol, view, proj, 1001ull) == 0u,
 	      "Static draw 5m away from vehicle stays static (motionId=0)");
+
+	// Drive-by modes (55, 65) use the same 80m vehicle camera arm limit & detailed cars get >=512 local motion slots.
+	Check(mc::input::MaxSubtickCameraArmSq(55) == 6400.0f && mc::input::MaxSubtickCameraArmSq(65) == 6400.0f,
+	      "Drive-by camera modes 55/65 use 80m vehicle arm limit");
+	Check(mc::retained::kMaxLocalMotionSlots >= 512u,
+	      "LocalLivePose supports >=512 vehicle sub-atomic motion slots");
 }
 
 void TestEvolveNametagCoalescingAndVehicleAnchor()

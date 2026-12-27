@@ -8,7 +8,7 @@
 namespace mc::retained {
 
 constexpr uint32_t kMaxLocalLiveBones    = 64u;
-constexpr uint32_t kMaxLocalMotionSlots  = 128u;
+constexpr uint32_t kMaxLocalMotionSlots  = 512u;
 constexpr uint32_t kMaxLocalAttachBones  = 12u;
 
 struct LocalBonePose {

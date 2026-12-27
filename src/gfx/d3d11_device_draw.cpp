@@ -65,7 +65,14 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawPrimitive(D3DPRIMITIVETYPE pt, 
 			m_vb[s]->FlushForDraw(cmd, fid, needStart, needEnd);
 		}
 	}
+	uint32_t autoMid = 0u;
+	if (m_vs && m_curPassthroughMotionId == 0u && m_customVsMotionFn && m_curRT == m_mainColor &&
+	    fabsf(m_proj._34) > 0.5f && fabsf(m_proj._44) < 0.5f) {
+		autoMid = m_customVsMotionFn(m_vsConstF, m_view, m_proj, CurrentFrameId());
+	}
+	if (autoMid != 0u) cmd.Emit(CmdOp::SetPassthroughMotion, CmdSetPassthroughMotion{ autoMid });
 	cmd.Emit(CmdOp::DrawPrim, CmdDrawPrim{ pt, startV, primCnt });
+	if (autoMid != 0u) cmd.Emit(CmdOp::SetPassthroughMotion, CmdSetPassthroughMotion{ 0u });
 	return D3D_OK;
 }
 
@@ -179,7 +186,14 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawIndexedPrimitive(D3DPRIMITIVETY
 			}
 		}
 	}
+	uint32_t autoMid = 0u;
+	if (m_vs && m_curPassthroughMotionId == 0u && m_customVsMotionFn && m_curRT == m_mainColor &&
+	    fabsf(m_proj._34) > 0.5f && fabsf(m_proj._44) < 0.5f) {
+		autoMid = m_customVsMotionFn(m_vsConstF, m_view, m_proj, CurrentFrameId());
+	}
+	if (autoMid != 0u) cmd.Emit(CmdOp::SetPassthroughMotion, CmdSetPassthroughMotion{ autoMid });
 	cmd.Emit(CmdOp::DrawIndexed, CmdDrawIndexed{ pt, baseV, minV, numV, startI, primCnt, fanOff, fanBytes });
+	if (autoMid != 0u) cmd.Emit(CmdOp::SetPassthroughMotion, CmdSetPassthroughMotion{ 0u });
 	return D3D_OK;
 }
 
@@ -212,9 +226,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawPrimitiveUP(D3DPRIMITIVETYPE pt
 	++m_curStats.passthrough;
 	uint32_t autoMid = 0u;
 	if (m_vs && m_curPassthroughMotionId == 0u && m_customVsMotionFn && m_curRT == m_mainColor &&
-	    m_rs[D3DRS_ZENABLE] != 0u && m_rs[D3DRS_ZWRITEENABLE] == 0u && m_rs[D3DRS_ALPHABLENDENABLE] != 0u &&
 	    fabsf(m_proj._34) > 0.5f && fabsf(m_proj._44) < 0.5f) {
-		autoMid = m_customVsMotionFn(m_vsConstF, m_view, m_proj);
+		autoMid = m_customVsMotionFn(m_vsConstF, m_view, m_proj, CurrentFrameId());
 	}
 	if (autoMid != 0u) cmd.Emit(CmdOp::SetPassthroughMotion, CmdSetPassthroughMotion{ autoMid });
 	cmd.Emit(CmdOp::DrawUP, CmdDrawUP{ pt, primCnt, vOff, vBytes, stride });
@@ -272,9 +285,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawIndexedPrimitiveUP(D3DPRIMITIVE
 	c.stride         = stride;
 	uint32_t autoMid = 0u;
 	if (m_vs && m_curPassthroughMotionId == 0u && m_customVsMotionFn && m_curRT == m_mainColor &&
-	    m_rs[D3DRS_ZENABLE] != 0u && m_rs[D3DRS_ZWRITEENABLE] == 0u && m_rs[D3DRS_ALPHABLENDENABLE] != 0u &&
 	    fabsf(m_proj._34) > 0.5f && fabsf(m_proj._44) < 0.5f) {
-		autoMid = m_customVsMotionFn(m_vsConstF, m_view, m_proj);
+		autoMid = m_customVsMotionFn(m_vsConstF, m_view, m_proj, CurrentFrameId());
 	}
 	if (autoMid != 0u) cmd.Emit(CmdOp::SetPassthroughMotion, CmdSetPassthroughMotion{ autoMid });
 	cmd.Emit(CmdOp::DrawIndexedUP, c);

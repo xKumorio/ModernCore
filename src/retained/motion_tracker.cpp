@@ -849,20 +849,20 @@ bool MotionTracker::MotionIdMatchesVelocityAtPoint(uint32_t motionId, const floa
 		return false;
 	const auto &gd = m_deltas[motionId];
 	const float r[3] = { worldPos[0] - gd.pivot[0], worldPos[1] - gd.pivot[1], worldPos[2] - gd.pivot[2] };
-	float rPrev[3]{};
-	QuatRotVecMt(gd.backQuat, r, rPrev);
-	const float vx = -gd.negDeltaPos[0] + (r[0] - rPrev[0]);
-	const float vy = -gd.negDeltaPos[1] + (r[1] - rPrev[1]);
-	const float vz = -gd.negDeltaPos[2] + (r[2] - rPrev[2]);
-	if (corDx * vx + corDy * vy + corDz * vz <= 0.0f) return false;
-	const float ddx = corDx - vx, ddy = corDy - vy, ddz = corDz - vz;
-	if (ddx * ddx + ddy * ddy + ddz * ddz < 0.49f) return true;
-	if (m_lastPatchU > 1e-4f) {
-		// PatchHandoffUPrev adds uPrev * prevNegDelta to m_deltas; compare uncarried 1-tick estimate too.
-		const float invScale = 1.0f / (1.0f + m_lastPatchU);
-		const float sx = corDx - vx * invScale, sy = corDy - vy * invScale, sz = corDz - vz * invScale;
-		if (sx * sx + sy * sy + sz * sz < 0.49f) return true;
-	}
+	auto checkVel = [&](const float negD[3], const float bq[4]) -> bool {
+		float rPrev[3]{};
+		QuatRotVecMt(bq, r, rPrev);
+		const float vx = -negD[0] + (r[0] - rPrev[0]);
+		const float vy = -negD[1] + (r[1] - rPrev[1]);
+		const float vz = -negD[2] + (r[2] - rPrev[2]);
+		if (corDx * vx + corDy * vy + corDz * vz <= 0.0f) return false;
+		const float ddx = corDx - vx, ddy = corDy - vy, ddz = corDz - vz;
+		return (ddx * ddx + ddy * ddy + ddz * ddz) < 0.49f;
+	};
+	if (checkVel(gd.negDeltaPos, gd.backQuat)) return true;
+	// PatchHandoffUPrev accumulates recursive IIR carry into m_deltas; compare exact uncarried 1-tick rawNegDelta too.
+	const Entry *e = (motionId < m_deltaEntries.size()) ? m_deltaEntries[motionId] : nullptr;
+	if (e && checkVel(e->rawNegDelta, e->rawBackQuat)) return true;
 	return false;
 }
 
@@ -976,6 +976,10 @@ void MotionTracker::PatchHandoffUPrev(mc::gfx::ProxyD3D11Device9 *dev, float uPr
 	for (uint32_t i = 1u; i < cnt; ++i) {
 		Entry *e = (i < m_deltaEntries.size()) ? m_deltaEntries[i] : nullptr;
 		auto &gd = m_deltas[i];
+		if (e) {
+			e->rawNegDelta[0] = gd.negDeltaPos[0]; e->rawNegDelta[1] = gd.negDeltaPos[1]; e->rawNegDelta[2] = gd.negDeltaPos[2];
+			memcpy(e->rawBackQuat, gd.backQuat, sizeof(e->rawBackQuat));
+		}
 		if (e && e->hasPrevDelta && applyCarry) {
 			const float cx = effU * e->prevNegDelta[0];
 			const float cy = effU * e->prevNegDelta[1];
@@ -988,24 +992,24 @@ void MotionTracker::PatchHandoffUPrev(mc::gfx::ProxyD3D11Device9 *dev, float uPr
 				gd.pivot[3] = sqrtf(nd2);
 				const float cCm = sqrtf(cx * cx + cy * cy + cz * cz) * 100.0f;
 				if (cCm > maxCarryCm) maxCarryCm = cCm;
+
+				float qc[4] = {
+					e->prevBackQuat[0] * effU,
+					e->prevBackQuat[1] * effU,
+					e->prevBackQuat[2] * effU,
+					(1.0f - effU) + e->prevBackQuat[3] * effU
+				};
+				const float qn = sqrtf(qc[0] * qc[0] + qc[1] * qc[1] + qc[2] * qc[2] + qc[3] * qc[3]);
+				if (qn > 1e-6f) { const float inv = 1.0f / qn; qc[0] *= inv; qc[1] *= inv; qc[2] *= inv; qc[3] *= inv; }
+				else            { qc[0] = qc[1] = qc[2] = 0.0f; qc[3] = 1.0f; }
+				const float cDeg = 2.0f * acosf((qc[3] < -1.0f) ? -1.0f : ((qc[3] > 1.0f) ? 1.0f : qc[3])) * mc::math::kRadToDeg;
+				if (cDeg > maxCarryDeg) maxCarryDeg = cDeg;
+
+				float rawQ[4];
+				memcpy(rawQ, gd.backQuat, sizeof(rawQ));
+				QuatMulMt(qc, rawQ, gd.backQuat);
+				anyPatched = true;
 			}
-
-			float qc[4] = {
-				e->prevBackQuat[0] * effU,
-				e->prevBackQuat[1] * effU,
-				e->prevBackQuat[2] * effU,
-				(1.0f - effU) + e->prevBackQuat[3] * effU
-			};
-			const float qn = sqrtf(qc[0] * qc[0] + qc[1] * qc[1] + qc[2] * qc[2] + qc[3] * qc[3]);
-			if (qn > 1e-6f) { const float inv = 1.0f / qn; qc[0] *= inv; qc[1] *= inv; qc[2] *= inv; qc[3] *= inv; }
-			else            { qc[0] = qc[1] = qc[2] = 0.0f; qc[3] = 1.0f; }
-			const float cDeg = 2.0f * acosf((qc[3] < -1.0f) ? -1.0f : ((qc[3] > 1.0f) ? 1.0f : qc[3])) * mc::math::kRadToDeg;
-			if (cDeg > maxCarryDeg) maxCarryDeg = cDeg;
-
-			float rawQ[4];
-			memcpy(rawQ, gd.backQuat, sizeof(rawQ));
-			QuatMulMt(qc, rawQ, gd.backQuat);
-			anyPatched = true;
 		}
 		if (e) {
 			e->prevNegDelta[0] = gd.negDeltaPos[0]; e->prevNegDelta[1] = gd.negDeltaPos[1]; e->prevNegDelta[2] = gd.negDeltaPos[2];

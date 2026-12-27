@@ -18,9 +18,10 @@ void RecordRenderedPedMotion(const float pos[3], uint32_t motionId);
 bool ExtractCustomVsClipOriginWorld(const float *vsConstF, const D3DMATRIX &view, const D3DMATRIX &proj,
                                     bool colMajor, float outWorld[3]);
 
-// Matches a transparent custom-VS 3D draw's c0..c3 WVP origin (e.g. Evolve VEHICLENEON / dynamic headlights
-// drawn after CShadows::RenderStoredShadows) against rendered moving vehicles from the current Sim frame.
-uint32_t ResolveCustomVsVehicleMotionId(const float *vsConstF, const D3DMATRIX &view, const D3DMATRIX &proj);
+// Matches a custom-VS 3D draw's c0..c3 WVP origin (e.g. Evolve VEHICLENEON / VEHICLETINT / dynamic headlights)
+// against rendered moving vehicles from the current Sim frame.
+uint32_t ResolveCustomVsVehicleMotionId(const float *vsConstF, const D3DMATRIX &view, const D3DMATRIX &proj,
+                                        uint64_t frameId = 0ull);
 
 // Builds stored-shadow OBBs from GTA's CShadows::aShadowsStoredToBeRendered (0xC40430) at the start of
 // CShadows::RenderStoredShadows(), matching unhooked slots (e.g. AmazingNeon) against rendered moving vehicles.

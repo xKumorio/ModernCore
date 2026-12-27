@@ -114,7 +114,7 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 			    !mc::input::RawInputThread::Instance().IsAnyCursorVisible()) {
 				mc::retained::World2DAnchorCollector::Instance().FinalizeAndSubmit(
 					g_activeDev, simView, simProj,
-					g_activeDev->BackBufferWidth(), g_activeDev->BackBufferHeight(), uPrev);
+					g_activeDev->BackBufferWidth(), g_activeDev->BackBufferHeight(), uPrev, cam.LastSimSnapped());
 			} else {
 				mc::retained::World2DAnchorCollector::Instance().ResetFrame();
 			}
