@@ -42,7 +42,8 @@ constexpr uintptr_t kStoreStaticShadow   = 0x70BA00u;
 constexpr uintptr_t kRenderStaticShadows = 0x708300u;
 constexpr uintptr_t kTimeMsAddr          = 0xB7CB84u;
 
-constexpr uintptr_t kOcclusionProcess    = 0x7201C0u;
+constexpr uintptr_t kOcclusionProcessCall = 0x555859u;
+constexpr uintptr_t kOcclusionProcess     = 0x7201C0u;
 constexpr uintptr_t kIsEntityOccluded    = 0x71FAE0u;
 constexpr uintptr_t kNumActiveOccluders  = 0xC73CC0u;
 constexpr uintptr_t kUpdateAtomicDnCols  = 0x5D6850u;
@@ -341,21 +342,30 @@ bool InstallOcclusionOff()
 	if (g_occlusionInstalled) return true;
 	if (!g_cfg.occlusionOff) { LogInfo("OcclusionOff: disabled in ModernCore.ini"); return false; }
 	if (!IsGta10US()) { LogInfo("OcclusionOff: non-1.0US exe - skipped"); return false; }
-	static constexpr uint8_t kExpect[14] = { 0x51, 0xA1, 0x14, 0x29, 0xB7, 0x00, 0x53, 0x55, 0x56, 0x57, 0x33, 0xFF, 0x3B, 0xC7 };
-	if (!IsReadableRange(reinterpret_cast<const void *>(kOcclusionProcess), sizeof(kExpect)) ||
-	    memcmp(reinterpret_cast<const void *>(kOcclusionProcess), kExpect, sizeof(kExpect)) != 0) {
-		LogInfo("OcclusionOff: 0x7201C0 already patched or non-standard - skipped");
+	// Patch the sole CRenderer::ConstructRenderList callsite (0x555859: E8 62 A9 1C 00 -> 0x7201C0)
+	// instead of 0x7201C0 itself. MTA:SA (CWorldSA::SetOcclusionsEnabled), MixSets, and CLEO scripts
+	// toggle occlusions by writing a single byte (0xC3 / 0x51) at 0x7201C0; overwriting 0x7201C0..0x7201C4
+	// with a 5-byte JMP causes an instant crash at 0x7201C1 when an external mod restores 0x51.
+	uint8_t curCall[5]{};
+	uint8_t newCall[5]{};
+	if (!IsReadableRange(reinterpret_cast<const void *>(kOcclusionProcessCall), sizeof(curCall))) {
+		LogInfo("OcclusionOff: 0x555859 not readable - skipped");
 		return false;
 	}
-	uint8_t jmp[5] = { 0xE9u, 0, 0, 0, 0 };
-	const int32_t rel = Rel32(reinterpret_cast<const void *>(kOcclusionProcess), reinterpret_cast<const void *>(&HkOcclusionProcess));
-	memcpy(jmp + 1, &rel, 4);
-	if (!PatchBytes(kOcclusionProcess, nullptr, jmp, 5)) { LogWarn("OcclusionOff: PatchBytes(0x7201C0) failed"); return false; }
+	memcpy(curCall, reinterpret_cast<const void *>(kOcclusionProcessCall), sizeof(curCall));
+	if (!BuildCallsitePatch(curCall, kOcclusionProcessCall, kOcclusionProcess,
+	                        reinterpret_cast<uintptr_t>(&HkOcclusionProcess), newCall)) {
+		LogInfo("OcclusionOff: 0x555859 callsite already patched or non-standard (%02X %02X %02X %02X %02X) - skipped",
+		        curCall[0], curCall[1], curCall[2], curCall[3], curCall[4]);
+		return false;
+	}
+	if (!PatchBytes(kOcclusionProcessCall, nullptr, newCall, 5)) { LogWarn("OcclusionOff: PatchBytes(0x555859) failed"); return false; }
+	*reinterpret_cast<int32_t *>(kNumActiveOccluders) = 0;
 	g_occlusionInstalled = true;
 	// Also early-out CEntity::IsEntityOccluded (0x71FAE0) before it computes GetBoundCentre -> TransformFromObjectSpace.
 	static constexpr uint8_t kExpectOcc[6] = { 0x81, 0xEC, 0xAC, 0x00, 0x00, 0x00 };
 	const bool occFastOk = PatchTrampoline(kIsEntityOccluded, 6, kExpectOcc, reinterpret_cast<void *>(&HkIsEntityOccluded), reinterpret_cast<void **>(&g_origIsOccluded));
-	LogInfo("OcclusionOff: 2004 PS2 CPU software occlusion disabled (IsEntityOccluded earlyOut=%d)", occFastOk ? 1 : 0);
+	LogInfo("OcclusionOff: 2004 PS2 CPU software occlusion disabled via callsite 0x555859 (0x7201C0 untouched, IsEntityOccluded earlyOut=%d)", occFastOk ? 1 : 0);
 	return true;
 }
 

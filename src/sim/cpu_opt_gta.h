@@ -9,8 +9,34 @@ namespace mc::sim {
 // Caches empty CShadows::StoreStaticShadow (0x70BA00) results (up to -60% CPU in heavy mapping).
 bool InstallStaticShadowCache();
 
-// Disables GTA:SA 2004 PS2 CPU software occlusion (0x7201C0) + early-outs CEntity::IsEntityOccluded (0x71FAE0).
+// Disables GTA:SA 2004 PS2 CPU software occlusion by redirecting the sole CRenderer::ConstructRenderList
+// callsite (0x555859 -> 0x7201C0) while leaving 0x7201C0's prologue untouched for 1-byte external toggles
+// (MTA:SA CWorldSA::SetOcclusionsEnabled, MixSets, CLEO), plus early-out on CEntity::IsEntityOccluded (0x71FAE0).
 bool InstallOcclusionOff();
+
+// Validates a 5-byte relative CALL (E8 rel32) at callsiteAddr targeting expectedTarget and builds
+// a replacement CALL to hookTarget without touching expectedTarget's prologue bytes.
+inline bool BuildCallsitePatch(const uint8_t curBytes[5], uintptr_t callsiteAddr,
+                               uintptr_t expectedTarget, uintptr_t hookTarget,
+                               uint8_t outPatch[5]) noexcept
+{
+	if (!curBytes || !outPatch || curBytes[0] != 0xE8u) return false;
+	const int32_t curRel = static_cast<int32_t>(
+		static_cast<uint32_t>(curBytes[1]) |
+		(static_cast<uint32_t>(curBytes[2]) << 8) |
+		(static_cast<uint32_t>(curBytes[3]) << 16) |
+		(static_cast<uint32_t>(curBytes[4]) << 24));
+	const uintptr_t actualTarget = (callsiteAddr + 5u) + static_cast<uintptr_t>(static_cast<intptr_t>(curRel));
+	if (actualTarget != expectedTarget) return false;
+	const intptr_t diff = static_cast<intptr_t>(hookTarget) - static_cast<intptr_t>(callsiteAddr + 5u);
+	const uint32_t newRel = static_cast<uint32_t>(static_cast<int32_t>(diff));
+	outPatch[0] = 0xE8u;
+	outPatch[1] = static_cast<uint8_t>(newRel & 0xFFu);
+	outPatch[2] = static_cast<uint8_t>((newRel >> 8) & 0xFFu);
+	outPatch[3] = static_cast<uint8_t>((newRel >> 16) & 0xFFu);
+	outPatch[4] = static_cast<uint8_t>((newRel >> 24) & 0xFFu);
+	return true;
+}
 
 // Synchronizes day/night colors for retained and native building draws (0x5D6850).
 using BuildingDnRetainedActiveFn = bool (*)();
