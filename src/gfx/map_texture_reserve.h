@@ -219,11 +219,12 @@ private:
 			auto &bin = m_bins[i];
 			if (&bin == m_replace.victim) continue;
 			if (bin.demand >= 2) {
-				// When a warm bin empties under a heavier burst (#258/#462017: 500+ 512x512 DXT5 crowd bursts),
-				// scale 2x proactively so the next crowd/CR burst hits the reserve instead of chasing 1:1.
-				const unsigned desired = (!bin.ready && bin.goal && bin.demand > bin.goal)
-				                             ? (std::min)(kBatch, bin.demand * 2u)
-				                             : bin.demand;
+				// Scale proactively whenever a bin empties under a burst (including cold first bursts >= 8
+				// and exact goal exhaustion, #258/#462017/#463344: 72 -> 213 512x512 DXT1 CR burst):
+				// compact <= 4-page shapes scale 3x on heavy bursts (>= 32) and 2x on medium bursts (>= 8).
+				const bool exhausted = !bin.ready && ((bin.goal && bin.demand >= bin.goal) || (!bin.goal && bin.demand >= 8u));
+				const unsigned scale = exhausted ? ((bin.demand >= 32u && Pages(bin.desc) <= 4u) ? 3u : 2u) : 1u;
+				const unsigned desired = (scale > 1u) ? (std::min)(kBatch, bin.demand * scale) : bin.demand;
 				Grow(bin, desired);
 				if (bin.goal < bin.demand && bin.demand > waiting.count) {
 					waiting = {bin.desc, bin.demand};
