@@ -74,6 +74,7 @@ public:
 	void          TouchRenderHeartbeat() { m_heartbeatMs.store(GetTickCount64(), std::memory_order_release); }
 	bool          RecreateDeviceAfterLoss(UINT width, UINT height,
 	                                      void (*beforeInit)(void *) = nullptr, void *beforeInitUser = nullptr);
+	bool          NoteDeviceLossIfRemoved(const char *source, HRESULT hr = S_OK);
 	ID3D11DeviceContext *ImmediateContext() const { return m_ctx; }
 	TextureDeviceLoss &TextureLoss() { return m_textureLoss; }
 

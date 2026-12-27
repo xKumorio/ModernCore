@@ -765,6 +765,15 @@ void D3D11Presenter::NoteReadbackFailure(ID3D11Device *dev, HRESULT hr)
 		HandleDeviceLoss("Readback", FAILED(hr) ? hr : S_OK, FAILED(reason) ? reason : hr);
 }
 
+bool D3D11Presenter::NoteDeviceLossIfRemoved(const char *source, HRESULT hr)
+{
+	const HRESULT reason = m_dev ? m_dev->GetDeviceRemovedReason() : S_OK;
+	if (!IsTextureDeviceLoss(hr) && !IsTextureDeviceLoss(reason))
+		return false;
+	HandleDeviceLoss(source, FAILED(hr) ? hr : S_OK, FAILED(reason) ? reason : hr);
+	return true;
+}
+
 HRESULT D3D11Presenter::EvaluateCooperativeLevel()
 {
 	if (!IsDeviceRemoved())

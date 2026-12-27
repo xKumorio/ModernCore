@@ -799,6 +799,7 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 			return D3DERR_DEVICELOST;
 		m_deviceGen.fetch_add(1u, std::memory_order_acq_rel);
 		RebuildLiveResourcesAfterDeviceLoss();
+		if (m_presenter.NoteDeviceLossIfRemoved("RebuildLiveResources")) return D3DERR_DEVICELOST;
 		const uint32_t recoverVa = SentinelQueryFreeVaMB();
 		UpdateRawPoolPressure(recoverVa);
 		UpdateTex2DPoolBudget(recoverVa);
@@ -842,8 +843,7 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 			m_pp.MultiSampleQuality = pPP->MultiSampleQuality;
 			ApplyWindowModeForPP(m_pp);
 		}
-		if (!CreateMainTargets(m_pp.BackBufferWidth, m_pp.BackBufferHeight))
-			return D3DERR_DEVICELOST;
+		if (!CreateMainTargets(m_pp.BackBufferWidth, m_pp.BackBufferHeight)) { m_presenter.NoteDeviceLossIfRemoved("CreateMainTargets"); return D3DERR_DEVICELOST; }
 		const bool forceSwapResize = prior.ForceResize(CurrentFrameId(), m_displayModeChanged);
 		RECT cr{};
 		if (m_hwnd && GetClientRect(m_hwnd, &cr) && cr.right >= 64 && cr.bottom >= 64)
@@ -852,8 +852,7 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 			m_presenter.ResizeSwapChain(m_pp.BackBufferWidth, m_pp.BackBufferHeight, forceSwapResize);
 		if (m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
 	} else {
-		if (!CreateMainTargets(m_pp.BackBufferWidth, m_pp.BackBufferHeight))
-			return D3DERR_DEVICELOST;
+		if (!CreateMainTargets(m_pp.BackBufferWidth, m_pp.BackBufferHeight)) { m_presenter.NoteDeviceLossIfRemoved("CreateMainTargets"); return D3DERR_DEVICELOST; }
 	}
 
 	// D3D9 Reset resets all device state to spec defaults; sync both CPU shadow and RenderThread executor.

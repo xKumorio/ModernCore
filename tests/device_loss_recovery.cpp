@@ -15,6 +15,7 @@
 #pragma comment(lib, "d3d11.lib")
 
 #include "gfx/device_loss_policy.h"
+#include "gfx/live_res_snapshot.h"
 #include "gfx/texture_device_loss.h"
 
 namespace {
@@ -176,6 +177,30 @@ void TestTex2DPoolBudgetPolicy()
 	Check(ComputeTdrDemoteLevel(1u) == 1u, "L1 stays at L1");
 }
 
+void TestRebuildMidRecoveryLoss()
+{
+	using namespace mc::gfx;
+	// Report #480589: replacement D3D11 device hits DXGI_ERROR_DRIVER_INTERNAL_ERROR mid-texture-rebuild.
+	// Rebuild must abort immediately and NoteDeviceLossIfRemoved must re-enter LostCooldown so a follow-up
+	// Reset 2 ms later cannot take the non-recovery branch and flush pending commands into the dead device.
+	Check(ShouldAbortDeviceLossRebuild(DXGI_ERROR_DRIVER_INTERNAL_ERROR, 1u),
+	      "Mid-rebuild driver internal error must abort texture rebuild immediately");
+	Check(!ShouldAbortDeviceLossRebuild(S_OK, 1u),
+	      "Single non-removal failure must not abort texture rebuild");
+	Check(IsTextureDeviceLoss(DXGI_ERROR_DRIVER_INTERNAL_ERROR),
+	      "0x887A0020 must classify as device loss");
+
+	DeviceLossRecoveryState st{};
+	Check(st.RecordDeviceLossOnce(1000ull), "Initial TDR allows recovery");
+	Check(st.EvaluateCooperativeLevel(1250ull) == D3DERR_DEVICENOTRESET, "Initial TDR reaches NotReset");
+	st.OnResetSucceeded(); // RecreateDeviceAfterLoss succeeded; RebuildLiveResources now runs.
+	Check(st.RecordDeviceLossOnce(2950ull), "Mid-rebuild TDR re-enters LostCooldown cleanly");
+	Check(st.EvaluateCooperativeLevel(2952ull) == D3DERR_DEVICELOST,
+	      "Follow-up Reset 2 ms later must observe LostCooldown");
+	Check(!st.CanAttemptReset(2952ull),
+	      "Follow-up Reset 2 ms later must be blocked until cooldown elapses");
+}
+
 } // namespace
 
 int main()
@@ -183,6 +208,7 @@ int main()
 	TestStateMachine();
 	TestTextureLossResetAndWarpCrossDevice();
 	TestTex2DPoolBudgetPolicy();
+	TestRebuildMidRecoveryLoss();
 	if (g_fails != 0) {
 		std::printf("device_loss_recovery: FAILED (%d)\n", g_fails);
 		return 1;
