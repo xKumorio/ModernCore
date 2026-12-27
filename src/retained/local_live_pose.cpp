@@ -335,6 +335,17 @@ inline const rw::RwFrame *GetLocalVehRootFrame()
 	return (fr->root && reinterpret_cast<uintptr_t>(fr->root) >= 0x10000u) ? fr->root : fr;
 }
 
+inline bool IsFiniteRigidPose(const RigidPose &p, bool requireNonZeroScale) noexcept
+{
+	if (!isfinite(p.pos[0]) || !isfinite(p.pos[1]) || !isfinite(p.pos[2]) ||
+	    !isfinite(p.quat[0]) || !isfinite(p.quat[1]) || !isfinite(p.quat[2]) || !isfinite(p.quat[3]) ||
+	    !isfinite(p.scale[0]) || !isfinite(p.scale[1]) || !isfinite(p.scale[2]))
+		return false;
+	if (p.scale[0] >= 1e3f || p.scale[1] >= 1e3f || p.scale[2] >= 1e3f)
+		return false;
+	return !requireNonZeroScale || (p.scale[0] > 1e-3f && p.scale[1] > 1e-3f && p.scale[2] > 1e-3f);
+}
+
 bool SampleHierarchyWorldPoses(const SkeletonReg &reg, RigidPose *outNodes)
 {
 	const auto fnGetLtm = reinterpret_cast<RwFrameGetLtmFn>(mc::gta::kRwFrameGetLtm);
@@ -345,6 +356,9 @@ bool SampleHierarchyWorldPoses(const SkeletonReg &reg, RigidPose *outNodes)
 			? &reg.atomicFrame->ltm : fnGetLtm(const_cast<rw::RwFrame *>(reg.atomicFrame));
 		if (!ltm) return false;
 		atomicLtm = *ltm;
+		RigidPose atomicPose{};
+		MatrixToRigidPose(atomicLtm, atomicPose);
+		if (!IsFiniteRigidPose(atomicPose, true)) return false;
 	}
 	if (reg.noMats) {
 		if (!reg.hier->pNodeInfo) return false;
@@ -352,6 +366,7 @@ bool SampleHierarchyWorldPoses(const SkeletonReg &reg, RigidPose *outNodes)
 			const rw::RwFrame *nf = reg.hier->pNodeInfo[b].pFrame;
 			const rw::RwMatrix *ltm = nf ? fnGetLtm(const_cast<rw::RwFrame *>(nf)) : &atomicLtm;
 			MatrixToRigidPose(ltm ? *ltm : atomicLtm, outNodes[b]);
+			if (!IsFiniteRigidPose(outNodes[b], b == 0u)) return false;
 		}
 		return true;
 	}
@@ -365,6 +380,7 @@ bool SampleHierarchyWorldPoses(const SkeletonReg &reg, RigidPose *outNodes)
 		else
 			nodeWorld = mats[b];
 		MatrixToRigidPose(nodeWorld, outNodes[b]);
+		if (!IsFiniteRigidPose(outNodes[b], b == 0u)) return false;
 	}
 	return true;
 }
@@ -377,7 +393,7 @@ bool SampleFramePose(const rw::RwFrame *fr, RigidPose &out)
 		? &fr->ltm : fnGetLtm(const_cast<rw::RwFrame *>(fr));
 	if (!ltm) return false;
 	MatrixToRigidPose(*ltm, out);
-	return true;
+	return IsFiniteRigidPose(out, true);
 }
 
 inline void ResolvePrePubTime(int64_t &outPubQpc, int64_t &outPerQpc)

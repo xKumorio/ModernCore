@@ -104,13 +104,24 @@ inline int64_t UpdatePreRenderGapEmaQpc(int64_t emaQpc, int64_t dtQpc, int64_t n
 
 inline int64_t ResolveSubtickPlaybackPeriodQpc(int64_t usePer, int64_t nomPer, int64_t onTargetHi,
                                                int64_t realDt, int64_t spanQpc, int64_t preRenderGapEmaQpc,
-                                               bool preRender, bool lastSubWasPreRender, bool seededEntry)
+                                               bool preRender, bool lastSubWasPreRender, bool seededEntry,
+                                               int64_t gameGapEmaQpc = 0, bool lastBeforeSim = false,
+                                               int64_t maxValidDt = 0)
 {
 	// Back-to-back 0-subtick PreRender->PreRender cycles (e.g. every 3rd frame at SimHz=60 / effPedHz=100)
 	// carry a full render-interval step (realDt > onTargetHi): play spanQpc at 1.00x instead of dividing
 	// by 1.15 into 13.9/14.8 ms, which froze vehicle, ped, and camera at alpha=1.0 (#429).
+	// Similarly, when Game+List takes longer than nomPer (gameGapEmaQpc > onTargetHi, e.g. SimHz=60 / PedTick=200
+	// with Game+List=5.4..8.3ms), extend the final subtick before origIdle() to cover gameGapEmaQpc (capped at
+	// 2x span so velocity never drops below 0.50x) and keep spanQpc at 1.00x so running motion never hits alpha=1.0 (#429).
+	if (!preRender && lastBeforeSim && gameGapEmaQpc > usePer) {
+		const int64_t maxSpanStretch = (std::max)(spanQpc, nomPer) * 2LL;
+		int64_t gapTarget = (std::min)(gameGapEmaQpc, maxSpanStretch);
+		if (maxValidDt > 0 && gapTarget > maxValidDt) gapTarget = maxValidDt;
+		if (gapTarget > usePer) usePer = gapTarget;
+	}
 	const bool cpuBoundCycle = seededEntry ||
-		(!preRender && realDt > onTargetHi) ||
+		(!preRender && (realDt > onTargetHi || (lastBeforeSim && gameGapEmaQpc > onTargetHi))) ||
 		(preRender && (realDt > onTargetHi || (!lastSubWasPreRender && preRenderGapEmaQpc > onTargetHi)));
 	if (cpuBoundCycle) {
 		if (spanQpc > usePer) usePer = spanQpc;
@@ -230,7 +241,7 @@ public:
 	// [SimThread] Called once per Sim tick when the frame's View/Proj matrices are sealed.
 	void PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &simProj, uint64_t frameId, int64_t simPeriodQpc, const void *snappedVehicle, int64_t tickQpc);
 	// [SimThread] Called after each subtick (or post-CGame::Process pre-render) so camera orientation & transition gain stay <2ms fresh!
-	void PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender = false);
+	void PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender = false, bool lastBeforeSim = false);
 
 	// [RenderThread] Computes zero-lag live View matrix, sub-tick alpha [0..1], FOV proj scale & radar delta yaw.
 	bool BuildLiveView(D3DMATRIX &outView, float &outSubTickAlpha, float &outProjScale, float &outRadarDYaw,
@@ -445,6 +456,7 @@ private:
 	bool                  m_subSeededFromSim      = false;
 	uint32_t              m_subPrevTimeMs         = 0;
 	int64_t               m_preRenderGapEmaQpc    = 0;
+	int64_t               m_gameGapEmaQpc         = 0;
 	int64_t               m_qpcFreq               = 10000000LL;
 	bool                  m_frameHasMotion  = false;
 	bool                  m_hasBaseRaw      = false;

@@ -111,6 +111,40 @@ int main()
 	ResetLocalLivePose();
 	Check(!g_pendingArticValid, "ResetLocalLivePose clears g_pendingArticValid");
 
+	// Regression test (#442): zeroed/NaN root or bone matrices must be rejected by SampleHierarchyWorldPoses
+	// and SampleFramePose so degenerate mod/animation matrices never collapse/hide the local ped or weapon.
+	SkeletonReg testReg{};
+	testReg.hier = &hier;
+	testReg.boneCount = 2u;
+	RigidPose sampled[2]{};
+	boneMats[0] = MakeIdentity(10.0f, 0.0f, 1.0f);
+	boneMats[1] = MakeIdentity(10.0f, 0.0f, 1.8f);
+	Check(SampleHierarchyWorldPoses(testReg, sampled), "valid hierarchy samples cleanly");
+
+	// Zero-scaled non-root dummy bone is still tolerated (custom skins), while zero-scaled root is rejected.
+	mc::rw::RwMatrix zeroMat{};
+	boneMats[1] = zeroMat;
+	Check(SampleHierarchyWorldPoses(testReg, sampled), "zero-scaled dummy non-root bone tolerated");
+	boneMats[0] = zeroMat;
+	boneMats[1] = MakeIdentity(10.0f, 0.0f, 1.8f);
+	Check(!SampleHierarchyWorldPoses(testReg, sampled), "zero-scaled root bone rejected (#442)");
+
+	// NaN position in any bone must be rejected.
+	boneMats[0] = MakeIdentity(10.0f, 0.0f, 1.0f);
+	boneMats[1] = MakeIdentity(std::nanf(""), 0.0f, 1.8f);
+	Check(!SampleHierarchyWorldPoses(testReg, sampled), "NaN bone matrix rejected (#442)");
+
+	// SampleFramePose rejects zero/NaN RwFrame ltm (clean LTM flag = 0 so fnGetLtm is not invoked).
+	mc::rw::RwFrame cleanFr{};
+	cleanFr.object.privateFlags = 0u;
+	cleanFr.ltm = MakeIdentity(1.0f, 2.0f, 3.0f);
+	RigidPose frPose{};
+	Check(SampleFramePose(&cleanFr, frPose), "valid clean RwFrame samples cleanly");
+	cleanFr.ltm = zeroMat;
+	Check(!SampleFramePose(&cleanFr, frPose), "zero RwFrame ltm rejected (#442)");
+	cleanFr.ltm = MakeIdentity(1.0f, std::nanf(""), 3.0f);
+	Check(!SampleFramePose(&cleanFr, frPose), "NaN RwFrame ltm rejected (#442)");
+
 	if (g_failures != 0) {
 		std::printf("FAILED: %d check(s)\n", g_failures);
 		return 1;

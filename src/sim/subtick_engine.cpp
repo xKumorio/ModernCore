@@ -1314,7 +1314,8 @@ void __cdecl HookedIdle(void *param)
 	g_streamStep.driving = false;
 	RunPlayerPostSimStep();
 	auto &cam = mc::input::Camera1000Hz::Instance();
-	cam.PublishSubtickCamera(gridInterval);
+	const bool lastSubBeforeRender = IsLastSubtickBeforeRender(simStart, g_nextSimQpc, g_nextRenderQpc, minSafeTicks, gridInterval, renderInterval, g_emaSubDurQpc, renderHeadroom, g_simTicksSinceRender, maxSubticks);
+	cam.PublishSubtickCamera(gridInterval, false, lastSubBeforeRender);
 	const int64_t rawSubPub = cam.LastSubAcceptedPublishQpc();
 	if (rawSubPub >= simStart) {
 		const int64_t subPer = cam.LastSubAcceptedPeriodQpc();

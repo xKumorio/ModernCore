@@ -293,7 +293,7 @@ bool Camera1000Hz::IsSimAimingYawLocked() const
 	return IsAimingYawLockMode(m_lastMode);
 }
 
-void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender)
+void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender, bool lastBeforeSim)
 {
 	if (!g_cfg.cameraInterp || !m_hasPrev || !m_lastAllowed || !m_camMatrixVerified || m_prevSnap.snapped)
 		return;
@@ -318,7 +318,11 @@ void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender
 			// Measure exact post-PreRender gap (Scene3D+HUD+Subtick#1 or back-to-back PreRender at 60-80 FPS)
 			// separately so it never pollutes normal subtick EMA and never freezes stale during 0-subtick cycles.
 			m_preRenderGapEmaQpc = UpdatePreRenderGapEmaQpc(m_preRenderGapEmaQpc, dt, nomPer);
-		} else if (!preRender) {
+		} else if (preRender) {
+			// Measure exact LastSubtick -> Wait -> Game+List -> PreRender gap (#429) so the final subtick
+			// before origIdle() does not publish with a short nomPer and freeze at alpha=1.0 during Game+List.
+			m_gameGapEmaQpc = UpdatePreRenderGapEmaQpc(m_gameGapEmaQpc, dt, nomPer);
+		} else {
 			if (dt >= nomPer / 2 && dt <= onTargetHi) {
 				m_subSlowStreak = 0;
 				if (m_subEmaPeriodQpc <= 0 || m_subEmaPeriodQpc == nomPer) m_subEmaPeriodQpc = nomPer;
@@ -374,7 +378,8 @@ void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender
 	const int64_t maxSpan  = (std::min)(maxValidDt, (std::max)((std::max)(usePer * 2LL, realDt * 2LL), stepQpc * 2LL));
 	const int64_t spanQpc  = (std::clamp)(TargetTravelSpanQpc(prev.mode, stepQpc, uPrev, prevSpan), minStepQpc, maxSpan);
 	usePer = ResolveSubtickPlaybackPeriodQpc(usePer, nomPer, onTargetHi, realDt, spanQpc,
-	                                         m_preRenderGapEmaQpc, preRender, m_lastSubWasPreRender, seededEntry);
+	                                         m_preRenderGapEmaQpc, preRender, m_lastSubWasPreRender, seededEntry,
+	                                         m_gameGapEmaQpc, lastBeforeSim, maxValidDt);
 	m_subPrevSpanQpc      = spanQpc;
 	m_subPrevTimeMs       = p.timeMs;
 	m_lastSubWasPreRender = preRender;
@@ -753,6 +758,7 @@ void Camera1000Hz::FinalizeSubtickHandoff(Snapshot &next, uint64_t frameId, int6
 		handoffSubPeriod     = (std::max)(m_subLast.periodQpc, static_cast<int64_t>(static_cast<double>(hSpan) / 1.25));
 	} else {
 		m_subEmaPeriodQpc  = 0;
+		m_gameGapEmaQpc    = 0;
 		m_subPrevSpanQpc   = usePeriod;
 		m_subNomLockStreak = m_subSlowStreak = 0;
 	}

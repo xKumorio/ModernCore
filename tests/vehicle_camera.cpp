@@ -4,6 +4,7 @@
 #error This test requires assertions
 #endif
 #include "input/camera_1000hz.h"
+#include "sim/subtick_policy.h"
 
 #include <cassert>
 #include <cstdio>
@@ -85,6 +86,19 @@ static int CheckHandoff()
 	// Healthy 200 Hz C-bug PreRender (realDt <= onTargetHi, preRenderGap <= onTargetHi) keeps /1.15 catch-up.
 	check(ResolveSubtickPlaybackPeriodQpc(5000, 5000, 5400, 5000, 5750, 5000, true, false, false) == 5000,
 	      "200 Hz C-bug PreRender should not inflate period on minor carry");
+	// Issue #429 (#476412): Final subtick before Game+List (SimHz=60 / PedTick=200, nomPer=5ms, gameGap=8ms)
+	// must extend playback to cover Game+List instead of freezing at alpha=1.0 during Game+List,
+	// while non-final subticks keep low-latency nomPer and extreme stalls cap stretch at 2x span.
+	check(ResolveSubtickPlaybackPeriodQpc(5000, 5000, 5400, 5000, 6500, 6800, false, false, false, 8000, true, 30000) == 8000,
+	      "final subtick before Game+List did not extend to gameGapEmaQpc (#429)");
+	check(ResolveSubtickPlaybackPeriodQpc(5000, 5000, 5400, 5000, 5000, 6800, false, false, false, 8000, false, 30000) == 5000,
+	      "non-final subtick inflated period unnecessarily");
+	check(ResolveSubtickPlaybackPeriodQpc(2000, 2000, 2160, 2000, 2000, 2000, false, false, false, 20000, true, 30000) == 4000,
+	      "extreme gameGap stretch must cap at 2x span (0.50x velocity floor)");
+	check(mc::sim::IsLastSubtickBeforeRender(10000, 10000, 16667, 1000, 5000, 16667, 1500, 500, 1, 8),
+	      "IsLastSubtickBeforeRender missed final subtick before nextRenderQpc (#429)");
+	check(!mc::sim::IsLastSubtickBeforeRender(5000, 5000, 16667, 1000, 5000, 16667, 1500, 500, 0, 8),
+	      "IsLastSubtickBeforeRender false positive when another subtick fits");
 	// Mixed 10 ms / 16.7 ms cadence uses symmetric 3:1 EMA; >2x spike recovery still decays 1:1.
 	check(UpdatePreRenderGapEmaQpc(16000, 10000, kNom100) == 14500,
 	      "normal cadence PreRender gap EMA biased downward (#429)");

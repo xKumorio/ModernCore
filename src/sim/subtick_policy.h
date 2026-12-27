@@ -106,6 +106,23 @@ inline SubtickStepDecision DecideSubtickStep(int64_t nowQpc, int64_t nextSimQpc,
 	return d;
 }
 
+// True when the subtick executing at simStart is the final subtick before the next HookedIdle
+// call runs a full origIdle() frame (Game+List+Scene3D+HUD). Lets Camera1000Hz extend its
+// playback period across Game+List so running motion never freezes at alpha=1.0 (#429).
+inline bool IsLastSubtickBeforeRender(int64_t simStart, int64_t nextSimQpc, int64_t nextRenderQpc,
+                                      int64_t minSafeTicks, int64_t gridInterval, int64_t renderInterval,
+                                      int64_t emaSubDurQpc, int64_t renderHeadroom,
+                                      int simTicksSinceRender, int maxSubticks)
+{
+	if (gridInterval == renderInterval || (simTicksSinceRender + 1) >= maxSubticks)
+		return true;
+	int64_t nextAt = (simStart - nextSimQpc > gridInterval / 2LL) ? (simStart + gridInterval) : (nextSimQpc + gridInterval);
+	if (nextAt < simStart + minSafeTicks)
+		nextAt = simStart + minSafeTicks;
+	const int64_t reserve = SubtickReserve(gridInterval, renderInterval, emaSubDurQpc, renderHeadroom);
+	return (nextAt + reserve) >= nextRenderQpc;
+}
+
 // True when renderless subticks are too expensive relative to the frame budget to stack on top
 // of an already CPU-bound full origIdle() frame (prevents SimHz/FPS collapse at both PedTick=100
 // [#31220] and PedTick=500 [#75248] while keeping 1-in-32 probing for automatic recovery).
