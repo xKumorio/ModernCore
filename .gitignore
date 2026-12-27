@@ -28,6 +28,8 @@ tools/*
 !tools/test_version_label.py
 !tools/bench_compare.py
 !tools/test_bench_compare.py
+!tools/audit_repo.py
+!tools/test_audit_repo.py
 !tools/test_caps_limits.py
 !tools/test_loc_budget.py
 !tools/test_refusal_coverage.py
