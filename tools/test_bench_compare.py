@@ -80,6 +80,18 @@ class BenchCompareTests(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_rejects_non_finite_and_zero_bootstrap_medians(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as fh:
+            fh.write("10.0\n10.1\nnan\n10.2\n10.0\n")
+            path = fh.name
+        try:
+            with self.assertRaisesRegex(ValueError, "non-finite"):
+                bc.read_samples(path)
+        finally:
+            os.unlink(path)
+        with self.assertRaisesRegex(ValueError, "zero base median"):
+            bc.compare([0.0, 0.0, 10.0, 10.0, 10.0], [10.0, 10.0, 10.0, 10.0, 10.0])
+
 
 if __name__ == "__main__":
     unittest.main()

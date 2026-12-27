@@ -14,6 +14,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import math
 import random
 import statistics
 import sys
@@ -41,9 +42,12 @@ def read_samples(path: str) -> list[float]:
             if not text or text.startswith("#"):
                 continue
             try:
-                values.append(float(text))
+                val = float(text)
             except ValueError as exc:
                 raise ValueError(f"{path}:{lineno}: not a number: {text!r}") from exc
+            if not math.isfinite(val):
+                raise ValueError(f"{path}:{lineno}: non-finite number: {text!r}")
+            values.append(val)
     if len(values) < 5:
         raise ValueError(f"{path}: need at least 5 samples, found {len(values)}")
     return values
@@ -62,6 +66,8 @@ def compare(base: list[float], new: list[float], *, higher_is_better: bool = Fal
     for _ in range(BOOTSTRAP_ROUNDS):
         b = statistics.median(rng.choices(base, k=len(base)))
         n = statistics.median(rng.choices(new, k=len(new)))
+        if b == 0:
+            raise ValueError("bootstrap resample produced a zero base median; the change is undefined")
         diffs.append((n - b) / b * 100.0)
     diffs.sort()
     low = diffs[int(0.025 * BOOTSTRAP_ROUNDS)]
