@@ -172,7 +172,7 @@ void PacerWaitUntil(int64_t targetQpc)
 
 inline uint8_t *GetLocalPlayerPed()
 {
-	const uint8_t idx = *reinterpret_cast<const uint8_t *>(kPlayerInFocusAddr);
+	const uint8_t idx = *reinterpret_cast<const uint8_t *>(gta::kPlayerInFocus);
 	return (idx < 2u) ? *reinterpret_cast<uint8_t *const *>(kPlayersArrayPedAddr + static_cast<size_t>(idx) * 0x190u) : nullptr;
 }
 
