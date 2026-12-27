@@ -35,11 +35,16 @@ def layer_of(path: Path, src: Path) -> str:
 
 
 def resolve_include(target: str, owner: Path, src: Path):
-    cand = (owner.parent / target).resolve()
-    if cand.is_file():
-        return cand
-    cand = (src / target).resolve()
-    return cand if cand.is_file() else None
+    src_resolved = src.resolve()
+    for base in (owner.parent, src):
+        cand = (base / target).resolve()
+        if cand.is_file():
+            try:
+                cand.relative_to(src_resolved)
+            except ValueError:
+                continue
+            return cand
+    return None
 
 
 def find_cycles(graph: dict) -> list:
@@ -64,14 +69,15 @@ def find_cycles(graph: dict) -> list:
 
 
 def audit(root: Path, limit: int) -> dict:
-    src = root / "src"
+    src = (root / "src").resolve()
+    root_resolved = root.resolve()
     result = {"oversize": [], "cycles": [], "layer": [], "addresses": []}
     if not src.is_dir():
         raise SystemExit(f"no src/ directory under {root}")
     graph = {}
     for path in iter_sources(src):
         text = path.read_text(encoding="utf-8", errors="replace")
-        rel = path.relative_to(root).as_posix()
+        rel = path.relative_to(root_resolved).as_posix()
         loc = sum(1 for line in text.splitlines() if line.strip())
         if loc > limit:
             result["oversize"].append((rel, loc))
@@ -85,13 +91,13 @@ def audit(root: Path, limit: int) -> dict:
             tgt_layer = layer_of(target, src)
             if tgt_layer in FORBIDDEN.get(layer, ()):
                 result["layer"].append((rel, inc))
-        graph[path.resolve()] = deps
-        if path.resolve() != (root / ADDR_HEADER).resolve():
+        graph[path.resolve()] = sorted(deps)
+        if path.resolve() != (root_resolved / ADDR_HEADER).resolve():
             hits = ADDR_RE.findall(text)
             if hits:
                 result["addresses"].append((rel, len(hits)))
     for cyc in find_cycles(graph):
-        result["cycles"].append([p.relative_to(root).as_posix() for p in cyc])
+        result["cycles"].append([p.relative_to(root_resolved).as_posix() for p in cyc])
     return result
 
 

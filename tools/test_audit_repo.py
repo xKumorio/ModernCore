@@ -68,6 +68,13 @@ class AuditRepoTests(unittest.TestCase):
         self.assertEqual(r["cycles"], [])
         self.assertEqual(r["layer"], [])
 
+    def test_relative_includes_outside_src_are_ignored(self):
+        write(self.root, "build/generated.h", "#pragma once\n")
+        write(self.root, "src/gfx/g.cpp", '#include "../../build/generated.h"\n')
+        r = self.run_audit()
+        self.assertEqual(r["cycles"], [])
+        self.assertEqual(r["layer"], [])
+
     def test_raw_addresses_reported_except_in_gta_header(self):
         write(self.root, "src/core/gta_addrs.h", "constexpr uintptr_t kX = 0x00B73458u;\n")
         write(self.root, "src/sim/s.cpp", "auto p = 0x00B73458u + 0x10E;\n")
