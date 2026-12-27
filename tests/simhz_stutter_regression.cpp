@@ -91,6 +91,7 @@ bool ReadLocalPedLiveBoneDeltaOnly(uint32_t, uint32_t, float[3], int64_t) { retu
 void BeginRtLocalLivePoseFrame(int64_t, uint32_t) {}
 bool ReadLocalAttachLiveDeltas(uint32_t, LiveAttachBatch &, int64_t) { return false; }
 bool ReadLocalVehicleLiveDelta(uint32_t, uint32_t[kMaxLocalMotionSlots], uint32_t &, LiveRigidDelta &, int64_t) { return false; }
+bool ReadLocalTrailerLiveDelta(uint32_t, uint32_t *, uint32_t &, LiveRigidDelta &, int64_t) { return false; }
 } // namespace retained
 
 namespace gfx {

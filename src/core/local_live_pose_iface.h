@@ -9,6 +9,7 @@ namespace mc::retained {
 
 constexpr uint32_t kMaxLocalLiveBones    = 64u;
 constexpr uint32_t kMaxLocalMotionSlots  = 512u;
+constexpr uint32_t kMaxLocalTrailerSlots = 256u;
 constexpr uint32_t kMaxLocalAttachBones  = 12u;
 
 struct LocalBonePose {
@@ -84,11 +85,13 @@ bool ReadRtLocalVehRootPos(float outPos[3], int64_t nowQpc);
 bool ReadLocalAttachLiveDeltas(uint32_t frameSeq, LiveAttachBatch &outBatch, int64_t nowQpc);
 bool ReadLocalVehicleLiveDelta(uint32_t frameSeq, uint32_t *outIds, uint32_t &outCount, LiveRigidDelta &outDelta, int64_t nowQpc);
 bool ReadLocalVehicleLiveDeltaOnly(uint32_t frameSeq, LiveRigidDelta &outDelta, int64_t nowQpc);
+bool ReadLocalTrailerLiveDelta(uint32_t frameSeq, uint32_t *outIds, uint32_t &outCount, LiveRigidDelta &outDelta, int64_t nowQpc);
 bool EvalLocalVehLiveDeltaForPoint(uint32_t frameSeq, const float inPos[3], int64_t nowQpc, float outPos[3]);
 bool MatchLocalPedSimPoint(const float worldPos[3], bool hasPrev, const float prevWorld[3], uint8_t &outBoneIdx);
 bool MatchLocalVehPoint(const float worldPos[3]);
 bool MatchLocalVehOccupantPoint(const float worldPos[3]);
 const void *ResolveLocalOrSurfVehicle(const void *localPed, bool *outIsSurfing = nullptr);
+const void *ResolveLinkedTrailerVehicle(const void *veh);
 bool ReadLocalPedLiveBoneDeltaOnly(uint32_t frameSeq, uint32_t boneIdx, float outDeltaPos[3], int64_t nowQpc);
 bool EvalLocalPedLiveDeltaForPoint(uint32_t frameSeq, uint32_t boneIdx, const float inPos[3], int64_t nowQpc, float outPos[3]);
 

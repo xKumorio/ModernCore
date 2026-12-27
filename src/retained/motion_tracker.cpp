@@ -120,9 +120,10 @@ rw::RwFrame *ResolveEntityRootFrameSeh(const void *entity)
 	}
 }
 
-void ResolveLocalPlayerAimRootsSeh(rw::RwFrame *&outPedRoot, rw::RwFrame *&outWeapRoot, rw::RwFrame *&outVehRoot)
+void ResolveLocalPlayerAimRootsSeh(rw::RwFrame *&outPedRoot, rw::RwFrame *&outWeapRoot,
+                                   rw::RwFrame *&outVehRoot, rw::RwFrame *&outTrailerRoot)
 {
-	outPedRoot = nullptr; outWeapRoot = nullptr; outVehRoot = nullptr;
+	outPedRoot = nullptr; outWeapRoot = nullptr; outVehRoot = nullptr; outTrailerRoot = nullptr;
 	__try {
 		const auto *pPlayer = *reinterpret_cast<const uint8_t *const *>(0x00B6F5F0u);
 		if (!pPlayer || reinterpret_cast<uintptr_t>(pPlayer) < 0x10000u) return;
@@ -134,8 +135,14 @@ void ResolveLocalPlayerAimRootsSeh(rw::RwFrame *&outPedRoot, rw::RwFrame *&outWe
 			outWeapRoot = (wf->root && reinterpret_cast<uintptr_t>(wf->root) >= 0x10000u) ? wf->root : wf;
 		}
 		const uint8_t *veh = static_cast<const uint8_t *>(ResolveLocalOrSurfVehicle(pPlayer, nullptr));
-		if (veh && reinterpret_cast<uintptr_t>(veh) >= 0x10000u)
+		if (veh && reinterpret_cast<uintptr_t>(veh) >= 0x10000u) {
 			outVehRoot = ResolveEntityRootFrameSeh(veh);
+			const void *linked = ResolveLinkedTrailerVehicle(veh);
+			if (linked) {
+				rw::RwFrame *tr = ResolveEntityRootFrameSeh(linked);
+				if (tr && tr != outVehRoot) outTrailerRoot = tr;
+			}
+		}
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
 	}
 }
@@ -197,7 +204,7 @@ void MotionTracker::ResetAll()
 	m_dirtyUpload  = false;
 	m_hasMoving    = false;
 	m_localAiming  = false;
-	m_localPlayerRoot = nullptr; m_localWeaponRoot = nullptr; m_localVehRoot = nullptr;
+	m_localPlayerRoot = nullptr; m_localWeaponRoot = nullptr; m_localVehRoot = nullptr; m_localTrailerRoot = nullptr;
 	m_prevLocalRootFr = UINT64_MAX;
 	m_localRootNegDp[0] = m_localRootNegDp[1] = m_localRootNegDp[2] = 0.0f;
 	m_localBoneCnt = 0; m_prevLocalBoneCnt = 0; m_localRHandIdx = -1;
@@ -233,8 +240,8 @@ void MotionTracker::BeginFrameIfNeeded(uint64_t frameId)
 	m_dirtyUpload = false; m_hasMoving = false; m_lastPatchU = 0.0f;
 	m_localAiming = mc::input::Camera1000Hz::Instance().IsSimAimingYawLocked();
 	m_localRootNegDp[0] = m_localRootNegDp[1] = m_localRootNegDp[2] = 0.0f;
-	ResolveLocalPlayerAimRootsSeh(m_localPlayerRoot, m_localWeaponRoot, m_localVehRoot);
-	BeginLocalLiveMotionFrame(m_localVehRoot);
+	ResolveLocalPlayerAimRootsSeh(m_localPlayerRoot, m_localWeaponRoot, m_localVehRoot, m_localTrailerRoot);
+	BeginLocalLiveMotionFrame(m_localVehRoot, m_localTrailerRoot);
 	if (m_localBonesFrame + 1u == frameId && m_localBoneCnt > 0u) {
 		memcpy(m_prevLocalBones, m_localBones, m_localBoneCnt * sizeof(LocalBonePose));
 		m_prevLocalBoneCnt = m_localBoneCnt; m_prevLocalBonesFrame = m_localBonesFrame;
@@ -365,13 +372,14 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 	const Entry *rootE = (frRoot == targetFr && key == rawKey) ? e : FindExisting(reinterpret_cast<uintptr_t>(frRoot));
 	const bool isLocalWeapon  = (m_localWeaponRoot && frRoot == m_localWeaponRoot) || PedAttachLock::IsInLocalWeaponRender();
 	const bool isRemoteWeapon = PedAttachLock::IsInPedWeaponRender() && !isLocalWeapon;
-	const bool isLocalVeh    = (m_localVehRoot    && frRoot == m_localVehRoot);
-	const bool isLocalPed    = (m_localPlayerRoot && frRoot == m_localPlayerRoot && !isLocalWeapon);
-	const bool isVehOcc      = (!isLocalVeh && IsLocalVehOccupantRoot(frRoot));
-	const bool isAnyVeh      = isLocalVeh || PedAttachLock::IsInVehicleRender() ||
-	                           (rootE && (rootE->vehicleRootFrame == frameId || rootE->vehicleRootFrame + 1u == frameId));
-	const bool isLocalAim    = m_localAiming && (isLocalPed || isLocalWeapon);
-	const bool forceLocalSlot = isLocalAim || isLocalPed || isLocalWeapon || isLocalVeh || isVehOcc || (!isAnyVeh && e->attachedBoneIdx >= 0);
+	const bool isLocalVeh     = (m_localVehRoot     && frRoot == m_localVehRoot);
+	const bool isLocalTrailer = (m_localTrailerRoot && frRoot == m_localTrailerRoot);
+	const bool isLocalPed     = (m_localPlayerRoot  && frRoot == m_localPlayerRoot && !isLocalWeapon);
+	const bool isVehOcc       = (!isLocalVeh && IsLocalVehOccupantRoot(frRoot));
+	const bool isAnyVeh       = isLocalVeh || isLocalTrailer || PedAttachLock::IsInVehicleRender() ||
+	                            (rootE && (rootE->vehicleRootFrame == frameId || rootE->vehicleRootFrame + 1u == frameId));
+	const bool isLocalAim     = m_localAiming && (isLocalPed || isLocalWeapon);
+	const bool forceLocalSlot = isLocalAim || isLocalPed || isLocalWeapon || isLocalVeh || isLocalTrailer || isVehOcc || (!isAnyVeh && e->attachedBoneIdx >= 0);
 
 	float m12[12]{};
 	if (precomputedLtm) {
@@ -592,6 +600,7 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 			e->delegatedKey   = reinterpret_cast<uintptr_t>(parentFr);
 			const uint32_t parentMid = TrackFrame(parentFr, frameId, dispPad, depth + 1, nullptr, ignoreCurObj);
 			if (isLocalVeh && parentMid != 0u) RecordLocalVehicleMotionId(parentMid);
+			if (isLocalTrailer && parentMid != 0u) RecordLocalTrailerMotionId(parentMid);
 			e->motionId  = parentMid;
 			e->dispPad   = dispPad;
 			outDispPad   = dispPad;
@@ -683,7 +692,7 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 		isRemoteWeapon, isRemoteWeapon && IsLocalVehOccupantPed(PedAttachLock::CurrentWeaponPed()),
 		PedAttachLock::IsInCObjectRender(), MatchLocalVehOccupantPoint(currPos), nearLocalOnVeh);
 	const bool weldToLocalVeh = isLocalVeh || isVehOcc || isVehOccAttach || (isLocalPed && m_localVehRoot != nullptr);
-	if (mid == 0u && (isLocalPed || isLocalWeapon || isLocalAttach || weldToLocalVeh) && m_deltas.size() < gfx::RetainedGpuRenderer::kMaxMotionEntities) {
+	if (mid == 0u && (isLocalPed || isLocalWeapon || isLocalAttach || weldToLocalVeh || isLocalTrailer) && m_deltas.size() < gfx::RetainedGpuRenderer::kMaxMotionEntities) {
 		mid = static_cast<uint32_t>(m_deltas.size());
 		gfx::GpuMotionDelta gd{};
 		gd.pivot[0] = pivPos[0]; gd.pivot[1] = pivPos[1]; gd.pivot[2] = pivPos[2];
@@ -699,6 +708,7 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 		else if (isLocalPed && !weldToLocalVeh) { RecordLocalAttachMotionId(mid, 0u); if (dispPad < 2.5f) dispPad = 2.5f; }
 		else if (isRemoteAttach){ if (dispPad < 1.5f) dispPad = 1.5f; }
 		if (weldToLocalVeh)     { RecordLocalVehicleMotionId(mid); if (dispPad < 4.0f) dispPad = 4.0f; }
+		if (isLocalTrailer)     { RecordLocalTrailerMotionId(mid); if (dispPad < 4.0f) dispPad = 4.0f; }
 		if (isAnyVeh && targetFr == frRoot) {
 			RecordVehSnap(targetFr, mid, currPos, currQuat, e->lastFrame + 1u == frameId && e->flipped == flipped, e->pos, e->quat, isLocalVeh);
 		}
@@ -799,7 +809,9 @@ uint32_t MotionTracker::TrackEntity(const void *entity, uint64_t frameId)
 		}
 	}
 
-	if (mid == 0u && m_localVehRoot && rootFr == m_localVehRoot && m_deltas.size() < gfx::RetainedGpuRenderer::kMaxMotionEntities) {
+	const bool isLocV = (m_localVehRoot && rootFr == m_localVehRoot);
+	const bool isLocT = (m_localTrailerRoot && rootFr == m_localTrailerRoot);
+	if (mid == 0u && (isLocV || isLocT) && m_deltas.size() < gfx::RetainedGpuRenderer::kMaxMotionEntities) {
 		mid = static_cast<uint32_t>(m_deltas.size());
 		gfx::GpuMotionDelta gd{};
 		gd.pivot[0] = currPos[0]; gd.pivot[1] = currPos[1]; gd.pivot[2] = currPos[2];
@@ -809,8 +821,8 @@ uint32_t MotionTracker::TrackEntity(const void *entity, uint64_t frameId)
 		m_dirtyUpload = true;
 	}
 	if (mid != 0u) {
-		const bool isLocV = (m_localVehRoot && rootFr == m_localVehRoot);
 		if (isLocV) { RecordLocalVehicleMotionId(mid); if (dispPad < 4.0f) dispPad = 4.0f; }
+		if (isLocT) { RecordLocalTrailerMotionId(mid); if (dispPad < 4.0f) dispPad = 4.0f; }
 		RecordVehSnap(rootFr, mid, currPos, currQuat, e->lastFrame + 1u == frameId && e->flipped == flipped, e->pos, e->quat, isLocV);
 	}
 	if (m_localVehRoot && rootFr == m_localVehRoot) { memcpy(m_localVehPos, currPos, 12u); m_hasLocalVehPos = true; }

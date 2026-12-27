@@ -275,6 +275,25 @@ const void *ResolveLocalOrSurfVehicle(const void *localPed, bool *outIsSurfing)
 	return ResolveLocalOrSurfVehicleSeh(static_cast<const uint8_t *>(localPed), outIsSurfing);
 }
 
+const void *ResolveLinkedTrailerVehicle(const void *vehPtr)
+{
+	const auto *veh = static_cast<const uint8_t *>(vehPtr);
+	if (!veh || reinterpret_cast<uintptr_t>(veh) < 0x10000u) return nullptr;
+	__try {
+		// GTA:SA CVehicle::m_pTrailer (+0x4C8, towed by this tractor) or m_pTractor (+0x4C4, towing this vehicle).
+		const auto *trailer = *reinterpret_cast<const uint8_t *const *>(veh + 0x4C8u);
+		if (trailer && trailer != veh && reinterpret_cast<uintptr_t>(trailer) >= 0x10000u &&
+		    (trailer[0x36u] & 7u) == 2u)
+			return trailer;
+		const auto *tractor = *reinterpret_cast<const uint8_t *const *>(veh + 0x4C4u);
+		if (tractor && tractor != veh && reinterpret_cast<uintptr_t>(tractor) >= 0x10000u &&
+		    (tractor[0x36u] & 7u) == 2u)
+			return tractor;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+	}
+	return nullptr;
+}
+
 bool MatchLocalVehOccupantPoint(const float worldPos[3])
 {
 	if (!worldPos || g_occCount == 0u) return false;

@@ -149,6 +149,7 @@ private:
 	rw::RwFrame                     *m_localPlayerRoot   = nullptr;
 	rw::RwFrame                     *m_localWeaponRoot   = nullptr;
 	rw::RwFrame                     *m_localVehRoot      = nullptr;
+	rw::RwFrame                     *m_localTrailerRoot  = nullptr;
 	bool                             m_localVehSnapped   = false; // [SimThread]
 	uint64_t                         m_prevLocalRootFr   = UINT64_MAX;
 	float                            m_prevLocalRootPos[3] = {};

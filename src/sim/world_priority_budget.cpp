@@ -88,6 +88,7 @@ int64_t      g_worldStartQpc     = 0;
 uint32_t     g_worldTickId       = 0;
 const void  *g_localPed          = nullptr;
 const void  *g_localVeh          = nullptr;
+const void  *g_localLinkedVeh    = nullptr; // Towed trailer (+0x4C8) or towing tractor (+0x4C4): always Priority 0 (#489040)
 float        g_localX            = 0.0f;
 float        g_localY            = 0.0f;
 float        g_localZ            = 0.0f;
@@ -158,7 +159,7 @@ inline uint32_t PtrHash(const void *p)
 
 inline bool IsSafeToSleepVehicle(const uint8_t *veh)
 {
-	if (veh == g_localVeh) return false;
+	if (veh == g_localVeh || veh == g_localLinkedVeh) return false;
 	const uint8_t info   = veh[kOffEntityInfo];
 	const uint8_t type   = info & kEntityTypeMask;
 	const uint8_t status = static_cast<uint8_t>(info >> 3);
@@ -187,7 +188,7 @@ inline bool IsNearZeroMotion(const uint8_t *phys)
 // Priority 0: entities that MUST ALWAYS run at 100% full fidelity every tick (never skipped or budgeted).
 inline bool IsPriority0Entity(const void *ent)
 {
-	if (!ent || ent == g_localPed || ent == g_localVeh) return true;
+	if (!ent || ent == g_localPed || ent == g_localVeh || ent == g_localLinkedVeh) return true;
 	const auto *e = reinterpret_cast<const uint8_t *>(ent);
 	const uint8_t type = e[kOffEntityInfo] & kEntityTypeMask;
 	const bool inSub = IsInSimOnlyTick();
@@ -275,6 +276,7 @@ void __cdecl HkWorldProcess()
 	g_localVeh = g_localPed ? mc::retained::ResolveLocalOrSurfVehicle(g_localPed, nullptr) : nullptr;
 	if (!g_localVeh)
 		g_localVeh = *reinterpret_cast<void *const *>(kLocalVehPtrAddr);
+	g_localLinkedVeh = g_localVeh ? mc::retained::ResolveLinkedTrailerVehicle(g_localVeh) : nullptr;
 
 	g_hasLocalPos = GetEntityPos(g_localVeh ? g_localVeh : g_localPed, g_localX, g_localY, g_localZ);
 

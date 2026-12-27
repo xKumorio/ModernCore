@@ -663,6 +663,87 @@ bool CheckAttachPreVsPostRenderCapturePose(Fixture fix)
 	return splitOk;
 }
 
+bool CheckTowedTrailerLivePoseAndLink(Fixture fix)
+{
+	// #489040: Towed trailer (+0x4C8) or towing tractor (+0x4C4) must resolve cleanly via
+	// ResolveLinkedTrailerVehicle and advance on the exact same live subtick timeline as the tractor
+	// while keeping its own independent articulated pose, resetting cleanly on trailer swap/unhitch.
+	alignas(16) uint8_t tractorBuf[0x500]{}, trailerBuf[0x500]{}, trailer2Buf[0x500]{}, pedBuf[0x500]{};
+	tractorBuf[0x36u]  = 2u; // ENTITY_TYPE_VEHICLE
+	trailerBuf[0x36u]  = 2u;
+	trailer2Buf[0x36u] = 2u;
+	pedBuf[0x36u]      = 3u; // ENTITY_TYPE_PED
+	const void *pTrailer = trailerBuf;
+	const void *pTractor = tractorBuf;
+	const void *pPed     = pedBuf;
+	memcpy(tractorBuf + 0x4C8u, &pTrailer, sizeof(pTrailer));
+	memcpy(trailerBuf + 0x4C4u, &pTractor, sizeof(pTractor));
+	const bool linkTrailerOk = ResolveLinkedTrailerVehicle(tractorBuf) == trailerBuf;
+	const bool linkTractorOk = ResolveLinkedTrailerVehicle(trailerBuf) == tractorBuf;
+	memcpy(tractorBuf + 0x4C8u, &pTractor, sizeof(pTractor)); // self-link rejected
+	const bool selfRejOk = ResolveLinkedTrailerVehicle(tractorBuf) == nullptr;
+	memcpy(tractorBuf + 0x4C8u, &pPed, sizeof(pPed)); // non-vehicle rejected
+	const bool nonVehRejOk = ResolveLinkedTrailerVehicle(tractorBuf) == nullptr;
+	const bool nullRejOk = ResolveLinkedTrailerVehicle(nullptr) == nullptr;
+
+	// Live pose test: tractor advances +2.0 m along X while articulated trailer advances +1.6 m along X and +0.4 m along Y.
+	ResetLocalLivePose();
+	mc::g_cfg.pedTickHz = 100u;
+	mc::sim::g_subtickActive.store(false, std::memory_order_release);
+	mc::rw::RwFrame vehFr{}, trFr{}, trFr2{};
+	vehFr.ltm.right.x = vehFr.ltm.up.y = vehFr.ltm.at.z = 1.0f;
+	vehFr.ltm.pos.x = 100.0f;
+	trFr.ltm.right.x = trFr.ltm.up.y = trFr.ltm.at.z = 1.0f;
+	trFr.ltm.pos.x = 88.0f; trFr.ltm.pos.y = 10.0f; // 12 m behind tractor cab!
+	trFr2.ltm.right.x = trFr2.ltm.up.y = trFr2.ltm.at.z = 1.0f;
+	trFr2.ltm.pos.x = 200.0f;
+
+	g_mreg.vehRoot = &vehFr; g_mreg.hasCapVeh = SampleFramePose(&vehFr, g_mreg.capVeh);
+	g_mreg.trailerRoot = &trFr; g_mreg.hasCapTrailer = SampleFramePose(&trFr, g_mreg.capTrailer);
+	RecordLocalVehicleMotionId(7u);
+	RecordLocalTrailerMotionId(19u);
+	RecordLocalTrailerMotionId(20u);
+	SyncLocalLivePoseFrameSeq(51u, kPub, kPeriod, false);
+
+	vehFr.ltm.pos.x = 102.0f;
+	trFr.ltm.pos.x  = 89.6f; trFr.ltm.pos.y = 10.4f;
+	mc::sim::g_subtickActive.store(true, std::memory_order_release);
+	PublishLocalLivePose(kPeriod, true, kPub + kPeriod, false, false);
+
+	const int64_t mid = kPub + kPeriod + kPeriod / 2;
+	Seed(fix, 18, kPub + kPeriod, 100.0f, 102.0f);
+	D3DMATRIX view{}; float alpha{}, scale{}, radar{};
+	Camera1000Hz::Instance().BuildLiveView(view, alpha, scale, radar, mid, 1);
+	BeginRtLocalLivePoseFrame(mid, 51u);
+
+	uint32_t vehIds[4]{}, trIds[4]{}; uint32_t vehCnt = 0u, trCnt = 0u;
+	LiveRigidDelta vehD{}, trD{};
+	const bool okVeh = ReadLocalVehicleLiveDelta(51u, vehIds, vehCnt, vehD, mid);
+	const bool okTr  = ReadLocalTrailerLiveDelta(51u, trIds, trCnt, trD, mid);
+	const bool interpOk = okVeh && okTr && trCnt == 2u && trIds[0] == 19u && trIds[1] == 20u &&
+	                      fabsf(vehD.deltaPos[0] - 1.0f) < 0.001f &&
+	                      fabsf(trD.deltaPos[0] - 0.8f) < 0.001f &&
+	                      fabsf(trD.deltaPos[1] - 0.2f) < 0.001f;
+
+	// Swapping to a different trailer resets trailer history (no interpolation jump from 89.6 -> 200.0).
+	g_mreg.trailerRoot = &trFr2; g_mreg.hasCapTrailer = SampleFramePose(&trFr2, g_mreg.capTrailer);
+	g_mreg.trailerCount = 0u; RecordLocalTrailerMotionId(25u);
+	SyncLocalLivePoseFrameSeq(52u, kPub + 2 * kPeriod, kPeriod, false);
+	const bool swapResetOk = g_snap.hasTrailer && !g_snap.hasPrevTrailer && fabsf(g_snap.currTrailer.pos[0] - 200.0f) < 0.001f;
+
+	// Unhitching clears trailer live pose without disrupting tractor.
+	g_mreg.trailerRoot = nullptr; g_mreg.hasCapTrailer = false; g_mreg.trailerCount = 0u;
+	PublishLocalLivePose(kPeriod, true, kPub + 3 * kPeriod, false, false);
+	const bool unhitchOk = g_snap.hasVeh && !g_snap.hasTrailer && !g_snap.hasPrevTrailer;
+
+	ResetLocalLivePose();
+	mc::sim::g_subtickActive.store(true, std::memory_order_release);
+	g_active.store(true, std::memory_order_release);
+	g_rtFrameSeq = 0u;
+	return linkTrailerOk && linkTractorOk && selfRejOk && nonVehRejOk && nullRejOk &&
+	       interpOk && swapResetOk && unhitchOk;
+}
+
 }
 
 int main()
@@ -703,6 +784,7 @@ int main()
 	errors += !CheckPassthroughNoSkeletonLivePose(Fixture{});
 	errors += !CheckAttachPreVsPostRenderCapturePose(Fixture{});
 	errors += !CheckSubCamLeadAcrossOctaQueue(Fixture{});
+	errors += !CheckTowedTrailerLivePoseAndLink(Fixture{});
 	std::printf("vehicle_stall errors=%d\n", errors);
 	return errors != 0;
 }

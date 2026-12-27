@@ -185,10 +185,14 @@ void RetainedGpuRenderer::ApplyLiveLocalMotionOverrides(ID3D11DeviceContext *ctx
 	uint32_t vehCnt = 0u;
 	mc::retained::LiveRigidDelta vehD{};
 	const bool hasV = mc::retained::ReadLocalVehicleLiveDelta(fSeq, vehIds, vehCnt, vehD, evalQpc);
+	uint32_t trIds[mc::retained::kMaxLocalTrailerSlots]{};
+	uint32_t trCnt = 0u;
+	mc::retained::LiveRigidDelta trD{};
+	const bool hasT = mc::retained::ReadLocalTrailerLiveDelta(fSeq, trIds, trCnt, trD, evalQpc);
 	auto *diag = hasV && g_driveExec && g_driveExec->seq == fSeq ? g_driveExec : nullptr;
 
 	// Replay reuses the motion buffer, so expiry must overwrite the last live pose.
-	if (!hasA && !hasV && !m_motionHasLiveOverrides) return;
+	if (!hasA && !hasV && !hasT && !m_motionHasLiveOverrides) return;
 
 	m_motionCpuCache = m_motionCpuBase;
 	bool patched = false;
@@ -223,6 +227,9 @@ void RetainedGpuRenderer::ApplyLiveLocalMotionOverrides(ID3D11DeviceContext *ctx
 				else ++diag->applied;
 			}
 		}
+	}
+	if (hasT) {
+		for (uint32_t i = 0; i < trCnt; ++i) patchOne(trIds[i], trD, false);
 	}
 	if (!patched && !m_motionHasLiveOverrides) return;
 
