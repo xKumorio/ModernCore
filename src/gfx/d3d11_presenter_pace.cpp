@@ -620,7 +620,6 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 		vs.isVirtualGpu          = IsVirtualGpu() || m_legacySwapChain || SentinelLevel() <= DegradeLevel::kL2Passthrough;
 		vs.cameraInterp          = g_cfg.cameraInterp;
 		vs.externalOverlayActive = m_fseOverlayActive.load(std::memory_order_acquire) || m_fseExternalDrop.load(std::memory_order_acquire);
-		vs.isExclusiveFs         = m_isExclusiveFs.load(std::memory_order_relaxed);
 		const VsyncRecoverAction vAct = m_vsyncRecover.Evaluate(vs);
 		if (vAct != VsyncRecoverAction::kNone) {
 			LogInfo("D3D11Presenter: last FPS window cap=%u accepted=%u sync1=%u tearOn=%u fallback=%u depth=%u",
@@ -636,11 +635,6 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 			m_vsyncRecoverReq.store(2u, std::memory_order_release);
 			m_fseSyncDue.store(true, std::memory_order_release);
 			LogWarn("D3D11Presenter: sustained %u Hz VSync lock persisted (FPS=%.1f Pres=%.1fms PaceWait=%.1fms Gpu=%.1fms) -> recreating swapchain (stage 2)",
-			        m_displayRefreshHz, fps, m_localEmaPresMs, m_localEmaPaceWaitMs, m_lastGpuMs);
-		} else if (vAct == VsyncRecoverAction::kFallbackLegacySwapChain) {
-			m_vsyncRecoverReq.store(3u, std::memory_order_release);
-			m_fseSyncDue.store(true, std::memory_order_release);
-			LogWarn("D3D11Presenter: sustained %u Hz VSync lock persisted after Flip-Model recreate (FPS=%.1f Pres=%.1fms PaceWait=%.1fms Gpu=%.1fms) -> switching to legacy BitBlt swapchain (stage 3)",
 			        m_displayRefreshHz, fps, m_localEmaPresMs, m_localEmaPaceWaitMs, m_lastGpuMs);
 		} else if (vAct == VsyncRecoverAction::kExhausted) {
 			LogWarn("D3D11Presenter: %u Hz VSync lock persisted after swapchain recovery -> halting retries", m_displayRefreshHz);

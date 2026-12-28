@@ -153,17 +153,7 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 	if (const uint8_t vReq = m_vsyncRecoverReq.exchange(0u, std::memory_order_acq_rel);
 	    vReq != 0u && focused && g_cfg.allowTearing && !m_userWindowed.load(std::memory_order_acquire) &&
 	    !m_fseOverlayActive.load(std::memory_order_acquire) && !m_fseExternalDrop.load(std::memory_order_acquire)) {
-		if (vReq >= 3u && !m_isExclusiveFs.load(std::memory_order_acquire)) {
-			// Stage 3 in non-FSE Flip-Model: DWM/WDDM 1.x refused tearing even on a fresh Flip-Model swapchain (#473).
-			// Switch to legacy BitBlt (DXGI_SWAP_EFFECT_DISCARD) so Present(0,0) bypasses DWM Composed Flip VSync.
-			m_preferLegacySwapChain = true;
-			if (RecreateSwapChainMain()) {
-				m_paceStateResetReq.store(true, std::memory_order_release);
-				forceCheck = true;
-			} else {
-				m_preferLegacySwapChain = false;
-			}
-		} else if (vReq >= 2u) {
+		if (vReq >= 2u) {
 			if (m_crossAdapterDisplay && !m_isExclusiveFs.load(std::memory_order_acquire) &&
 			    g_cfg.exclusiveFullscreen && !g_cfg.borderless && !m_crossAdapterTearingBroken) {
 				m_crossAdapterTearingBroken = true;
@@ -226,12 +216,6 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 		m_fseDropState.Reset();
 		m_fseOverlayActive.store(false, std::memory_order_release);
 		m_crossAdapterTearingBroken = false;
-		if (m_preferLegacySwapChain) {
-			m_preferLegacySwapChain = false;
-			if (RecreateSwapChainMain())
-				m_paceStateResetReq.store(true, std::memory_order_release);
-			if (!m_swapChain || IsDeviceRemoved()) return;
-		}
 	}
 	const bool wantRaw = !forceExit && cfgFse && focused && !userWin &&
 	                     !m_fseDisabledAfterTdr.load(std::memory_order_acquire);

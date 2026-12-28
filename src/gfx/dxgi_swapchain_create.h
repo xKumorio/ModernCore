@@ -2,9 +2,71 @@
 #pragma once
 
 #include <dxgi1_5.h>
+#include <stdint.h>
 #include <windows.h>
 
 namespace mc::gfx {
+
+// Queries the adapter's WDDM driver model (e.g. 1200=1.2, 1300=1.3, 2000=2.0, 3200=3.2) via
+// gdi32!D3DKMTQueryAdapterInfo(KMTQAITYPE_DRIVERVERSION=13). Returns 0 if unavailable.
+inline uint32_t QueryAdapterWddmVersion(LUID adapterLuid) noexcept
+{
+	if (adapterLuid.LowPart == 0u && adapterLuid.HighPart == 0)
+		return 0u;
+	HMODULE gdi = GetModuleHandleW(L"gdi32.dll");
+	if (!gdi) return 0u;
+
+	struct OpenAdapterFromLuid {
+		LUID     adapterLuid;
+		uint32_t hAdapter;
+	};
+	struct QueryAdapterInfo {
+		uint32_t hAdapter;
+		uint32_t type;
+		void    *privateDriverData;
+		uint32_t privateDriverDataSize;
+	};
+	struct CloseAdapter {
+		uint32_t hAdapter;
+	};
+
+	using OpenFn  = LONG(WINAPI *)(OpenAdapterFromLuid *);
+	using QueryFn = LONG(WINAPI *)(const QueryAdapterInfo *);
+	using CloseFn = LONG(WINAPI *)(const CloseAdapter *);
+
+	const auto openFn  = reinterpret_cast<OpenFn>(GetProcAddress(gdi, "D3DKMTOpenAdapterFromLuid"));
+	const auto queryFn = reinterpret_cast<QueryFn>(GetProcAddress(gdi, "D3DKMTQueryAdapterInfo"));
+	const auto closeFn = reinterpret_cast<CloseFn>(GetProcAddress(gdi, "D3DKMTCloseAdapter"));
+	if (!openFn || !queryFn || !closeFn) return 0u;
+
+	OpenAdapterFromLuid oa{ adapterLuid, 0u };
+	if (openFn(&oa) != 0 || oa.hAdapter == 0u) return 0u;
+
+	uint32_t drvVer = 0u;
+	constexpr uint32_t kKmtQaiDriverVersion = 13u;
+	const QueryAdapterInfo q{ oa.hAdapter, kKmtQaiDriverVersion, &drvVer, static_cast<uint32_t>(sizeof(drvVer)) };
+	const LONG st = queryFn(&q);
+	const CloseAdapter ca{ oa.hAdapter };
+	closeFn(&ca);
+	return (st == 0) ? drvVer : 0u;
+}
+
+inline uint32_t EffectiveDisplayWddmVersion(uint32_t renderWddm, uint32_t displayWddm) noexcept
+{
+	if (renderWddm == 0u) return displayWddm;
+	if (displayWddm == 0u) return renderWddm;
+	return (renderWddm < displayWddm) ? renderWddm : displayWddm;
+}
+
+// DXGI Flip-Model tearing (DXGI_PRESENT_ALLOW_TEARING) requires WDDM 2.0+ hardware Independent Flip.
+// On WDDM 1.x drivers (e.g. AMD Terascale 2 HD 5xxx/6xxx/76xxM, Intel Ivy Bridge HD 4000, Fermi),
+// Windows 10 reports ALLOW_TEARING=1 yet DWM silently throttles Flip-Model to 60 Hz VSync (#473).
+// Because DWM forbids switching a Flip-tainted HWND back to BitBlt mid-session (it freezes display
+// output on the last Flip frame), we must select BitBlt (DXGI_SWAP_EFFECT_DISCARD) at Init time.
+inline bool ShouldPreferLegacyBitBltSwapChain(uint32_t wddmVersion, bool isVirtualGpu, bool allowTearing) noexcept
+{
+	return !isVirtualGpu && allowTearing && (wddmVersion >= 1000u && wddmVersion < 2000u);
+}
 
 struct SwapChainCreateResult {
 	IDXGISwapChain *swapChain      = nullptr;

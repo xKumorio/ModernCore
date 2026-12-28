@@ -250,7 +250,7 @@ int main()
 		Check(mc::gfx::ReleaseComContained(&tornDev) && tornDev.refs == 0u, "ReleaseComContained releases normal object");
 	}
 
-	// 8. Stage 3 VSync recovery (#473): preferLegacy skips Flip-Model and creates BitBlt DISCARD directly.
+	// 8. WDDM 1.x boot-time BitBlt selection (#473): preferLegacy skips Flip-Model before ever tainting HWND.
 	{
 		FakeFactory fac{};
 		fac.mode = Mode::kLegacyOk;
@@ -259,6 +259,43 @@ int main()
 		Check(!res.driverFaulted && res.legacy && !res.tearingAllowed && res.flags == 0u, "preferLegacy sets legacy and clears tearing");
 		Check(fac.hwndCalls == 0 && fac.legacyCalls == 1, "preferLegacy bypasses CreateSwapChainForHwnd completely");
 		res.swapChain->Release();
+	}
+
+	// 9. WDDM version policy & x86 D3DKMTQueryAdapterInfo ABI sanity (#473).
+	{
+		using namespace mc::gfx;
+		Check(EffectiveDisplayWddmVersion(1300u, 0u) == 1300u, "single WDDM 1.3 adapter");
+		Check(EffectiveDisplayWddmVersion(0u, 1300u) == 1300u, "fallback to display WDDM");
+		Check(EffectiveDisplayWddmVersion(2000u, 1300u) == 1300u, "hybrid WDDM 2.0 render + WDDM 1.3 display selects 1.3");
+		Check(EffectiveDisplayWddmVersion(3200u, 3100u) == 3100u, "hybrid modern selects minimum WDDM");
+		Check(ShouldPreferLegacyBitBltSwapChain(1200u, false, true), "WDDM 1.2 prefers BitBlt");
+		Check(ShouldPreferLegacyBitBltSwapChain(1300u, false, true), "WDDM 1.3 prefers BitBlt");
+		Check(!ShouldPreferLegacyBitBltSwapChain(2000u, false, true), "WDDM 2.0 stays Flip-Model");
+		Check(!ShouldPreferLegacyBitBltSwapChain(3200u, false, true), "WDDM 3.2 stays Flip-Model");
+		Check(!ShouldPreferLegacyBitBltSwapChain(0u, false, true), "unknown WDDM stays Flip-Model");
+		Check(!ShouldPreferLegacyBitBltSwapChain(1300u, true, true), "VirtualGpu stays Flip-Model");
+		Check(!ShouldPreferLegacyBitBltSwapChain(1300u, false, false), "AllowTearing=0 stays Flip-Model");
+		Check(QueryAdapterWddmVersion(LUID{ 0u, 0 }) == 0u, "zero LUID returns 0 cleanly");
+		// Verify real x86 D3DKMT struct alignment against the host primary display adapter when available.
+		if (HMODULE dxgiMod = LoadLibraryW(L"dxgi.dll")) {
+			using CreateFac1Fn = HRESULT(WINAPI *)(REFIID, void **);
+			const auto createFac1 = reinterpret_cast<CreateFac1Fn>(GetProcAddress(dxgiMod, "CreateDXGIFactory1"));
+			IDXGIFactory1 *realFac = nullptr;
+			if (createFac1 && SUCCEEDED(createFac1(__uuidof(IDXGIFactory1), reinterpret_cast<void **>(&realFac))) && realFac) {
+				IDXGIAdapter1 *realAdp = nullptr;
+				if (SUCCEEDED(realFac->EnumAdapters1(0u, &realAdp)) && realAdp) {
+					DXGI_ADAPTER_DESC1 ad{};
+					if (SUCCEEDED(realAdp->GetDesc1(&ad)) && (ad.AdapterLuid.LowPart != 0u || ad.AdapterLuid.HighPart != 0)) {
+						const uint32_t hostWddm = QueryAdapterWddmVersion(ad.AdapterLuid);
+						Check(hostWddm == 0u || hostWddm >= 1000u, "host D3DKMT WDDM version must decode cleanly on x86");
+						std::printf("  host adapter WDDM=%u\n", hostWddm);
+					}
+					realAdp->Release();
+				}
+				realFac->Release();
+			}
+			FreeLibrary(dxgiMod);
+		}
 	}
 
 	if (g_failures == 0) {

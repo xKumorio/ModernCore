@@ -50,6 +50,7 @@ bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 	m_unsupportedHw         = false;
 	m_swapDriverFaulted     = false;
 	m_preferLegacySwapChain = false;
+	m_wddmVersion           = 0u;
 	m_hwnd              = hwnd;
 	m_hwndThreadId = m_hwnd ? GetWindowThreadProcessId(m_hwnd, nullptr) : GetCurrentThreadId();
 	m_swapW        = (std::max)(width, 64u);
@@ -95,10 +96,18 @@ bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 	if (ShouldAutoEnableTextureBackup(0u, 0u, g_cfg.exclusiveFullscreen, SentinelEnv().hasAmazing))
 		EnableTextureBackup();
 
+	struct HybridCtx { HWND hwnd; LUID *dispLuid; };
+	HybridCtx hybridCtx{ m_hwnd, &m_crossAdapterDispLuid };
+	m_crossAdapterDispLuid = {};
 	auto checkHybrid = [](void *u, LUID rLuid, bool isVirt, uint32_t vramMb, bool hasOut, LUID *outDisp) -> bool {
-		return QueryWindowDisplayCrossAdapter(static_cast<HWND>(u), rLuid, isVirt, vramMb, hasOut, outDisp);
+		auto *hc = static_cast<HybridCtx *>(u);
+		LUID localDisp{};
+		const bool cross = QueryWindowDisplayCrossAdapter(hc->hwnd, rLuid, isVirt, vramMb, hasOut, &localDisp);
+		if (hc->dispLuid) *hc->dispLuid = localDisp;
+		if (outDisp) *outDisp = localDisp;
+		return cross;
 	};
-	if (!m_exec.Init(m_dev, m_ctx, checkHybrid, m_hwnd)) {
+	if (!m_exec.Init(m_dev, m_ctx, checkHybrid, &hybridCtx)) {
 		// Shader/constant-buffer/adapter setup: this used to return without a word, so the only trace
 		// of a failed boot was the generic "native D3D9 fallback" line from the bridge.
 		m_failStage = BringupStage::kExecutor;
@@ -111,9 +120,18 @@ bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 	m_lastCfgFse            = g_cfg.exclusiveFullscreen && !g_cfg.borderless;
 	m_fseCrossAdapterLogged = false;
 
+	const uint32_t renderWddm = QueryAdapterWddmVersion(m_exec.AdapterLuid());
+	const uint32_t dispWddm   = m_crossAdapterDisplay ? QueryAdapterWddmVersion(m_crossAdapterDispLuid) : 0u;
+	m_wddmVersion             = EffectiveDisplayWddmVersion(renderWddm, dispWddm);
+	m_preferLegacySwapChain   = ShouldPreferLegacyBitBltSwapChain(m_wddmVersion, IsVirtualGpu(), g_cfg.allowTearing);
+	if (m_preferLegacySwapChain) {
+		LogInfo("D3D11Presenter: WDDM %u.%u driver detected -> using legacy BitBlt swapchain from boot to avoid DWM Flip-Model VSync lock (#473)",
+		        m_wddmVersion / 1000u, (m_wddmVersion % 1000u) / 100u);
+	}
+
 	m_ctx->QueryInterface(IID_PPV_ARGS(&m_ctx1));
 	if (SUCCEEDED(m_dev->QueryInterface(IID_PPV_ARGS(&m_dxgiDev))) && m_dxgiDev) {
-		m_curMaxLatency = SwapBufferCount();
+		m_curMaxLatency = m_preferLegacySwapChain ? 2u : SwapBufferCount();
 		m_dxgiDev->SetMaximumFrameLatency(m_curMaxLatency);
 		if (m_exec.IsDiscreteGpu() && (SentinelEnv().hasAmazing || SentinelEnv().hasArizona || SentinelEnv().hasEvolve))
 			m_dxgiDev->SetGPUThreadPriority(-1); // Let out-of-process Chromium CEF GPU process preempt cleanly under WDDM.
@@ -176,9 +194,10 @@ bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 	HangWatchdogStart(m_hwnd, m_thread); SetRenderThreadId(GetThreadId(m_thread));
 
 	m_failStage = BringupStage::kComplete;
-	LogInfo("D3D11Presenter ready (%ux%u, FL=0x%X, tearing=%d, waitable=%d, buffers=%u, gpuPace=%d)",
-	        m_swapW, m_swapH, static_cast<unsigned>(fl), m_tearingSupported ? 1 : 0,
-	        m_hasWaitableLatency ? 1 : 0, SwapBufferCount(), m_gpuPaceEv[0] ? 1 : 0);
+	LogInfo("D3D11Presenter ready (%ux%u, FL=0x%X, wddm=%u.%u, legacy=%d, tearing=%d, waitable=%d, buffers=%u, gpuPace=%d)",
+	        m_swapW, m_swapH, static_cast<unsigned>(fl),
+	        m_wddmVersion / 1000u, (m_wddmVersion % 1000u) / 100u, m_legacySwapChain ? 1 : 0,
+	        m_swapChainHasTearing ? 1 : 0, m_hasWaitableLatency ? 1 : 0, SwapBufferCount(), m_gpuPaceEv[0] ? 1 : 0);
 	return true;
 }
 

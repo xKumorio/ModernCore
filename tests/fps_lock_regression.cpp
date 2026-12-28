@@ -307,14 +307,13 @@ void TestVsyncLockDetectionAndBoundedRecovery()
 		return s;
 	};
 
-	// Case 1 (#57220 RX 580 75Hz lock + #473 HD 7600M WDDM 1.3 non-FSE 60Hz lock):
-	// Must trigger Stage 1 (kRefreshSwapChain), Stage 2 (kRecreateSwapChain), Stage 3 (kFallbackLegacySwapChain
-	// when non-FSE), then kExhausted once and kNone forever (no infinite retry loop on driver-forced VSync!).
+	// Case 1 (#57220 RX 580 75Hz lock: FPS=75.0, Pres=12.12ms, Gpu=1.50ms):
+	// Must trigger Stage 1 (kRefreshSwapChain) after 3.0s, Stage 2 (kRecreateSwapChain) if still locked,
+	// then kExhausted once and kNone forever (no infinite retry loop on driver-forced VSync!).
 	{
 		VsyncLockRecoveryState st{};
 		VsyncRecoverAction act1 = VsyncRecoverAction::kNone;
 		VsyncRecoverAction act2 = VsyncRecoverAction::kNone;
-		VsyncRecoverAction act3 = VsyncRecoverAction::kNone;
 		int exhaustedCnt = 0, extraRetries = 0;
 		for (int i = 0; i < 60; ++i) {
 			VsyncLockSample s = makeBase(75u, 75.0f, 12.12f, 0.0f, 1.50f);
@@ -324,32 +323,13 @@ void TestVsyncLockDetectionAndBoundedRecovery()
 				if (act1 == VsyncRecoverAction::kNone) act1 = a; else ++extraRetries;
 			} else if (a == VsyncRecoverAction::kRecreateSwapChain) {
 				if (act2 == VsyncRecoverAction::kNone) act2 = a; else ++extraRetries;
-			} else if (a == VsyncRecoverAction::kFallbackLegacySwapChain) {
-				if (act3 == VsyncRecoverAction::kNone) act3 = a; else ++extraRetries;
 			} else if (a == VsyncRecoverAction::kExhausted) {
 				++exhaustedCnt;
 			}
 		}
 		Check(act1 == VsyncRecoverAction::kRefreshSwapChain, "#57220 75Hz lock must trigger Stage 1 kRefreshSwapChain");
 		Check(act2 == VsyncRecoverAction::kRecreateSwapChain, "#57220 persistent 75Hz lock must escalate to Stage 2 kRecreateSwapChain");
-		Check(act3 == VsyncRecoverAction::kFallbackLegacySwapChain, "#473 persistent non-FSE VSync lock must escalate to Stage 3 kFallbackLegacySwapChain");
 		Check(exhaustedCnt == 1 && extraRetries == 0, "Driver-forced VSync must exhaust cleanly once with 0 extra retries (exh=%d extra=%d)", exhaustedCnt, extraRetries);
-	}
-
-	// Case 1b: Exclusive Fullscreen skips legacy BitBlt fallback and exhausts cleanly after Stage 2.
-	{
-		VsyncLockRecoveryState st{};
-		bool sawLegacy = false;
-		int exhaustedCnt = 0;
-		for (int i = 0; i < 60; ++i) {
-			VsyncLockSample s = makeBase(60u, 60.0f, 14.2f, 0.0f, 4.0f);
-			s.isExclusiveFs = true;
-			s.nowMs = 10000ull + static_cast<uint64_t>(i) * 500ull;
-			const VsyncRecoverAction a = st.Evaluate(s);
-			if (a == VsyncRecoverAction::kFallbackLegacySwapChain) sawLegacy = true;
-			if (a == VsyncRecoverAction::kExhausted) ++exhaustedCnt;
-		}
-		Check(!sawLegacy && exhaustedCnt == 1, "Exclusive Fullscreen must skip legacy BitBlt fallback and exhaust cleanly after Stage 2");
 	}
 
 	// Case 2 (#57127 GT 640 60Hz lock with WaitForGpuPaceSlot absorbing VSync: Pres=0.11ms, PaceWait=14.0ms, Gpu=7.2ms):

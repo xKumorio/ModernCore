@@ -347,11 +347,10 @@ struct GpuPaceDepthPolicy {
 };
 
 enum class VsyncRecoverAction : uint8_t {
-	kNone                    = 0u,
-	kRefreshSwapChain        = 1u,
-	kRecreateSwapChain       = 2u,
-	kExhausted               = 3u,
-	kFallbackLegacySwapChain = 4u,
+	kNone              = 0u,
+	kRefreshSwapChain  = 1u,
+	kRecreateSwapChain = 2u,
+	kExhausted         = 3u,
 };
 
 struct VsyncLockSample {
@@ -370,7 +369,6 @@ struct VsyncLockSample {
 	bool     isVirtualGpu          = false;
 	bool     cameraInterp          = false;
 	bool     externalOverlayActive = false;
-	bool     isExclusiveFs         = false;
 };
 
 struct VsyncLockRecoveryState {
@@ -455,21 +453,6 @@ struct VsyncLockRecoveryState {
 				lockedWindows = 0u;
 				lastActionMs  = s.nowMs;
 				return VsyncRecoverAction::kRecreateSwapChain;
-			}
-		} else if (stage == 2u) {
-			if (lockedWindows >= kStage2Windows &&
-			    (s.nowMs >= lastActionMs && s.nowMs - lastActionMs >= kStageRetryGapMs)) {
-				lockedWindows = 0u;
-				lastActionMs  = s.nowMs;
-				// In non-FSE Flip-Model, legacy WDDM 1.x drivers (e.g. AMD HD 5xxx/6xxx/76xxM Terascale 2,
-				// Intel HD 4000, Fermi) accept DXGI_PRESENT_ALLOW_TEARING yet DWM still throttles Composed Flip
-				// to monitor VSync (#473). Fall back once to BitBlt DXGI_SWAP_EFFECT_DISCARD before halting.
-				if (!s.isExclusiveFs) {
-					stage = 3u;
-					return VsyncRecoverAction::kFallbackLegacySwapChain;
-				}
-				exhausted = true;
-				return VsyncRecoverAction::kExhausted;
 			}
 		} else {
 			if (lockedWindows >= kStage2Windows &&
