@@ -564,10 +564,21 @@ void AppendModForAddr(char *buf, size_t cap, uintptr_t addr)
 		MEMORY_BASIC_INFORMATION mbi{};
 		if (VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi)) == sizeof(mbi)) {
 			const uintptr_t base = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
-			_snprintf_s(buf, cap, _TRUNCATE, "0x%08X (?) [%s %s %s 0x%08X+0x%X, 0x%X bytes]",
-			            static_cast<unsigned>(addr), MemStateText(mbi.State), MemTypeText(mbi.Type),
-			            MemProtectText(mbi.Protect), static_cast<unsigned>(base),
-			            static_cast<unsigned>(addr - base), static_cast<unsigned>(mbi.RegionSize));
+			if (mbi.State == MEM_FREE) {
+				_snprintf_s(buf, cap, _TRUNCATE, "0x%08X (?) [free 0x%08X+0x%X, 0x%X bytes]",
+				            static_cast<unsigned>(addr), static_cast<unsigned>(base),
+				            static_cast<unsigned>(addr - base), static_cast<unsigned>(mbi.RegionSize));
+			} else if (mbi.State == MEM_RESERVE) {
+				_snprintf_s(buf, cap, _TRUNCATE, "0x%08X (?) [reserve %s 0x%08X+0x%X, 0x%X bytes]",
+				            static_cast<unsigned>(addr), MemTypeText(mbi.Type),
+				            static_cast<unsigned>(base), static_cast<unsigned>(addr - base),
+				            static_cast<unsigned>(mbi.RegionSize));
+			} else {
+				_snprintf_s(buf, cap, _TRUNCATE, "0x%08X (?) [%s %s %s 0x%08X+0x%X, 0x%X bytes]",
+				            static_cast<unsigned>(addr), MemStateText(mbi.State), MemTypeText(mbi.Type),
+				            MemProtectText(mbi.Protect), static_cast<unsigned>(base),
+				            static_cast<unsigned>(addr - base), static_cast<unsigned>(mbi.RegionSize));
+			}
 			return;
 		}
 		_snprintf_s(buf, cap, _TRUNCATE, "0x%08X (?)", static_cast<unsigned>(addr));
