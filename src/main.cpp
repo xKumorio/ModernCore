@@ -178,13 +178,15 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 		            tick.gapMs, static_cast<unsigned long long>(frameId), tick.wasFocused, focused, has3DView,
 		            progress.renderAge, progress.attemptAge, progress.acceptedAge, progress.acceptedFrame, progress.replay);
 	}
-	const auto away = g_background.Advance(focused, tick.gapMs);
+	const auto away = g_background.Advance(focused, tick.gapMs, loop.LastPaceMs());
 	if (away.logGap && !away.returned)
 		mc::LogInfo("BG_GAP: dt=%.1fms frame=%llu awayFor=%.1fs gaps=%u", tick.gapMs, static_cast<unsigned long long>(frameId),
 		            away.awayMs / 1000.0, away.gaps);
 	if (away.returned && (away.gaps > 0u || away.awayMs >= 5000.0))
-		mc::LogInfo("BG_RETURN: away=%.1fs ticks=%u avg=%.1fHz worstGap=%.1fms gaps500=%u", away.awayMs / 1000.0, away.ticks,
-		            static_cast<double>(away.ticks) * 1000.0 / away.awayMs, away.worstGapMs, away.gaps);
+		mc::LogInfo("BG_RETURN: away=%.1fs ticks=%u avg=%.1fHz worstGap=%.1fms gaps500=%u avgTick=%.2fms pace=%.2fms rest=%.2fms",
+		            away.awayMs / 1000.0, away.ticks,
+		            static_cast<double>(away.ticks) * 1000.0 / away.awayMs, away.worstGapMs, away.gaps,
+		            static_cast<double>(away.avgPaceMs + away.avgRestMs), away.avgPaceMs, away.avgRestMs);
 	const bool manual = mc::g_manualTrace.load(std::memory_order_relaxed);
 	if (manual && (!tick.ShouldProfile(focused) || !g_activeDev)) mc::g_tickTimers = {};
 	if (tick.ShouldProfile(focused) && g_activeDev) {
