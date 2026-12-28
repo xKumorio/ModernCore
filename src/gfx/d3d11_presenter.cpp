@@ -46,9 +46,10 @@ int64_t ReadbackQpc()
 
 bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 {
-	m_failStage         = BringupStage::kNone;
-	m_unsupportedHw     = false;
-	m_swapDriverFaulted = false;
+	m_failStage             = BringupStage::kNone;
+	m_unsupportedHw         = false;
+	m_swapDriverFaulted     = false;
+	m_preferLegacySwapChain = false;
 	m_hwnd              = hwnd;
 	m_hwndThreadId = m_hwnd ? GetWindowThreadProcessId(m_hwnd, nullptr) : GetCurrentThreadId();
 	m_swapW        = (std::max)(width, 64u);
@@ -290,12 +291,12 @@ bool D3D11Presenter::CreateSwapChainAndBackbuffer(UINT w, UINT h, HRESULT *outHr
 {
 	RefreshDisplayHz();
 	m_legacySwapChain = false;
-	const bool wantTearing = m_tearingSupported && g_cfg.allowTearing;
+	const bool wantTearing = m_tearingSupported && g_cfg.allowTearing && !m_preferLegacySwapChain;
 	const UINT flipBuffers = SwapBufferCount();
 	SwapChainCreateResult res{};
 	{
 		ScopedSehProbe probe;
-		res = CreateDxgiSwapChainForWindow(m_factory, m_dev, m_hwnd, w, h, flipBuffers, wantTearing);
+		res = CreateDxgiSwapChainForWindow(m_factory, m_dev, m_hwnd, w, h, flipBuffers, wantTearing, m_preferLegacySwapChain);
 		// If another mod pre-loaded a local d3d11.dll wrapper before Init, retry with the device's own parent factory.
 		if (!res.swapChain && !res.driverFaulted && res.hr == E_NOINTERFACE && m_dxgiDev) {
 			IDXGIAdapter *adp = nullptr;
@@ -303,7 +304,7 @@ bool D3D11Presenter::CreateSwapChainAndBackbuffer(UINT w, UINT h, HRESULT *outHr
 				IDXGIFactory1 *devFac = nullptr;
 				if (SUCCEEDED(adp->GetParent(IID_PPV_ARGS(&devFac))) && devFac) {
 					if (devFac != m_factory) {
-						res = CreateDxgiSwapChainForWindow(devFac, m_dev, m_hwnd, w, h, flipBuffers, wantTearing);
+						res = CreateDxgiSwapChainForWindow(devFac, m_dev, m_hwnd, w, h, flipBuffers, wantTearing, m_preferLegacySwapChain);
 						if (res.swapChain) {
 							m_factory->Release();
 							m_factory = devFac;
@@ -323,7 +324,7 @@ bool D3D11Presenter::CreateSwapChainAndBackbuffer(UINT w, UINT h, HRESULT *outHr
 	m_swapChain       = res.swapChain;
 	m_legacySwapChain = res.legacy;
 	m_swapChainFlags  = res.flags;
-	if (!res.tearingAllowed) m_tearingSupported = false;
+	if (!m_preferLegacySwapChain && !res.tearingAllowed) m_tearingSupported = false;
 	if (res.driverFaulted) {
 		m_swapDriverFaulted = true;
 		m_unsupportedHw     = true;

@@ -65,17 +65,17 @@ inline bool ReleaseComContained(IUnknown *obj) noexcept
 
 inline SwapChainCreateResult CreateDxgiSwapChainForWindow(IDXGIFactory1 *fac, IUnknown *dev, HWND hwnd,
                                                           UINT w, UINT h, UINT flipBufferCount,
-                                                          bool allowTearing) noexcept
+                                                          bool allowTearing, bool preferLegacy = false) noexcept
 {
 	SwapChainCreateResult res{};
 	if (!fac || !dev) {
 		res.hr = E_INVALIDARG;
 		return res;
 	}
-	res.tearingAllowed = allowTearing;
+	res.tearingAllowed = allowTearing && !preferLegacy;
 
 	IDXGIFactory2 *fac2 = nullptr;
-	if (SUCCEEDED(fac->QueryInterface(__uuidof(IDXGIFactory2), reinterpret_cast<void **>(&fac2))) && fac2) {
+	if (!preferLegacy && SUCCEEDED(fac->QueryInterface(__uuidof(IDXGIFactory2), reinterpret_cast<void **>(&fac2))) && fac2) {
 		DXGI_SWAP_CHAIN_DESC1 scd{};
 		scd.Width       = w;
 		scd.Height      = h;

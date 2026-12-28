@@ -250,6 +250,17 @@ int main()
 		Check(mc::gfx::ReleaseComContained(&tornDev) && tornDev.refs == 0u, "ReleaseComContained releases normal object");
 	}
 
+	// 8. Stage 3 VSync recovery (#473): preferLegacy skips Flip-Model and creates BitBlt DISCARD directly.
+	{
+		FakeFactory fac{};
+		fac.mode = Mode::kLegacyOk;
+		const auto res = mc::gfx::CreateDxgiSwapChainForWindow(&fac, &dev, dummyHwnd, 800u, 600u, 3u, true, true);
+		Check(res.swapChain == &fac.outSc && SUCCEEDED(res.hr), "preferLegacy CreateSwapChain succeeds");
+		Check(!res.driverFaulted && res.legacy && !res.tearingAllowed && res.flags == 0u, "preferLegacy sets legacy and clears tearing");
+		Check(fac.hwndCalls == 0 && fac.legacyCalls == 1, "preferLegacy bypasses CreateSwapChainForHwnd completely");
+		res.swapChain->Release();
+	}
+
 	if (g_failures == 0) {
 		std::printf("PASS dxgi_swapchain_create\n");
 		return 0;
