@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_presenter.h"
+#include "dxgi_swapchain_create.h"
 #include "gpu_memory.h"
 #include "live_res_snapshot.h"
 #include "swapchain_transition.h"
@@ -45,8 +46,10 @@ int64_t ReadbackQpc()
 
 bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 {
-	m_failStage = BringupStage::kNone;
-	m_hwnd         = hwnd;
+	m_failStage         = BringupStage::kNone;
+	m_unsupportedHw     = false;
+	m_swapDriverFaulted = false;
+	m_hwnd              = hwnd;
 	m_hwndThreadId = m_hwnd ? GetWindowThreadProcessId(m_hwnd, nullptr) : GetCurrentThreadId();
 	m_swapW        = (std::max)(width, 64u);
 	m_swapH        = (std::max)(height, 64u);
@@ -261,12 +264,19 @@ void D3D11Presenter::Shutdown()
 		if (SUCCEEDED(m_swapChain->GetFullscreenState(&fs, nullptr)) && fs) m_swapChain->SetFullscreenState(FALSE, nullptr);
 		m_swapChain->Release(); m_swapChain = nullptr;
 	}
-	if (m_ctx1)      { m_ctx1->Release();      m_ctx1      = nullptr; }
-	if (m_dxgiDev)   { m_dxgiDev->Release();   m_dxgiDev   = nullptr; }
+	auto releaseCom = [faulted = m_swapDriverFaulted](auto *&ptr) {
+		if (!ptr) return;
+		if (faulted) ReleaseComContained(ptr);
+		else ptr->Release();
+		ptr = nullptr;
+	};
+	releaseCom(m_ctx1);
+	releaseCom(m_dxgiDev);
 	m_curMaxLatency = 0u; m_gammaState.uploadedGen = 0u;
-	if (m_ctx)       { m_ctx->Release();       m_ctx       = nullptr; }
-	if (m_dev)       { m_dev->Release();       m_dev       = nullptr; }
-	if (m_factory)   { m_factory->Release();   m_factory   = nullptr; }
+	releaseCom(m_ctx);
+	releaseCom(m_dev);
+	releaseCom(m_factory);
+	m_swapDriverFaulted = false;
 	if (m_evWake)       { CloseHandle(m_evWake);       m_evWake       = nullptr; }
 	if (m_paceTimer)    { CloseHandle(m_paceTimer);    m_paceTimer    = nullptr; }
 	if (m_evSyncDone)   { CloseHandle(m_evSyncDone);   m_evSyncDone   = nullptr; }
@@ -280,70 +290,58 @@ bool D3D11Presenter::CreateSwapChainAndBackbuffer(UINT w, UINT h, HRESULT *outHr
 {
 	RefreshDisplayHz();
 	m_legacySwapChain = false;
-	UINT scFlags = 0u;
-	HRESULT hr = E_FAIL;
-	HRESULT hrFlipDisc = E_NOTIMPL, hrNoTear = E_NOTIMPL, hrFlipSeq = E_NOTIMPL, hrLegacy = E_NOTIMPL;
-	auto tryFactory = [&](IDXGIFactory1 *fac) {
-		m_legacySwapChain = false;
-		scFlags = 0u;
-		IDXGIFactory2 *fac2 = nullptr;
-		if (SUCCEEDED(fac->QueryInterface(IID_PPV_ARGS(&fac2))) && fac2) {
-			DXGI_SWAP_CHAIN_DESC1 scd{};
-			scd.Width = w; scd.Height = h; scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM; scd.SampleDesc = { 1, 0 };
-			scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; scd.BufferCount = SwapBufferCount();
-			scd.Scaling = DXGI_SCALING_STRETCH; scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD; scd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
-			const UINT tearFlag = (m_tearingSupported && g_cfg.allowTearing) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
-			scd.Flags = tearFlag; // Zero-modeset FSE on native res; ALLOW_MODE_SWITCH is added only for non-native FSE.
-			IDXGISwapChain1 *sc1 = nullptr;
-			hr = hrFlipDisc = fac2->CreateSwapChainForHwnd(m_dev, m_hwnd, &scd, nullptr, nullptr, &sc1);
-			if (FAILED(hr) && (scd.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING)) { scd.Flags = 0u; m_tearingSupported = false; hr = hrNoTear = fac2->CreateSwapChainForHwnd(m_dev, m_hwnd, &scd, nullptr, nullptr, &sc1); }
-			if (FAILED(hr)) { scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL; scd.Flags = 0u; m_tearingSupported = false; hr = hrFlipSeq = fac2->CreateSwapChainForHwnd(m_dev, m_hwnd, &scd, nullptr, nullptr, &sc1); }
-			if (SUCCEEDED(hr) && sc1) { m_swapChain = sc1; scFlags = scd.Flags; }
-			fac2->Release();
-		}
-		if (!m_swapChain) {
-			DXGI_SWAP_CHAIN_DESC sd0{};
-			sd0.BufferCount = 2u; sd0.BufferDesc.Width = w; sd0.BufferDesc.Height = h; sd0.BufferDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-			sd0.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; sd0.OutputWindow = m_hwnd; sd0.SampleDesc = { 1, 0 };
-			sd0.Windowed = TRUE; sd0.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-			m_tearingSupported = false;
-			hr = hrLegacy = fac->CreateSwapChain(m_dev, &sd0, &m_swapChain);
-			if (SUCCEEDED(hr) && m_swapChain) m_legacySwapChain = true;
-		}
-	};
-	tryFactory(m_factory);
-	// If another mod pre-loaded a local d3d11.dll wrapper before Init, retry with the device's own parent factory.
-	if (!m_swapChain && hr == E_NOINTERFACE && m_dxgiDev) {
-		IDXGIAdapter *adp = nullptr;
-		if (SUCCEEDED(m_dxgiDev->GetAdapter(&adp)) && adp) {
-			IDXGIFactory1 *devFac = nullptr;
-			if (SUCCEEDED(adp->GetParent(IID_PPV_ARGS(&devFac))) && devFac) {
-				if (devFac != m_factory) {
-					tryFactory(devFac);
-					if (m_swapChain) {
-						m_factory->Release();
-						m_factory = devFac;
-						devFac = nullptr;
-						LogWarn("D3D11Presenter: CreateSwapChain recovered via device parent IDXGIFactory");
+	const bool wantTearing = m_tearingSupported && g_cfg.allowTearing;
+	const UINT flipBuffers = SwapBufferCount();
+	SwapChainCreateResult res{};
+	{
+		ScopedSehProbe probe;
+		res = CreateDxgiSwapChainForWindow(m_factory, m_dev, m_hwnd, w, h, flipBuffers, wantTearing);
+		// If another mod pre-loaded a local d3d11.dll wrapper before Init, retry with the device's own parent factory.
+		if (!res.swapChain && !res.driverFaulted && res.hr == E_NOINTERFACE && m_dxgiDev) {
+			IDXGIAdapter *adp = nullptr;
+			if (SUCCEEDED(m_dxgiDev->GetAdapter(&adp)) && adp) {
+				IDXGIFactory1 *devFac = nullptr;
+				if (SUCCEEDED(adp->GetParent(IID_PPV_ARGS(&devFac))) && devFac) {
+					if (devFac != m_factory) {
+						res = CreateDxgiSwapChainForWindow(devFac, m_dev, m_hwnd, w, h, flipBuffers, wantTearing);
+						if (res.swapChain) {
+							m_factory->Release();
+							m_factory = devFac;
+							devFac = nullptr;
+							LogWarn("D3D11Presenter: CreateSwapChain recovered via device parent IDXGIFactory");
+						}
+					}
+					if (devFac) {
+						if (res.driverFaulted) ReleaseComContained(devFac);
+						else devFac->Release();
 					}
 				}
-				if (devFac) devFac->Release();
+				adp->Release();
 			}
-			adp->Release();
 		}
 	}
-	m_swapChainFlags = scFlags;
+	m_swapChain       = res.swapChain;
+	m_legacySwapChain = res.legacy;
+	m_swapChainFlags  = res.flags;
+	if (!res.tearingAllowed) m_tearingSupported = false;
+	if (res.driverFaulted) {
+		m_swapDriverFaulted = true;
+		m_unsupportedHw     = true;
+		LogWarn("D3D11Presenter: CreateSwapChain faulted inside the graphics driver -> staying on native D3D9");
+	}
+	HRESULT hr = res.hr;
 	if (outHr) *outHr = hr;
 	if (FAILED(hr) || !m_swapChain) {
 		char d3dPath[MAX_PATH] = "?", dxgiPath[MAX_PATH] = "?";
 		if (HMODULE hm = GetModuleHandleW(L"d3d11.dll")) GetModuleFileNameA(hm, d3dPath, MAX_PATH);
 		if (HMODULE hm = GetModuleHandleW(L"dxgi.dll"))  GetModuleFileNameA(hm, dxgiPath, MAX_PATH);
-		LogError("D3D11Presenter: CreateSwapChain failed (hr=0x%08X flipDisc=0x%08X noTear=0x%08X flipSeq=0x%08X legacy=0x%08X d3d11=%s dxgi=%s)",
-		         static_cast<unsigned>(hr), static_cast<unsigned>(hrFlipDisc), static_cast<unsigned>(hrNoTear),
-		         static_cast<unsigned>(hrFlipSeq), static_cast<unsigned>(hrLegacy), d3dPath, dxgiPath);
+		LogError("D3D11Presenter: CreateSwapChain failed (hr=0x%08X fault=%d flipDisc=0x%08X noTear=0x%08X flipSeq=0x%08X legacy=0x%08X d3d11=%s dxgi=%s)",
+		         static_cast<unsigned>(hr), res.driverFaulted ? 1 : 0, static_cast<unsigned>(res.hrFlipDisc),
+		         static_cast<unsigned>(res.hrNoTear), static_cast<unsigned>(res.hrFlipSeq),
+		         static_cast<unsigned>(res.hrLegacy), d3dPath, dxgiPath);
 		return false;
 	}
-	m_swapChainHasTearing = (scFlags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0;
+	m_swapChainHasTearing = (res.flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0;
 	m_hasWaitableLatency  = false;
 
 	// Must be called AFTER CreateSwapChainForHwnd on both factories to block DXGI Alt+Enter hijack.

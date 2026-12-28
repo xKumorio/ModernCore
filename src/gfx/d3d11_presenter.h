@@ -225,6 +225,7 @@ private:
 	bool                    m_swapChainHasTearing = false;
 	bool                    m_legacySwapChain     = false;
 	bool                    m_unsupportedHw       = false;
+	bool                    m_swapDriverFaulted   = false;
 	BringupStage            m_failStage          = BringupStage::kNone; // [Init thread]
 	bool                    m_hasWaitableLatency  = false;
 	bool                    m_lastPresentDirectBb = false;

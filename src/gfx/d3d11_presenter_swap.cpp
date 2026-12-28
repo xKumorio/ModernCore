@@ -105,8 +105,8 @@ bool D3D11Presenter::RecreateSwapChainMain()
 	const UINT rh = m_recreateH ? m_recreateH : (std::max)(m_swapH, 64u);
 	HRESULT scHr = S_OK;
 	const bool ok = CreateSwapChainAndBackbuffer(rw, rh, &scHr);
-	const HRESULT devReason = (!ok && m_dev) ? m_dev->GetDeviceRemovedReason() : S_OK;
-	const bool devLost = !ok && (IsSwapChainDeviceLoss(scHr) || FAILED(devReason));
+	const HRESULT devReason = (!ok && !m_swapDriverFaulted && m_dev) ? m_dev->GetDeviceRemovedReason() : S_OK;
+	const bool devLost = !ok && (m_swapDriverFaulted || IsSwapChainDeviceLoss(scHr) || FAILED(devReason));
 	if (ok) {
 		m_swapW = rw;
 		m_swapH = rh;
