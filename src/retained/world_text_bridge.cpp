@@ -522,7 +522,7 @@ void FlushLabelsSeh()
 	}
 }
 
-void StageTagSeh(const float *pos, const char *text, uint32_t color, float dist)
+void StageTagSeh(const float *pos, const char *text, uint32_t color, float dist, bool drawAfkIcon)
 {
 	__try {
 		if (!pos || !text || text[0] == '\0' || g_tagCount >= kMaxAnchors) return;
@@ -535,7 +535,8 @@ void StageTagSeh(const float *pos, const char *text, uint32_t color, float dist)
 		// Exact samp.dll CPlayerTags::DrawLabel & DrawHealthBar world-Z anchor (0x686D6/0x686F7 & 0x689CE/0x689F1).
 		a.pos[2] = pos[2] + 0.20f + dist * 0.0475f;
 		a.color  = ((color & 0xFF000000u) == 0u) ? (color | 0xFF000000u) : color;
-		a.flags  = gfx::kWorldTextFlagShadow | gfx::kWorldTextFlagNameTag;
+		a.flags  = gfx::kWorldTextFlagShadow | gfx::kWorldTextFlagNameTag |
+		           (drawAfkIcon ? gfx::kWorldTextFlagAfkIcon : 0u);
 		a.liveBoneIdx = 0u;
 		CopyAnchorText(a.text, text);
 		++g_tagCount;
@@ -795,7 +796,7 @@ void __fastcall hkTagDraw(void *self, void *edx, const float *pos, const char *t
 {
 	if (g_inTagPass) {
 		if (IsL5Active())
-			StageTagSeh(pos, text, color, dist);
+			StageTagSeh(pos, text, color, dist, gfx::ShouldDrawNameTagAfkIcon(bDrawStatus, status));
 		return;
 	}
 	g_origTagDraw(self, edx, pos, text, color, dist, bDrawStatus, status);

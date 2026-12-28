@@ -504,6 +504,51 @@ int main()
 		Check(!mc::gfx::IsValidHealthBarValue(-std::numeric_limits<float>::infinity()), "Case6: -Inf must be invalid");
 	}
 
+	// Case 7: AFK hourglass icon (Issue #487) - policy check + real WARP render left of HP bar.
+	{
+		Check(mc::gfx::ShouldDrawNameTagAfkIcon(1, 2), "Case7: bDrawStatus=1, status=2 must draw AFK icon");
+		Check(!mc::gfx::ShouldDrawNameTagAfkIcon(0, 2), "Case7: bDrawStatus=0 must not draw AFK icon");
+		Check(!mc::gfx::ShouldDrawNameTagAfkIcon(1, 0), "Case7: status=0 must not draw AFK icon");
+		Check(!mc::gfx::ShouldDrawNameTagAfkIcon(1, 1), "Case7: status=1 must not draw AFK icon");
+		Check(!mc::gfx::ShouldDrawNameTagAfkIcon(1, 3), "Case7: status=3 must not draw AFK icon");
+
+		const float bgCol[4] = { 0.0f, 0.0f, 0.5f, 1.0f };
+		mc::gfx::WorldTextAnchor tag{};
+		tag.pos[2] = 0.5f;
+		tag.color  = 0xFFFFFFFFu;
+		tag.flags  = mc::gfx::kWorldTextFlagShadow | mc::gfx::kWorldTextFlagNameTag;
+		strcpy_s(tag.text, "Player (1)");
+
+		auto scanIconBox = [&](uint8_t flags, int &outBlack, int &outLight) {
+			tag.flags = flags;
+			ctx->ClearRenderTargetView(rtv, bgCol);
+			ctx->OMSetRenderTargets(1, &rtv, nullptr);
+			ctx->RSSetViewports(1, &vp);
+			wt.Draw(ctx, view, proj, kW, kH, &tag, 1u, 0.0f, ++frameSeq, false);
+			std::vector<Rgba8> px;
+			ReadbackTex2D(dev, ctx, rtTex, kW, kH, px);
+			outBlack = 0; outLight = 0;
+			for (int y = 80; y <= 104 && y < static_cast<int>(kH); ++y) {
+				for (int x = 18; x <= 43; ++x) {
+					const Rgba8 p = at(px, x, y);
+					if (p.r < 30 && p.g < 30 && p.b < 30) ++outBlack;
+					if (p.r > 180 && p.g > 180 && p.b > 180) ++outLight;
+				}
+			}
+		};
+
+		int noAfkBlack = 0, noAfkLight = 0;
+		scanIconBox(mc::gfx::kWorldTextFlagShadow | mc::gfx::kWorldTextFlagNameTag, noAfkBlack, noAfkLight);
+		Check(noAfkBlack == 0 && noAfkLight == 0,
+		      "Case7: non-AFK nametag drew unexpected pixels in AFK icon box (black=%d light=%d)", noAfkBlack, noAfkLight);
+
+		int afkBlack = 0, afkLight = 0;
+		scanIconBox(mc::gfx::kWorldTextFlagShadow | mc::gfx::kWorldTextFlagNameTag | mc::gfx::kWorldTextFlagAfkIcon,
+		            afkBlack, afkLight);
+		Check(afkBlack >= 10 && afkLight >= 10,
+		      "Case7: AFK hourglass icon did not render outer+inner pixels (black=%d light=%d)", afkBlack, afkLight);
+	}
+
 	D3D11_FEATURE_DATA_D3D11_OPTIONS opts{};
 	const bool append = SUCCEEDED(dev->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &opts, sizeof(opts))) &&
 	                    opts.MapNoOverwriteOnDynamicBufferSRV;
