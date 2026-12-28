@@ -61,7 +61,9 @@ DiagCounters &Diag();
 // Zero cost when idle (single relaxed atomic check).
 void RequestFrameDump();
 uint32_t RequestReportFrameDump(uint32_t replaceTicket = 0);
-inline constexpr size_t kReportDumpBytes = 64u * 1024u;
+inline constexpr size_t kReportRenderHeadBytes = 32u * 1024u;
+inline constexpr size_t kReportTailBytes       = 64u * 1024u;
+inline constexpr size_t kReportDumpBytes       = kReportRenderHeadBytes + 128u + kReportTailBytes;
 size_t TakeReportFrameDump(uint32_t ticket, char *tail, size_t capacity);
 bool IsSimDumpActive();
 bool IsRenderDumpActive();

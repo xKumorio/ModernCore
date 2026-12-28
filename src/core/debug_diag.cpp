@@ -28,15 +28,51 @@ char    g_dumpPath[MAX_PATH] = {};
 
 uint32_t g_nextDumpTicket = 0;
 uint32_t g_reportDumpTicket = 0;
-// [SimThread/RenderThread under g_dumpLock] Reports consume only the last 64 KiB.
+// [SimThread/RenderThread under g_dumpLock] Keeps the first 32 KiB of RenderThread
+// execution (Clear + sky + early 3D passes) plus the last 64 KiB tail (PostFX + HUD).
 struct ReportTail {
-	char data[kReportDumpBytes]{};
+	char renderHead[kReportRenderHeadBytes]{};
+	size_t renderHeadSize = 0;
+	size_t renderTotal = 0;
+	bool inRender = false;
+	char data[kReportTailBytes]{};
 	size_t cursor = 0, size = 0;
 	bool recording = false;
 
+	void Reset()
+	{
+		renderHeadSize = 0;
+		renderTotal = 0;
+		inRender = false;
+		cursor = 0;
+		size = 0;
+	}
+
+	void BeginRender()
+	{
+		renderHeadSize = 0;
+		renderTotal = 0;
+		inRender = true;
+	}
+
 	void Append(const char *src, size_t n)
 	{
-		// DebugDumpLine bounds a single write to 1024 bytes.
+		if (!src || !n) return;
+		if (inRender) {
+			if (renderHeadSize < sizeof(renderHead)) {
+				const size_t avail = sizeof(renderHead) - renderHeadSize;
+				const size_t take = n < avail ? n : avail;
+				memcpy(renderHead + renderHeadSize, src, take);
+				renderHeadSize += take;
+			}
+			renderTotal += n;
+		}
+		if (n >= sizeof(data)) {
+			memcpy(data, src + (n - sizeof(data)), sizeof(data));
+			cursor = 0;
+			size = sizeof(data);
+			return;
+		}
 		const size_t first = n < sizeof(data) - cursor ? n : sizeof(data) - cursor;
 		memcpy(data + cursor, src, first);
 		if (n > first) memcpy(data, src + first, n - first);
@@ -44,14 +80,39 @@ struct ReportTail {
 		size = size + n < sizeof(data) ? size + n : sizeof(data);
 	}
 
-	size_t Copy(char *dst, size_t capacity) const
+	size_t CopyTail(char *dst) const
 	{
-		if (!dst || size > capacity || !size) return 0;
 		const size_t start = (cursor + sizeof(data) - size) % sizeof(data);
 		const size_t first = size < sizeof(data) - start ? size : sizeof(data) - start;
 		memcpy(dst, data + start, first);
 		if (size > first) memcpy(dst + first, data, size - first);
 		return size;
+	}
+
+	size_t Copy(char *dst, size_t capacity) const
+	{
+		if (!dst || !size) return 0;
+		if (renderTotal <= sizeof(data)) {
+			if (size > capacity) return 0;
+			return CopyTail(dst);
+		}
+		const size_t evicted = renderTotal - sizeof(data);
+		const size_t headBytes = evicted < renderHeadSize ? evicted : renderHeadSize;
+		char sep[96]{};
+		size_t sepLen = 0;
+		if (evicted > renderHeadSize) {
+			const int n = _snprintf_s(sep, sizeof(sep), _TRUNCATE,
+			                          "\n--- [RENDER DUMP MIDDLE OMITTED: %zu bytes] ---\n",
+			                          evicted - renderHeadSize);
+			if (n > 0) sepLen = static_cast<size_t>(n);
+		}
+		const size_t total = headBytes + sepLen + size;
+		if (total > capacity) return 0;
+		size_t pos = 0;
+		if (headBytes) { memcpy(dst + pos, renderHead, headBytes); pos += headBytes; }
+		if (sepLen)    { memcpy(dst + pos, sep, sepLen);           pos += sepLen; }
+		pos += CopyTail(dst + pos);
+		return pos;
 	}
 } g_reportTail;
 
@@ -71,7 +132,7 @@ uint32_t ArmFrameDump(bool owned, uint32_t replaceTicket)
 	if (owned && ++g_nextDumpTicket == 0) ++g_nextDumpTicket;
 	const uint32_t ticket = owned ? g_nextDumpTicket : 0;
 	g_reportDumpTicket = ticket;
-	g_reportTail.cursor = g_reportTail.size = 0;
+	g_reportTail.Reset();
 	if (!g_dumpDoneEv) g_dumpDoneEv = CreateEventW(nullptr, TRUE, TRUE, nullptr);
 	if (g_dumpDoneEv) ResetEvent(g_dumpDoneEv);
 	g_dumpRequested.store(true, std::memory_order_release);
@@ -203,6 +264,10 @@ bool DebugDumpBeginRenderExec(uint32_t cmdSeq, bool isReplay)
 	const uint32_t target = g_dumpTargetSeq.load(std::memory_order_acquire);
 	if (target == 0u || cmdSeq != target || isReplay)
 		return false;
+	AcquireSRWLockExclusive(&g_dumpLock);
+	if (g_reportTail.recording)
+		g_reportTail.BeginRender();
+	ReleaseSRWLockExclusive(&g_dumpLock);
 	g_renderDumpActive.store(true, std::memory_order_release);
 	DebugDumpLine("--- [RENDER THREAD EXECUTE: CmdSeq=%u isReplay=%d] ---", cmdSeq, isReplay ? 1 : 0);
 	return true;
@@ -217,6 +282,7 @@ void DebugDumpEndRenderExec()
 	static constexpr char kEnd[] = "========================================================================\n";
 	if (g_reportTail.recording) {
 		g_reportTail.Append(kEnd, sizeof(kEnd) - 1u);
+		g_reportTail.inRender = false;
 		g_reportTail.recording = false;
 	} else if (g_dumpFile) {
 		fputs(kEnd, g_dumpFile);

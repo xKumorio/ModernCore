@@ -962,11 +962,15 @@ void D3D11Executor::DumpDrawState(const char *opName, D3DPRIMITIVETYPE pt, uint3
 		: ((m_fvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW);
 	const bool onMainRt = (!m_execMainRtv || m_curRtv == m_execMainRtv);
 	const char *projKind = IsPerspective3DProjHud(m_proj) ? "3D" : (IsOrthoProjHud(m_proj) ? "ORTHO" : "OTHER");
+	float fogStart = 0.0f, fogEnd = 0.0f, fogDens = 0.0f;
+	memcpy(&fogStart, &m_rs[D3DRS_FOGSTART], 4);
+	memcpy(&fogEnd,   &m_rs[D3DRS_FOGEND],   4);
+	memcpy(&fogDens,  &m_rs[D3DRS_FOGDENSITY], 4);
 	DebugDumpLine(
 		"  %-13s pt=%u prim=%u baseV=%d startI=%u vb0=%p(s=%u,o=%u) ib=%p(f=%u) RT=%s(%p) vp=(%u,%u,%ux%u) sc=(%u:%ld,%ld,%ld,%ld) "
 		"rhw=%d fvf=0x%X decl=%d vs=%s ps=%s tex=(%p,%p) "
 		"TSS0(c=%u:%u,%u a=%u:%u,%u) TSS1(c=%u:%u,%u,%u) AB=(%u:%u,%u) AT=(%u:%u,%u) Z=(%u,%u,%u) ST=%u "
-		"CULL=%u FOG=%u LIT=%u CWE=0x%X TFAC=0x%08X SMP0=(%u/%u/%u u=%u v=%u) proj=%s live=%d",
+		"CULL=%u FOG=%u(t=%u,v=%u,c=0x%08X,%.0f..%.0f,d=%.3f) LIT=%u CWE=0x%X TFAC=0x%08X SMP0=(%u/%u/%u u=%u v=%u) proj=%s live=%d",
 		opName, static_cast<unsigned>(pt), primCnt, baseV, startI,
 		static_cast<void *>(m_streams[0]), m_streamStr[0], m_streamOff[0],
 		static_cast<void *>(m_ib), static_cast<unsigned>(m_ibFmt),
@@ -984,7 +988,9 @@ void D3D11Executor::DumpDrawState(const char *opName, D3DPRIMITIVETYPE pt, uint3
 		m_rs[D3DRS_ALPHATESTENABLE] ? 1u : 0u, m_rs[D3DRS_ALPHAFUNC], m_rs[D3DRS_ALPHAREF],
 		m_rs[D3DRS_ZENABLE] ? 1u : 0u, m_rs[D3DRS_ZWRITEENABLE] ? 1u : 0u, m_rs[D3DRS_ZFUNC],
 		m_rs[D3DRS_STENCILENABLE] ? 1u : 0u,
-		m_rs[D3DRS_CULLMODE], m_rs[D3DRS_FOGENABLE] ? 1u : 0u, m_rs[D3DRS_LIGHTING] ? 1u : 0u,
+		m_rs[D3DRS_CULLMODE], m_rs[D3DRS_FOGENABLE] ? 1u : 0u,
+		m_rs[D3DRS_FOGTABLEMODE], m_rs[D3DRS_FOGVERTEXMODE], m_rs[D3DRS_FOGCOLOR],
+		fogStart, fogEnd, fogDens, m_rs[D3DRS_LIGHTING] ? 1u : 0u,
 		m_rs[D3DRS_COLORWRITEENABLE], m_rs[D3DRS_TEXTUREFACTOR],
 		m_smp[0][D3DSAMP_MINFILTER], m_smp[0][D3DSAMP_MAGFILTER], m_smp[0][D3DSAMP_MIPFILTER],
 		m_smp[0][D3DSAMP_ADDRESSU], m_smp[0][D3DSAMP_ADDRESSV],

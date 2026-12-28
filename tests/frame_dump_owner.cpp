@@ -242,6 +242,51 @@ int main()
 		Check(tail.size() >= 65536 && tail.substr(65536 - 73, 73) == std::string(72, '=') + "\n", "exact 64 KiB tail");
 	}
 
+	// Render-phase HEAD+TAIL preservation: medium render (64..96 KiB) must lose zero bytes,
+	// large render (>96 KiB) must keep early sky/Clear draws + omission marker + 64 KiB tail.
+	DeleteFileA(g_logPath);
+	DebugSessionStart(3, "render-seamless", false);
+	DebugDumpOnSimFrameStart(13, 13, false, true, false, 640, 480);
+	DebugDumpLine("SIM_NOISE_BEFORE_RENDER");
+	DebugDumpOnSimFrameEnd(13);
+	Check(DebugDumpBeginRenderExec(13, false), "render-seamless begin");
+	DebugDumpLine("RENDER_EARLY_SKY_DRAW");
+	const std::string rrow(790, 'r');
+	std::string expectedMid;
+	for (unsigned i = 0; i < 100; ++i) {
+		DebugDumpLine("R%03u%s", i, rrow.c_str());
+		char pfx[16];
+		_snprintf_s(pfx, sizeof(pfx), _TRUNCATE, "R%03u", i);
+		expectedMid += std::string(pfx) + rrow + "\n";
+	}
+	DebugDumpLine("RENDER_LATE_HUD_DRAW");
+	DebugDumpEndRenderExec();
+	if (!EndSession()) return 3;
+	Check(attached.find("RENDER_EARLY_SKY_DRAW") != attached.npos &&
+	      attached.find("RENDER_LATE_HUD_DRAW") != attached.npos &&
+	      attached.find("RENDER DUMP MIDDLE OMITTED") == attached.npos &&
+	      attached.find(expectedMid) != attached.npos,
+	      "64..96 KiB render dump must keep every render byte without duplication or omission");
+
+	DeleteFileA(g_logPath);
+	DebugSessionStart(3, "render-head-tail", false);
+	DebugDumpOnSimFrameStart(14, 14, false, true, false, 640, 480);
+	for (unsigned i = 0; i < 100; ++i) DebugDumpLine("SIM_SPAM_%03u_%s", i, row.c_str());
+	DebugDumpOnSimFrameEnd(14);
+	Check(DebugDumpBeginRenderExec(14, false), "render-head-tail begin");
+	DebugDumpLine("RENDER_FIRST_CLEAR_AND_SKY");
+	for (unsigned i = 0; i < 180; ++i) DebugDumpLine("M%03u%s", i, rrow.c_str());
+	DebugDumpLine("RENDER_FINAL_POSTFX_HUD");
+	DebugDumpEndRenderExec();
+	if (!EndSession()) return 3;
+	Check(attached.find("SIM_SPAM_000_") == attached.npos, "large render must not waste budget on sim spam");
+	const auto headPos = attached.find("RENDER_FIRST_CLEAR_AND_SKY");
+	const auto omitPos = attached.find("--- [RENDER DUMP MIDDLE OMITTED:");
+	const auto tailPos = attached.find("RENDER_FINAL_POSTFX_HUD");
+	Check(headPos != attached.npos && omitPos != attached.npos && tailPos != attached.npos &&
+	      headPos < omitPos && omitPos < tailPos,
+	      "large render dump must preserve render head, omission marker, and render tail in order");
+
 	// Arizona #181851 switches rates while recording. A complete 20 Hz tick normally takes 50 ms.
 	DebugSessionStart(3, "mixed rates", false);
 	auto tick = [](float dt, uint32_t hz) { DebugSessionRecordSimTick(dt, 0, 0, 0, 0, 0, 0, hz, 0); };
