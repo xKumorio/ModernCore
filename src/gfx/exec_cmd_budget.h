@@ -57,6 +57,8 @@ public:
 			if (m_slots[op].count == 0u)
 				continue;
 			const ExecCmdCost c{ op, m_slots[op].qpc, m_slots[op].count };
+			if (n == N && out[N - 1u].qpc >= c.qpc)
+				continue;
 			size_t at = (n < N) ? n : (N - 1u);
 			while (at > 0u && out[at - 1u].qpc < c.qpc) {
 				out[at] = out[at - 1u];

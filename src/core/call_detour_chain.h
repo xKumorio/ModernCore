@@ -37,10 +37,11 @@ constexpr CallEntryVerdict VerdictForCallEntry(uintptr_t site, uintptr_t callTgt
 	return CallEntryVerdict::kChain;
 }
 
-// Layout of the stub: call [tramp + kCallDetourSlotOffset] (FF 15 rel32), push resume, ret, then the
-// slot. The replay goes through an absolute slot, so it clobbers no register, needs no placement
-// within +-2 GB of the site, and leaves the stack balanced whether the foreign handler returns or
-// jumps back to resume itself (FF 15 pushes only the return address that callee consumes).
+// Layout of the x86-32 stub:
+//   push resume                         (68 imm32)      - places site + 5 on [esp], identical to E8 at site
+//   jmp  dword ptr [tramp + slotOffset] (FF 25 abs32)   - branches directly to callTgt through the slot
+// This clobbers no register, needs no +-2 GB placement, preserves the exact [esp] return address for
+// call-hook dispatchers that inspect or pop it, and returns to site + 5 when the foreign stub executes ret.
 inline constexpr size_t kCallDetourTrampBytes = 24u;
 inline constexpr size_t kCallDetourSlotOffset = 16u;
 
@@ -60,25 +61,21 @@ inline uint32_t CallDetourReadU32(const uint8_t *src)
 
 // Returns false when the buffer is too small or an address does not fit a 32-bit immediate; the
 // caller then leaves the site alone rather than installing a half-built stub.
-inline bool EmitCallDetourTrampoline(uint8_t *out, size_t cap, uintptr_t trampAddr, uintptr_t callTgt,
-                                     uintptr_t resume)
+inline bool EmitCallDetourTrampoline(uint8_t *out, size_t cap, uint64_t trampAddr, uint64_t callTgt,
+                                     uint64_t resume)
 {
 	if (!out || cap < kCallDetourTrampBytes)
 		return false;
-	if (trampAddr > 0xFFFFFFFFull || callTgt > 0xFFFFFFFFull || resume > 0xFFFFFFFFull)
+	if (trampAddr > 0xFFFFFFFFull - kCallDetourTrampBytes || callTgt > 0xFFFFFFFFull || resume > 0xFFFFFFFFull)
 		return false;
 	for (size_t i = 0; i < kCallDetourTrampBytes; ++i)
 		out[i] = static_cast<uint8_t>(0x90u);
-	const uintptr_t slot = trampAddr + kCallDetourSlotOffset;
-	const int64_t disp = static_cast<int64_t>(slot) - static_cast<int64_t>(trampAddr + 6u);
-	if (disp < INT32_MIN || disp > INT32_MAX)
-		return false;
-	out[0] = static_cast<uint8_t>(0xFFu);
-	out[1] = static_cast<uint8_t>(0x15u);
-	CallDetourWriteU32(out + 2, static_cast<uint32_t>(static_cast<int32_t>(disp)));
-	out[6] = static_cast<uint8_t>(0x68u); // push imm32
-	CallDetourWriteU32(out + 7, static_cast<uint32_t>(resume));
-	out[11] = static_cast<uint8_t>(0xC3u); // ret
+	const uint32_t slotAbs = static_cast<uint32_t>(trampAddr + kCallDetourSlotOffset);
+	out[0] = static_cast<uint8_t>(0x68u); // push imm32 (resume = site + 5)
+	CallDetourWriteU32(out + 1, static_cast<uint32_t>(resume));
+	out[5] = static_cast<uint8_t>(0xFFu); // jmp dword ptr [abs32]
+	out[6] = static_cast<uint8_t>(0x25u);
+	CallDetourWriteU32(out + 7, slotAbs);
 	CallDetourWriteU32(out + kCallDetourSlotOffset, static_cast<uint32_t>(callTgt));
 	return true;
 }

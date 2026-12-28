@@ -16,6 +16,7 @@
 #include "../core/local_live_pose_iface.h"
 #include "../core/sentinel.h"
 #include "../core/telemetry.h"
+#include "../input/raw_input_thread.h"
 
 #include <algorithm>
 #include <string.h>
@@ -475,8 +476,10 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 		// SetFullscreenState(FALSE) can dispatch WM_ACTIVATEAPP(0) while m_inMainSwapOp is true;
 		// reconcile focus state immediately so a deactivated non-iconic window cannot re-enter FSE.
 		const HWND fgNow = GetForegroundWindow();
-		if (fgNow != m_hwnd && m_focusState.IsAppActive())
+		if (fgNow != m_hwnd && m_focusState.IsAppActive()) {
+			mc::input::RawInputThread::Instance().SetAppActive(false);
 			m_focusState.OnActivateApp(false);
+		}
 		const bool stillFocused = !forceExit && m_focusState.IsEffectiveFocused(
 			IsWindowVisible(m_hwnd) != FALSE, IsIconic(m_hwnd) != FALSE, fgNow == m_hwnd);
 		if (!IsIconic(m_hwnd)) {

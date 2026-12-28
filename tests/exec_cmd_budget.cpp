@@ -42,7 +42,7 @@ int main()
 		Check(b.Qpc(kDrawIndexed) == 1000u, "per-op time");
 	}
 
-	// Asking for fewer entries than were charged keeps only the busiest ones.
+	// Asking for fewer entries than were charged keeps only the busiest ones, regardless of op order.
 	{
 		ExecCmdBudget b;
 		b.Add(kUploadBuffer, 50u);
@@ -52,6 +52,19 @@ int main()
 		const size_t n = b.Busiest(top);
 		Check(n == 2u, "the array bounds the answer");
 		Check(top[0].op == kDrawIndexed && top[1].op == kDrawPrim, "the cheapest op is dropped");
+	}
+	{
+		ExecCmdBudget b;
+		b.Add(kUploadBuffer, 5000u);
+		b.Add(kSetTexture, 500u);
+		b.Add(kDrawPrim, 50u);
+		b.Add(kDrawIndexed, 500u);
+		ExecCmdCost top[2]{};
+		const size_t n = b.Busiest(top);
+		Check(n == 2u, "descending order still bounds the answer");
+		Check(top[0].op == kUploadBuffer && top[0].qpc == 5000u, "descending keeps busiest op");
+		Check(top[1].op == kSetTexture && top[1].qpc == 500u,
+		      "a cheaper or tied later op must not overwrite the N-th slot");
 	}
 
 	// A tie keeps the lower op first, so two frames with the same cost print the same order.

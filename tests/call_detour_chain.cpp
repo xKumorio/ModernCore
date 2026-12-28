@@ -4,6 +4,9 @@
 
 #include <cstdint>
 #include <cstdio>
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 
 using namespace mc;
 
@@ -70,18 +73,17 @@ int main()
 		      "the call already leads to our hook");
 	}
 
-	// The stub has to replay the call and then resume after the five bytes it replaced.
+	// The x86-32 stub must push resume (site + 5) and jmp dword ptr [absSlot] so [esp] matches E8 at site.
 	{
 		uint8_t code[kCallDetourTrampBytes]{};
 		const uintptr_t tramp = 0x10000000u;
 		Check(EmitCallDetourTrampoline(code, sizeof(code), tramp, kStub, kResume), "the stub is emitted");
-		Check(code[0] == 0xFF && code[1] == 0x15, "it calls through an absolute slot");
-		const int32_t disp = static_cast<int32_t>(CallDetourReadU32(code + 2));
-		const uintptr_t slot = tramp + 6u + static_cast<uintptr_t>(static_cast<intptr_t>(disp));
-		Check(slot == tramp + kCallDetourSlotOffset, "the slot is inside the stub");
-		Check(CallDetourReadU32(code + slot - tramp) == kStub, "the slot holds the replaced call target");
-		Check(code[6] == 0x68 && CallDetourReadU32(code + 7) == kResume && code[11] == 0xC3,
-		      "after the call it pushes the resume address and returns");
+		Check(code[0] == 0x68 && CallDetourReadU32(code + 1) == kResume,
+		      "pushes resume address so [esp] equals site + 5");
+		Check(code[5] == 0xFF && code[6] == 0x25, "jumps indirectly through an absolute 32-bit slot");
+		const uintptr_t slotAbs = CallDetourReadU32(code + 7);
+		Check(slotAbs == tramp + kCallDetourSlotOffset, "FF 25 operand is the absolute slot address (not rel32)");
+		Check(CallDetourReadU32(code + kCallDetourSlotOffset) == kStub, "the slot holds the replaced call target");
 	}
 
 	// A buffer that cannot hold the stub is left untouched so a caller can fall back to refusing.
@@ -100,11 +102,58 @@ int main()
 	// 32-bit immediates are the limit: an address above 4 GB cannot be embedded.
 	{
 		uint8_t code[kCallDetourTrampBytes]{};
-		Check(!EmitCallDetourTrampoline(code, sizeof(code), 0x10000000u, 0x1FFFFFFFFull, kResume),
+		Check(!EmitCallDetourTrampoline(code, sizeof(code), 0x10000000ull, 0x1FFFFFFFFull, kResume),
 		      "a 64-bit target is refused");
-		Check(!EmitCallDetourTrampoline(code, sizeof(code), 0x10000000u, kStub, 0x1FFFFFFFFull),
+		Check(!EmitCallDetourTrampoline(code, sizeof(code), 0x10000000ull, kStub, 0x1FFFFFFFFull),
 		      "a 64-bit resume address is refused");
+		Check(!EmitCallDetourTrampoline(code, sizeof(code), 0xFFFFFFF0ull, kStub, kResume),
+		      "a trampoline overflowing 32-bit address space is refused");
 	}
+
+#if defined(_WIN32) && defined(_M_IX86)
+	// Execute the emitted x86-32 stub live to prove [esp] == resume and ret resumes at site + 5.
+	{
+		uint8_t *page = static_cast<uint8_t *>(VirtualAlloc(nullptr, 4096u, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+		Check(page != nullptr, "allocated executable test page");
+		if (page) {
+			uint32_t observedRet = 0u;
+			uint8_t *tramp      = page + 0u;
+			uint8_t *foreign    = page + 64u;
+			uint8_t *resumeCode = page + 128u;
+			const uint32_t obsAddr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&observedRet));
+
+			// foreign stub: mov eax, [esp]; mov [obsAddr], eax; mov eax, [esp+8]; add eax, 10; ret
+			// (records [esp], adds 10 to arg0 at [esp+8] just like a prologue handler, then rets to resumeCode)
+			size_t p = 0u;
+			foreign[p++] = 0x8Bu; foreign[p++] = 0x04u; foreign[p++] = 0x24u; // mov eax, [esp]
+			foreign[p++] = 0xA3u; CallDetourWriteU32(foreign + p, obsAddr); p += 4u; // mov [obsAddr], eax
+			foreign[p++] = 0x8Bu; foreign[p++] = 0x44u; foreign[p++] = 0x24u; foreign[p++] = 0x08u; // mov eax, [esp+8]
+			foreign[p++] = 0x83u; foreign[p++] = 0xC0u; foreign[p++] = 0x0Au; // add eax, 10
+			foreign[p++] = 0xC3u; // ret -> pops resumeCode
+
+			// resumeCode (simulates site + 5): add eax, 3; ret
+			resumeCode[0] = 0x83u; resumeCode[1] = 0xC0u; resumeCode[2] = 0x03u; // add eax, 3
+			resumeCode[3] = 0xC3u; // ret -> returns to caller
+
+			Check(EmitCallDetourTrampoline(tramp, kCallDetourTrampBytes,
+			                               reinterpret_cast<uintptr_t>(tramp),
+			                               reinterpret_cast<uintptr_t>(foreign),
+			                               reinterpret_cast<uintptr_t>(resumeCode)),
+			      "emitted live x86-32 stub");
+			DWORD oldProt = 0;
+			Check(VirtualProtect(page, 4096u, PAGE_EXECUTE_READ, &oldProt) != FALSE, "W^X protect test page");
+			FlushInstructionCache(GetCurrentProcess(), page, 256u);
+
+			using TestFn = uint32_t(__cdecl *)(uint32_t);
+			auto fn = reinterpret_cast<TestFn>(tramp);
+			const uint32_t res = fn(29u);
+			Check(observedRet == static_cast<uint32_t>(reinterpret_cast<uintptr_t>(resumeCode)),
+			      "live stub saw exact site + 5 at [esp]");
+			Check(res == 42u, "live stub ran foreign handler then resumed at site + 5");
+			VirtualFree(page, 0u, MEM_RELEASE);
+		}
+	}
+#endif
 
 	if (g_fails == 0)
 		std::printf("call_detour_chain: all checks passed\n");

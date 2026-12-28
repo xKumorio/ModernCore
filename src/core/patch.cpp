@@ -741,9 +741,11 @@ bool PatchTrampoline(uintptr_t addr, size_t copyLen, const uint8_t *expect, void
 			// which would silently drop it. Refuse instead of half-chaining.
 			if (v == mc::CallEntryVerdict::kChain && origTrampoline) {
 				auto *stub = reinterpret_cast<uint8_t *>(VirtualAlloc(nullptr, mc::kCallDetourTrampBytes,
-				                                                      MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+				                                                      MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
 				const uintptr_t stubAddr = reinterpret_cast<uintptr_t>(stub);
-				if (stub && mc::EmitCallDetourTrampoline(stub, mc::kCallDetourTrampBytes, stubAddr, callTgt, addr + 5u)) {
+				DWORD oldProt = 0;
+				if (stub && mc::EmitCallDetourTrampoline(stub, mc::kCallDetourTrampBytes, stubAddr, callTgt, addr + 5u) &&
+				    VirtualProtect(stub, mc::kCallDetourTrampBytes, PAGE_EXECUTE_READ, &oldProt)) {
 					FlushInstructionCache(GetCurrentProcess(), stub, mc::kCallDetourTrampBytes);
 					uint8_t jmp[5] = { 0xE9 };
 					const int32_t rel = Rel32(addr, hookAddr);

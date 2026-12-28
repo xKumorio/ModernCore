@@ -16,6 +16,7 @@
 #include "../core/patch.h"
 #include "../core/sentinel.h"
 #include "../core/telemetry.h"
+#include "../input/raw_input_thread.h"
 #include "../sim/postfx_raster.h"
 #include "../sim/renderer_opt.h"
 
@@ -1168,18 +1169,22 @@ void STDMETHODCALLTYPE ProxyD3D11Device9::SetGammaRamp(UINT, DWORD, CONST D3DGAM
 
 uint32_t ProxyD3D11Device9::OnWindowActivated()
 {
+	mc::input::RawInputThread::Instance().SetAppActive(true);
 	return m_presenter.NotifyActivated();
 }
 
 uint32_t ProxyD3D11Device9::OnWindowDeactivated()
 {
+	mc::input::RawInputThread::Instance().SetAppActive(false);
 	return m_presenter.NotifyDeactivated();
 }
 
 void ProxyD3D11Device9::OnFullscreenDeactivated()
 {
-	if (m_presenter.IsAppActive())
+	if (m_presenter.IsAppActive()) {
+		mc::input::RawInputThread::Instance().SetAppActive(false);
 		m_presenter.NotifyDeactivated();
+	}
 	if (m_presenter.IsExclusiveFullscreen()) m_presenter.SyncExclusiveFullscreenMain(true, true);
 	if (m_displayModeChanged) {
 		const char *dev = m_dispDevice[0] ? m_dispDevice : nullptr;
