@@ -296,6 +296,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 			D3D11_TEXTURE2D_DESC td{}; mt->GetDesc(&td); mt->Release();
 			mainW = td.Width; mainH = td.Height;
 			info.mainIsMsaa = (td.SampleDesc.Count > 1u && td.Format == DXGI_FORMAT_B8G8R8A8_UNORM && td.MipLevels == 1u && td.ArraySize == 1u);
+			info.mainSampleCount = info.mainIsMsaa ? td.SampleDesc.Count : 1u;
 		}
 	}
 	auto isPersp3d = [](const D3DMATRIX &m) { return fabsf(m._34) > 0.5f && fabsf(m._44) < 0.5f; };

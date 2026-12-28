@@ -1082,6 +1082,7 @@ void D3D11Executor::ClearBoundTargets()
 	m_curRtW              = 0u;
 	m_curRtH              = 0u;
 	m_curRtIsMsaa         = false;
+	m_curRtSampleCount    = 1u;
 	m_lastResolvedMainSrv = nullptr;
 	if (m_ctx) m_ctx->OMSetRenderTargets(0u, nullptr, nullptr);
 }

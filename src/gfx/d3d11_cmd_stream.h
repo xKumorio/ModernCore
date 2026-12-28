@@ -683,6 +683,7 @@ private:
 		bool             bindsMainAsSrv = false, replayBindsMainAsSrv = false;
 		bool             reusesOffscreenRt = false, smallOffReuseOk = false;
 		bool             has3dAoWorld = false, mainIsMsaa = false, hasUnsafeDynamicPreDraw = false;
+		uint32_t         mainSampleCount = 1u;
 		uint32_t         last3dAoCmdOff = UINT32_MAX, msaa2dStartOff = UINT32_MAX;
 		D3DMATRIX        last3dProj{}; float last3dFogEnd = 0.0f;
 		uint32_t         liveStretchOffs[16] = {}, liveStretchCount = 0; // 0xFFFFFFFFu = overflow
@@ -1150,6 +1151,7 @@ private:
 	uint32_t                  m_replayClDrawCalls = 0u, m_replayClHudSaved = 0u;
 	ID3D11RenderTargetView   *m_replayClRtv = nullptr;
 	bool                      m_replayClDirectBb = false, m_replayClUsedMsaa2d = false, m_replayClOverwritesMain = true, m_replayClReusesOffRt = false, m_replayClBindsMain = false, m_curRtIsMsaa = false;
+	uint32_t                  m_curRtSampleCount = 1u;
 	std::vector<VsFrameSlotDesc> m_clVsFrameSlots;
 	uint32_t                     m_clVsFrameSlotCount = 0u, m_clPassMotionSlotCount = 0u;
 	PassMotionSlotDesc           m_clPassMotionSlots[1024]{};
