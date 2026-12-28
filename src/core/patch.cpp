@@ -8,6 +8,7 @@
 #include "pe_iat_bounds.h"
 #include "site_chain_policy.h"
 #include "site_owner.h"
+#include "trampoline_owner.h"
 
 #include <atomic>
 #include <ctype.h>
@@ -35,6 +36,10 @@ bool ClaimSiteNote(uintptr_t site)
 void NameAddr(uintptr_t addr, char *out, size_t cap)
 {
 	AppendModForAddr(out, cap, addr);
+	// An allocated trampoline is in no module, so the plain lookup prints "(?)" and the reader cannot
+	// tell which plugin owns the site. Name the module that jumps there instead.
+	if (strstr(out, "(?)") && NameTrampolineOwner(addr, out, cap))
+		return;
 }
 
 using RaiseExceptionFn = void(WINAPI *)(DWORD, DWORD, DWORD, const ULONG_PTR *);

@@ -42,6 +42,10 @@ const char *PendingCrashPath() { return g_testPendingPath; }
 const wchar_t *LogPathW()      { return L""; }
 const wchar_t *PrevLogPathW()  { return L""; }
 
+// patch.cpp asks who owns a site it could not name; the host test has no loaded client to scan, so
+// the answer is "not found", same as the real code when the scan comes back empty.
+bool NameTrampolineOwner(uintptr_t, char *, size_t) { return false; }
+
 void IssueReportNotifyCrashImmediate(const char *summary)
 {
 	g_crashNotifyCount.fetch_add(1, std::memory_order_acq_rel);
