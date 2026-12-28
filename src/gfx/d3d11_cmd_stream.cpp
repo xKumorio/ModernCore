@@ -2,6 +2,7 @@
 #include "d3d11_cmd_stream.h"
 #include "d3d_util.h"
 #include "stretch_liveness_policy.h"
+#include "exec_cmd_budget.h"
 #include "../core/config.h"
 #include "../core/debug_diag.h"
 #include "../core/debug_session.h"
@@ -9,6 +10,7 @@
 #include "../core/log.h"
 #include "../core/stall_progress.h"
 #include <algorithm>
+#include <stdio.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +19,63 @@ namespace mc::gfx {
 
 namespace {
 constexpr uint32_t kMaxFanTris = 16384u;
+
+// Only ever called for the three busiest ops of a slow frame, so the switch costs nothing.
+const char *CmdOpName(uint8_t op)
+{
+	switch (static_cast<CmdOp>(op)) {
+	case CmdOp::UploadBuffer: return "UploadBuffer";
+	case CmdOp::UploadTex2D: return "UploadTex2D";
+	case CmdOp::GenerateMips: return "GenerateMips";
+	case CmdOp::ResetState: return "ResetState";
+	case CmdOp::SyncPodState: return "SyncPodState";
+	case CmdOp::SetTargets: return "SetTargets";
+	case CmdOp::SetViewport: return "SetViewport";
+	case CmdOp::SetScissor: return "SetScissor";
+	case CmdOp::Clear: return "Clear";
+	case CmdOp::StretchRect: return "StretchRect";
+	case CmdOp::SetRS: return "SetRS";
+	case CmdOp::SetTSS: return "SetTSS";
+	case CmdOp::SetSampler: return "SetSampler";
+	case CmdOp::SetTexture: return "SetTexture";
+	case CmdOp::SetTransform: return "SetTransform";
+	case CmdOp::SetMaterial: return "SetMaterial";
+	case CmdOp::SetLight: return "SetLight";
+	case CmdOp::LightEnable: return "LightEnable";
+	case CmdOp::SetVS: return "SetVS";
+	case CmdOp::SetPS: return "SetPS";
+	case CmdOp::SetVSConstF: return "SetVSConstF";
+	case CmdOp::SetPSConstF: return "SetPSConstF";
+	case CmdOp::SetVSConstB: return "SetVSConstB";
+	case CmdOp::SetPSConstB: return "SetPSConstB";
+	case CmdOp::SetVSConstI: return "SetVSConstI";
+	case CmdOp::SetPSConstI: return "SetPSConstI";
+	case CmdOp::SetStream: return "SetStream";
+	case CmdOp::SetStreamFreq: return "SetStreamFreq";
+	case CmdOp::SetIndices: return "SetIndices";
+	case CmdOp::SetVDecl: return "SetVDecl";
+	case CmdOp::SetFvf: return "SetFvf";
+	case CmdOp::DrawPrim: return "DrawPrim";
+	case CmdOp::DrawIndexed: return "DrawIndexed";
+	case CmdOp::DrawUP: return "DrawUP";
+	case CmdOp::DrawIndexedUP: return "DrawIndexedUP";
+	case CmdOp::RetainedUploadVerts: return "RetainedUploadVerts";
+	case CmdOp::RetainedUploadIndices: return "RetainedUploadIndices";
+	case CmdOp::RetainedUploadSkinnedVerts: return "RetainedUploadSkinnedVerts";
+	case CmdOp::RetainedUploadSkinnedIndices: return "RetainedUploadSkinnedIndices";
+	case CmdOp::RetainedBatch: return "RetainedBatch";
+	case CmdOp::RetainedSkinnedBatch: return "RetainedSkinnedBatch";
+	case CmdOp::RetainedIm3DBatch: return "RetainedIm3DBatch";
+	case CmdOp::RetainedEvictTex: return "RetainedEvictTex";
+	case CmdOp::RetainedTrimPools: return "RetainedTrimPools";
+	case CmdOp::RetainedUploadMotion: return "RetainedUploadMotion";
+	case CmdOp::SetPassthroughMotion: return "SetPassthroughMotion";
+	case CmdOp::WorldTextBatch: return "WorldTextBatch";
+	case CmdOp::SetRadarTransform: return "SetRadarTransform";
+	case CmdOp::World2DAnchors: return "World2DAnchors";
+	}
+	return "?";
+}
 } // namespace
 
 // -----------------------------------------------------------------------------
@@ -100,6 +159,12 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 	uint64_t qUpBuf = 0, qUpTex = 0, qRetUp = 0, qRetR = 0, qRetS = 0, qRetI = 0, qRetW = 0;
 	uint32_t cUpBuf = 0, cUpTex = 0, cRetUp = 0;
 	if (profExec) QueryPerformanceCounter(&exT0);
+	// A QPC pair around every command is only affordable while a debug session is recording, which is
+	// also the only time EXEC_SLOW reaches the log.
+	const bool profCmd = profExec && IsDebugSessionActive();
+	ExecCmdBudget cmdBudget;
+	uint8_t cmdOpCur = 0u;
+	int64_t cmdQpcAt = 0;
 	ID3D11Resource *mainColorRes = nullptr;
 	MainTargetInfo mtInfo{};
 	bool mtHit = false;
@@ -263,6 +328,14 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 		const auto *hdr = reinterpret_cast<const CmdHeader *>(p);
 		if (hdr->size < sizeof(CmdHeader) || p + hdr->size > end)
 			break;
+		if (profCmd) {
+			LARGE_INTEGER cmdNow{};
+			QueryPerformanceCounter(&cmdNow);
+			if (cmdQpcAt != 0)
+				cmdBudget.Add(cmdOpCur, static_cast<uint64_t>(cmdNow.QuadPart - cmdQpcAt));
+			cmdOpCur = static_cast<uint8_t>(hdr->op);
+			cmdQpcAt  = cmdNow.QuadPart;
+		}
 		const void *pay = hdr + 1;
 		const uint32_t cmdOff = static_cast<uint32_t>(p - cmdStart);
 		if (isReplay && mtInfo.smallOffReuseOk && smallOffEvCur < m_smallOffEvCnt && m_smallOffEvs[smallOffEvCur].cmdOff <= cmdOff)
@@ -1037,6 +1110,11 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 		}
 		p += hdr->size;
 	}
+	if (profCmd && cmdQpcAt != 0) {
+		LARGE_INTEGER cmdTail{};
+		QueryPerformanceCounter(&cmdTail);
+		cmdBudget.Add(cmdOpCur, static_cast<uint64_t>(cmdTail.QuadPart - cmdQpcAt));
+	}
 	if (wantRecordCl) {
 		const bool clOk = FinishReplayClRecordCtx(buf, mtInfo, savedImmCtx, savedImmCtx1, effectiveMainRtv, directToBb,
 		                                          msaa2dActive, liveViewOverride, projScale, radarDYaw, passDrawCnt,
@@ -1118,8 +1196,19 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 				static DWORD s_lastSlowLogMs = 0; const DWORD nowMs = GetTickCount();
 				if (tot >= 8.0 && nowMs - s_lastSlowLogMs >= 1000u) {
 					s_lastSlowLogMs = nowMs;
-					LogInfo("EXEC_SLOW: total=%.1fms upBuf=%.1fms(%u) upTex=%.1fms(%u) retUp=%.1fms(%u) retDr=%.1fms(r=%.1f s=%.1f i=%.1f w=%.1f) other=%.1fms pass=%u cmds=%u arena=%zuKB",
-					        tot, mUb, cUpBuf, mUt, cUpTex, mRu, cRetUp, mRd, qRetR * inv, qRetS * inv, qRetI * inv, qRetW * inv, tot - (mUb + mUt + mRu + mRd), passDrawCnt, cmdLoopIter, buf.ArenaBytes() / 1024u);
+					// "other" is what the four buckets above could not attribute; the per-op split says
+					// which command was inside it, which is the only part a reader can act on.
+					char topOps[128] = "n/a";
+					ExecCmdCost top[3]{};
+					const size_t nTop = cmdBudget.Busiest(top);
+					if (nTop > 0u) {
+						_snprintf_s(topOps, _TRUNCATE, "%s:%.1fms(%u) %s:%.1fms(%u) %s:%.1fms(%u)",
+						            CmdOpName(static_cast<uint8_t>(top[0].op)), static_cast<double>(top[0].qpc) * inv, top[0].count,
+						            nTop > 1u ? CmdOpName(static_cast<uint8_t>(top[1].op)) : "-", nTop > 1u ? static_cast<double>(top[1].qpc) * inv : 0.0, nTop > 1u ? top[1].count : 0u,
+						            nTop > 2u ? CmdOpName(static_cast<uint8_t>(top[2].op)) : "-", nTop > 2u ? static_cast<double>(top[2].qpc) * inv : 0.0, nTop > 2u ? top[2].count : 0u);
+					}
+					LogInfo("EXEC_SLOW: total=%.1fms upBuf=%.1fms(%u) upTex=%.1fms(%u) retUp=%.1fms(%u) retDr=%.1fms(r=%.1f s=%.1f i=%.1f w=%.1f) other=%.1fms pass=%u cmds=%u arena=%zuKB | cmdTop=%s",
+					        tot, mUb, cUpBuf, mUt, cUpTex, mRu, cRetUp, mRd, qRetR * inv, qRetS * inv, qRetI * inv, qRetW * inv, tot - (mUb + mUt + mRu + mRd), passDrawCnt, cmdLoopIter, buf.ArenaBytes() / 1024u, topOps);
 				}
 			}
 		}
