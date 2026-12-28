@@ -233,6 +233,7 @@ bool D11Texture9::RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ct
 	if (m_tex)     { m_tex->Release();     m_tex     = nullptr; }
 	m_poolable = false;
 	if (!dev) return false;
+	DrainTextureBackupAsync();
 	const bool isRT = (m_usage & D3DUSAGE_RENDERTARGET) != 0;
 	const FormatInfo fi = GetFormatInfo(m_fmt, isRT, m_w, m_h);
 	D3D11_TEXTURE2D_DESC td{};
@@ -370,6 +371,7 @@ bool D11CubeTexture9::RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext
 	if (m_srv) { m_srv->Release(); m_srv = nullptr; }
 	if (m_tex) { m_tex->Release(); m_tex = nullptr; }
 	if (!dev) return false;
+	DrainTextureBackupAsync();
 	const bool isRT = (m_usage & D3DUSAGE_RENDERTARGET) != 0;
 	const FormatInfo fi = GetFormatInfo(m_fmt, isRT, m_edge, m_edge);
 	D3D11_TEXTURE2D_DESC td{};

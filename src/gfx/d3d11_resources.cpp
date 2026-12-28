@@ -723,8 +723,10 @@ bool D11Surface9::TryTrimCpuBufIfTransient(bool forceDrop)
 	}
 	m_trimQueued = false;
 	if ((m_desc.Usage & D3DUSAGE_DYNAMIC) == 0 && !m_isMainBB && !m_keepCpuBuf) {
-		SaveBackup();
-		m_cpuBuf.clear();
+		if (forceDrop || !TrySaveBackupAsync()) {
+			SaveBackup();
+			m_cpuBuf.clear();
+		}
 	}
 	return true;
 }
@@ -734,6 +736,34 @@ void D11Surface9::SaveBackup()
 	// A saved copy is dropped on every write, so a valid one still matches the buffer.
 	if (m_uploadedOnce && !m_gpuWritten && !m_cpuBuf.empty() && !m_backup.Valid() && (m_ownerTex || m_ownerCube) && TextureBackupEnabled())
 		StoreTextureBackup(m_backup, m_cpuBuf.data(), m_cpuBuf.size());
+}
+
+bool D11Surface9::TrySaveBackupAsync()
+{
+	if (!m_uploadedOnce || m_gpuWritten || m_cpuBuf.empty() || m_backup.Valid() ||
+	    (!m_ownerTex && !m_ownerCube) || !TextureBackupEnabled())
+		return false;
+	auto *blk = m_cpuBuf.retainShare();
+	if (!blk) return false;
+	AddRefPrivate();
+	AsyncTextureBackupJob job{};
+	job.dst          = &m_backup;
+	job.gen          = &m_backupGen;
+	job.expectedGen  = m_backupGen.load(std::memory_order_acquire);
+	job.data         = blk->ptr;
+	job.bytes        = blk->sz;
+	job.dataToken    = blk;
+	job.releaseData  = [](void *p) { static_cast<RawByteBuf::SharedBlock *>(p)->Release(); };
+	job.owner        = this;
+	job.releaseOwner = [](void *p) { static_cast<D11Surface9 *>(p)->ReleasePrivate(); };
+	job.kind         = TextureBackupKind::Texture;
+	if (!QueueTextureBackupAsync(job)) {
+		blk->Release();
+		ReleasePrivate();
+		return false;
+	}
+	m_cpuBuf.clear();
+	return true;
 }
 
 HRESULT STDMETHODCALLTYPE D11Surface9::LockRect(D3DLOCKED_RECT *pLockedRect, CONST RECT *pRect, DWORD Flags)

@@ -366,7 +366,12 @@ public:
 	[[nodiscard]] bool EnsureCpuBuf(bool zeroInit = false);
 	bool TryTrimCpuBufIfTransient(bool forceDrop = false);
 	void SaveBackup();
-	void DropBackup() { FreeTextureBackup(m_backup); } // The GPU copy changed, the saved pixels are stale.
+	bool TrySaveBackupAsync();
+	void DropBackup()
+	{
+		m_backupGen.fetch_add(1u, std::memory_order_acq_rel);
+		FreeTextureBackup(m_backup);
+	} // The GPU copy changed, the saved pixels are stale.
 	const TextureBackup &Backup() const { return m_backup; }
 	ID3D11RenderTargetView *EnsureRtv();
 
@@ -443,6 +448,7 @@ private:
 	RECT                      m_lockRect{};
 	RawByteBuf                m_cpuBuf;
 	TextureBackup             m_backup;
+	std::atomic<uint32_t>     m_backupGen{ 0u };
 	std::atomic<uint32_t>     m_inflightUploads{ 0u };
 	std::atomic<uint32_t>     m_locked{ 0u }; // [Atomic: SimThread->Any] guards m_cpuBuf against UAF trim while locked
 	int                       m_cpuPitch = 0;

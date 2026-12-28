@@ -92,4 +92,23 @@ void FreeTextureBackup(TextureBackup &backup);
 size_t TextureBackupReservedBytes();
 uint64_t TextureBackupMapViewCount();
 
+struct AsyncTextureBackupJob {
+	TextureBackup         *dst           = nullptr;
+	std::atomic<uint32_t> *gen           = nullptr;
+	uint32_t               expectedGen   = 0u;
+	const void            *data          = nullptr;
+	size_t                 bytes         = 0u;
+	void                  *dataToken     = nullptr;
+	void                 (*releaseData)(void *)  = nullptr;
+	void                  *owner         = nullptr;
+	void                 (*releaseOwner)(void *) = nullptr;
+	TextureBackupKind      kind          = TextureBackupKind::Texture;
+};
+
+// Queues a pagefile texture backup off SimThread when in-flight bytes fit in maxQueueBytes.
+// Returns true if queued (worker owns dataToken/owner release); false leaves caller responsible.
+bool QueueTextureBackupAsync(const AsyncTextureBackupJob &job, size_t maxQueueBytes = 24u * 1024u * 1024u);
+void DrainTextureBackupAsync();
+void ShutdownTextureBackupAsync();
+
 } // namespace mc::gfx

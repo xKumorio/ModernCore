@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <bit>
+#include <deque>
 #include <string.h>
 #include <vector>
 #include <windows.h>
@@ -311,6 +312,165 @@ uint64_t TextureBackupMapViewCount()
 	const uint64_t count = g_mapViewCount;
 	ReleaseSRWLockShared(&g_lock);
 	return count;
+}
+
+namespace {
+
+SRWLOCK                            g_asyncLock = SRWLOCK_INIT;
+std::deque<AsyncTextureBackupJob>  g_asyncQueue;
+size_t                             g_asyncBytes = 0u;
+std::atomic<uint32_t>              g_asyncPending{ 0u };
+PTP_WORK                           g_asyncWork = nullptr;
+bool                               g_asyncScheduled = false;
+bool                               g_asyncShuttingDown = false;
+
+bool StoreTextureBackupChecked(TextureBackup &backup, const std::atomic<uint32_t> *gen, uint32_t expectedGen,
+                               const void *data, size_t bytes, TextureBackupKind kind)
+{
+	if (!data || bytes == 0u || bytes > kChunkBytes) return false;
+	if (gen && gen->load(std::memory_order_acquire) != expectedGen) return false;
+	LARGE_INTEGER start{}, end{};
+	QueryPerformanceCounter(&start);
+	const uint32_t size = static_cast<uint32_t>(bytes);
+	uint32_t capacity = 0u;
+	const uint32_t cls = QuantizeBackupClass(size, capacity);
+	const uint8_t ki = static_cast<uint8_t>(kind);
+	bool ok = false, warn = false, report = false;
+	uint32_t poolChunks = 0u;
+	StoreCost cost{};
+	WithSrwExclusiveSeh(&g_lock, [&] {
+		if (gen && gen->load(std::memory_order_acquire) != expectedGen) return;
+		g_everStored.store(true, std::memory_order_release);
+		const bool samePool = backup.Valid() && backup.chunk < g_chunkCount && g_chunkKind[backup.chunk] == ki;
+		if (!samePool || backup.capacity != capacity) FreeLocked(backup);
+		ok = backup.Valid() || AllocLocked(backup, capacity, cls, kind);
+		if (ok) {
+			uint8_t *view = MapChunkLocked(backup.chunk);
+			if (view) {
+				memcpy(view + backup.offset, data, size);
+				backup.size = size;
+			} else {
+				FreeLocked(backup);
+				ok = false;
+			}
+		}
+		PoolState &pool = g_pools[ki];
+		warn = !ok && !pool.warned;
+		if (warn) pool.warned = true;
+		poolChunks = pool.chunkCount;
+		QueryPerformanceCounter(&end);
+		const int64_t ticks = end.QuadPart - start.QuadPart;
+		++g_cost.count;
+		g_cost.bytes += ok ? size : 0u;
+		g_cost.ticks += ticks;
+		if (ticks > g_cost.worst) g_cost.worst = ticks;
+		cost = g_cost;
+		report = cost.count == cost.reportAt;
+		if (report) g_cost.reportAt *= 4u;
+	});
+	if (report) {
+		LARGE_INTEGER freq{};
+		QueryPerformanceFrequency(&freq);
+		const double ms = 1000.0 / static_cast<double>(freq.QuadPart);
+		LogInfo("TextureBackup: saved %u levels, %.1f MB in %.2f ms, slowest %.3f ms", cost.count,
+		        static_cast<double>(cost.bytes) / 1048576.0, static_cast<double>(cost.ticks) * ms,
+		        static_cast<double>(cost.worst) * ms);
+	}
+	if (warn) {
+		LogWarn("TextureBackup: no room for %s after %u MB, further %s are not saved",
+		        kind == TextureBackupKind::Buffer ? "buffers" : "textures",
+		        poolChunks * (kChunkBytes >> 20),
+		        kind == TextureBackupKind::Buffer ? "buffers" : "textures");
+	}
+	return ok;
+}
+
+VOID CALLBACK AsyncBackupWorker(PTP_CALLBACK_INSTANCE, PVOID, PTP_WORK)
+{
+	for (;;) {
+		AsyncTextureBackupJob job{};
+		AcquireSRWLockExclusive(&g_asyncLock);
+		if (g_asyncQueue.empty()) {
+			g_asyncScheduled = false;
+			ReleaseSRWLockExclusive(&g_asyncLock);
+			return;
+		}
+		job = g_asyncQueue.front();
+		g_asyncQueue.pop_front();
+		ReleaseSRWLockExclusive(&g_asyncLock);
+
+		if (job.dst && job.data && job.bytes > 0u)
+			StoreTextureBackupChecked(*job.dst, job.gen, job.expectedGen, job.data, job.bytes, job.kind);
+
+		if (job.releaseData && job.dataToken)   job.releaseData(job.dataToken);
+		if (job.releaseOwner && job.owner)      job.releaseOwner(job.owner);
+
+		AcquireSRWLockExclusive(&g_asyncLock);
+		g_asyncBytes = (g_asyncBytes >= job.bytes) ? (g_asyncBytes - job.bytes) : 0u;
+		g_asyncPending.fetch_sub(1u, std::memory_order_release);
+		ReleaseSRWLockExclusive(&g_asyncLock);
+	}
+}
+
+void DrainOrShutdownAsync(bool closeWork)
+{
+	if (!closeWork && g_asyncPending.load(std::memory_order_acquire) == 0u)
+		return;
+	AcquireSRWLockExclusive(&g_asyncLock);
+	if (closeWork) g_asyncShuttingDown = true;
+	PTP_WORK w = g_asyncWork;
+	if (closeWork) g_asyncWork = nullptr;
+	ReleaseSRWLockExclusive(&g_asyncLock);
+
+	if (w) {
+		WaitForThreadpoolWorkCallbacks(w, FALSE);
+		if (closeWork) CloseThreadpoolWork(w);
+	}
+	if (closeWork) {
+		AcquireSRWLockExclusive(&g_asyncLock);
+		g_asyncShuttingDown = false;
+		g_asyncScheduled = false;
+		ReleaseSRWLockExclusive(&g_asyncLock);
+	}
+}
+
+} // namespace
+
+bool QueueTextureBackupAsync(const AsyncTextureBackupJob &job, size_t maxQueueBytes)
+{
+	if (!job.dst || !job.data || job.bytes == 0u || job.bytes > kChunkBytes || maxQueueBytes == 0u)
+		return false;
+	AcquireSRWLockExclusive(&g_asyncLock);
+	if (g_asyncShuttingDown || g_asyncBytes + job.bytes > maxQueueBytes) {
+		ReleaseSRWLockExclusive(&g_asyncLock);
+		return false;
+	}
+	if (!g_asyncWork) {
+		g_asyncWork = CreateThreadpoolWork(&AsyncBackupWorker, nullptr, nullptr);
+		if (!g_asyncWork) {
+			ReleaseSRWLockExclusive(&g_asyncLock);
+			return false;
+		}
+	}
+	g_asyncQueue.push_back(job);
+	g_asyncBytes += job.bytes;
+	g_asyncPending.fetch_add(1u, std::memory_order_release);
+	if (!g_asyncScheduled) {
+		g_asyncScheduled = true;
+		SubmitThreadpoolWork(g_asyncWork);
+	}
+	ReleaseSRWLockExclusive(&g_asyncLock);
+	return true;
+}
+
+void DrainTextureBackupAsync()
+{
+	DrainOrShutdownAsync(false);
+}
+
+void ShutdownTextureBackupAsync()
+{
+	DrainOrShutdownAsync(true);
 }
 
 } // namespace mc::gfx

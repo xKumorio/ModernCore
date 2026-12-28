@@ -55,6 +55,7 @@ ProxyD3D11Device9::~ProxyD3D11Device9()
 	m_presenter.Drain();
 	DiscardAsyncUploads();
 	FlushPendingCpuTrims(0);
+	ShutdownTextureBackupAsync();
 	if (m_recordingSb) { m_recordingSb->Release(); m_recordingSb = nullptr; }
 	for (int i = 0; i < kSamplerCount; ++i) m_tex[i] = nullptr;
 	for (int i = 0; i < 4; ++i) m_vb[i]  = nullptr;
@@ -178,15 +179,15 @@ bool ProxyD3D11Device9::StartMapTextureReserve()
 	const uint32_t vramMb   = m_presenter.AdapterVramMb();
 	const uint32_t sharedMb = m_presenter.AdapterSharedMb();
 	const bool isUmaIgpu    = (vramMb <= 512u && sharedMb >= 2048u);
-	const unsigned pages    = (vramMb >= 3072u) ? 5120u : ((vramMb >= 2048u || (isUmaIgpu && sharedMb >= 3072u)) ? 1024u : 512u); // 320/64/32 MiB
+	const unsigned pages    = (vramMb >= 3072u) ? 5120u : ((isUmaIgpu && sharedMb >= 3072u) ? 2048u : ((vramMb >= 2048u) ? 1024u : 512u)); // 320/128/64/32 MiB
 	const unsigned maxDim   = (vramMb >= 3072u) ? 1024u : 512u;
 	const bool ok = MapTextureReserve::Supported(dev, SentinelEnv().hasArizona || SentinelEnv().hasEvolve,
 	                                             m_presenter.IsVirtualGpu(), vramMb, sharedMb) &&
 	                m_mapReserve.Start(dev, pages, MapTextureReserve::kMaxBins, maxDim);
 	if (ok && SentinelEnv().hasArizona && (vramMb >= 3072u || (isUmaIgpu && sharedMb >= 3072u))) {
 		// Pre-seed Arizona's top cold-arrival compressed map/crowd tile shapes (164 MiB on 3GB+ discrete,
-		// 50.5 MiB compact set on UMA iGPUs like Intel Iris Xe 128MB+3.5GB shared, #258/#469/#497711/#498529);
-		// filled asynchronously on the background worker at boot and auto-reclaimed if unused.
+		// 100.5 MiB set on UMA iGPUs with >=3GB shared like Intel Iris Xe to absorb 485-633 tile bursts,
+		// #258/#469/#516784); filled asynchronously at boot and auto-reclaimed if unused.
 		auto seedBc = [&](UINT w, UINT h, DXGI_FORMAT fmt, unsigned count) {
 			D3D11_TEXTURE2D_DESC td{};
 			td.Width = w; td.Height = h; td.MipLevels = 1u; td.ArraySize = 1u;
@@ -201,9 +202,9 @@ bool ProxyD3D11Device9::StartMapTextureReserve()
 			seedBc(256u, 256u, DXGI_FORMAT_BC3_UNORM, 64u);
 			seedBc(128u, 128u, DXGI_FORMAT_BC1_UNORM, 128u);
 		} else {
-			seedBc(512u, 512u, DXGI_FORMAT_BC1_UNORM, 320u);
-			seedBc(512u, 512u, DXGI_FORMAT_BC3_UNORM, 32u);
-			seedBc(256u, 256u, DXGI_FORMAT_BC1_UNORM, 64u);
+			seedBc(512u, 512u, DXGI_FORMAT_BC1_UNORM, 640u);
+			seedBc(512u, 512u, DXGI_FORMAT_BC3_UNORM, 64u);
+			seedBc(256u, 256u, DXGI_FORMAT_BC1_UNORM, 128u);
 			seedBc(128u, 128u, DXGI_FORMAT_BC1_UNORM, 64u);
 		}
 	}

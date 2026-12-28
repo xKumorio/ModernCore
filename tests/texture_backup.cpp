@@ -345,9 +345,52 @@ int main()
 	Attach(Fixture{}, *dev, warp, cmd);
 
 	TestFormat(*dev, warp, ctx, { D3DFMT_DXT1, 8u }, "DXT1");
+	// Async backup path (TryTrimCpuBufIfTransient(false) -> off-SimThread pagefile write + gen invalidation, #469/#516784).
+	{
+		mc::g_cfg.textureBackup = true;
+		const Case c{ D3DFMT_DXT1, 8u };
+		D11Texture9 *asyncTex = Create(*dev, c, 77u);
+		bool trimmed = asyncTex != nullptr;
+		for (UINT level = 0; trimmed && level < kLevels; ++level) {
+			IDirect3DSurface9 *surface = nullptr;
+			if (FAILED(asyncTex->GetSurfaceLevel(level, &surface))) { trimmed = false; break; }
+			auto *s = static_cast<D11Surface9 *>(surface);
+			trimmed &= s->TryTrimCpuBufIfTransient(false) && s->CpuBuf().empty();
+			surface->Release();
+		}
+		Check(trimmed, "async transient trim detaches CPU buffers immediately");
+		Check(asyncTex && Lose(asyncTex, warp, ctx) && GpuHolds(warp, ctx, asyncTex->D3DTex(), c, 77u),
+		      "device loss drains async backups and restores exact pixels (#469)");
+		if (asyncTex) asyncTex->Release();
+
+		// Stale async job whose surface was modified/dropped before completion must not resurrect old backup.
+		D11Texture9 *dropTex = Create(*dev, c, 19u);
+		if (dropTex) {
+			IDirect3DSurface9 *surface = nullptr;
+			if (SUCCEEDED(dropTex->GetSurfaceLevel(0, &surface))) {
+				auto *s = static_cast<D11Surface9 *>(surface);
+				Check(s->TryTrimCpuBufIfTransient(false), "queue async backup before drop");
+				s->DropBackup();
+				DrainTextureBackupAsync();
+				Check(!s->Backup().Valid(), "DropBackup generation guard prevents stale async write");
+				surface->Release();
+			}
+			dropTex->Release();
+		}
+		// Queue byte cap rejects oversized jobs cleanly.
+		TextureBackup dummy{};
+		std::atomic<uint32_t> dummyGen{ 0u };
+		uint8_t tiny[64]{};
+		AsyncTextureBackupJob capped{};
+		capped.dst = &dummy; capped.gen = &dummyGen; capped.expectedGen = 0u;
+		capped.data = tiny; capped.bytes = sizeof(tiny);
+		Check(!QueueTextureBackupAsync(capped, 16u), "async backup queue enforces maxQueueBytes cap");
+		mc::g_cfg.textureBackup = false;
+	}
 	TestStorage();
 	TestRace();
 	MeasureStore();
+	ShutdownTextureBackupAsync();
 
 	cmd->ReleaseRetained();
 	Attach(Fixture{}, *dev, nullptr, nullptr);
