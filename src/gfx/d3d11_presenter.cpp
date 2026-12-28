@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../core/thread_name.h"
 
 namespace mc::gfx {
 
@@ -687,6 +688,7 @@ void D3D11Presenter::OnRenderThreadCrash(DWORD exCode)
 
 DWORD WINAPI D3D11Presenter::ThreadEntry(LPVOID param)
 {
+	mc::NameThread("ModernCore:Render");
 	auto *self = static_cast<D3D11Presenter *>(param);
 	__try {
 		self->ThreadLoop();

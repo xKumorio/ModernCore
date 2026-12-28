@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <windows.h>
+#include "thread_name.h"
 
 namespace mc {
 
@@ -419,6 +420,7 @@ bool CaptureThreadContextSafe(HANDLE hThread, CONTEXT &outCtx)
 
 DWORD WINAPI HangWatchdogProc(LPVOID param)
 {
+	NameThread("ModernCore:Watchdog");
 	auto *ctx = static_cast<HangWatchdogCtx *>(param);
 	if (!ctx) return 0;
 	HangWatchdogWindow window;

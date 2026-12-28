@@ -13,6 +13,7 @@
 #include <windows.h>
 #include <psapi.h>
 #include <tlhelp32.h>
+#include "thread_name.h"
 
 namespace mc {
 
@@ -285,6 +286,7 @@ void CopyMainLog()
 
 DWORD WINAPI WriterThread(LPVOID module)
 {
+	NameThread("ModernCore:LogWriter");
 	Sampler sampler;
 	if (!g_appendOnly) CopyMainLog();
 	sampler.System();
