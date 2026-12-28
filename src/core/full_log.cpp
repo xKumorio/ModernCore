@@ -14,6 +14,7 @@
 #include <psapi.h>
 #include <tlhelp32.h>
 #include "thread_name.h"
+#include "text_conv.h"
 
 namespace mc {
 
@@ -225,7 +226,11 @@ public:
 		me.dwSize = sizeof(me);
 		for (BOOL ok = Module32FirstW(snap, &me); ok; ok = Module32NextW(snap, &me)) {
 			Module m{ reinterpret_cast<uintptr_t>(me.modBaseAddr), me.modBaseSize, {} };
-			WideCharToMultiByte(CP_UTF8, 0, me.szModule, -1, m.name, static_cast<int>(sizeof(m.name)) - 1, nullptr, nullptr);
+			// Convert into room for the whole name and copy what fits: with -1 and sizeof - 1 as the
+			// destination a long name failed outright, and the MODULE diff reported it as nameless.
+			char utf8Name[MAX_PATH * 3]{};
+			if (mc::WideToCodePage(me.szModule, CP_UTF8, utf8Name, sizeof(utf8Name)))
+				_snprintf_s(m.name, sizeof(m.name), _TRUNCATE, "%s", utf8Name);
 			now.push_back(m);
 		}
 		CloseHandle(snap);

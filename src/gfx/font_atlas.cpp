@@ -7,6 +7,7 @@
 #include "../core/debug_session.h"
 #include "../core/log.h"
 #include "../core/patch.h"
+#include "../core/text_conv.h"
 
 #include <algorithm>
 #include <atomic>
@@ -991,11 +992,12 @@ HRESULT WINAPI hkCreateFontW(IDirect3DDevice9 *dev, INT h, UINT w, UINT weight, 
 template <size_t Slot>
 HRESULT WINAPI hkCreateFontIndirectA(IDirect3DDevice9 *dev, const D3DXFontDescA *desc, ID3DXFontRaw **pp)
 {
-	wchar_t faceW[32]{};
-	if (desc) {
-		MultiByteToWideChar(CP_ACP, 0, desc->FaceName, -1, faceW, 32);
-		faceW[31] = L'\0';
-	}
+	// LF_FACESIZE bytes of ANSI never need more than LF_FACESIZE wide units, but the terminating null
+	// does not fit in a 32-unit buffer: passing -1 there made the call fail and left the name empty, and
+	// an empty face name means the driver picks the default font without a word in the log.
+	wchar_t faceW[64]{};
+	if (desc)
+		CodePageToWide(desc->FaceName, CP_ACP, faceW, 64);
 	const bool fromSamp = desc && IsCallerSampDll(g_hookedFontMods[Slot], _ReturnAddress(), _AddressOfReturnAddress());
 	const bool bypass   = (!g_cfg.fontAtlas && !fromSamp) ||
 	                      (desc && (desc->CharSet == SYMBOL_CHARSET || _strnicmp(desc->FaceName, "GTAWEAP", 7) == 0));
