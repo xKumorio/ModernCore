@@ -71,7 +71,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 	if (onlyIfMissing && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES)
 		return;
 
-	char buf[8192]{};
+	char buf[16384]{};
 	int n = 0;
 	const Config ini = PersistentConfig();
 	if (g_cfg.language != 0u) {
