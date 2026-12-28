@@ -838,7 +838,8 @@ bool World2DReproj::TagIndexedDraw(ID3D11DeviceContext *ctx,
 }
 
 bool World2DReproj::MatchCurrentClusters(bool isRhw, bool scissorEn, const RECT &scissorRect,
-                                         float x, float y, float width, float height)
+                                         float x, float y, float width, float height,
+                                         bool isVertsOnly)
 {
 	if (m_clusters.empty()) return false;
 	const float cdx = m_simCamPos[0] - m_prevCamPos[0], cdy = m_simCamPos[1] - m_prevCamPos[1], cdz = m_simCamPos[2] - m_prevCamPos[2];
@@ -855,16 +856,17 @@ bool World2DReproj::MatchCurrentClusters(bool isRhw, bool scissorEn, const RECT 
 		if (cl.maxX < x || cl.minX > x + width || cl.maxY < y || cl.minY > y + height)
 			continue;
 		uint8_t provHud = 0u;
-		cl.anchorId = MatchClusterToAnchor(cl, isRhw, scissorEn, scissorRect, camMoved, m_prevCamPos, m_simCamPos, false, &provHud);
+		cl.anchorId = MatchClusterToAnchor(cl, isRhw, scissorEn, scissorRect, camMoved, m_prevCamPos, m_simCamPos, isVertsOnly, &provHud);
 		cl.pad = 0u;
 		if (m_currClusters.size() < 1024u)
 			m_currClusters.push_back({ 0.5f * (cl.minX + cl.maxX), 0.5f * (cl.minY + cl.maxY), cl.maxX - cl.minX, cl.maxY - cl.minY, cl.primCount, provHud });
 		else if (mc::IsDebugSessionActive())
-			mc::DebugSessionRecordW2dEvent(2u, isRhw, false, cl.minX, cl.minY, cl.maxX, cl.maxY, cl.primCount, 0u, 0u);
+			mc::DebugSessionRecordW2dEvent(2u, isRhw, isVertsOnly, cl.minX, cl.minY, cl.maxX, cl.maxY, cl.primCount, 0u, 0u);
 		if (cl.anchorId != 0u) anyMatched = true;
 		if (dumpW2d && ci < 16u)
-			mc::DebugDumpLine("    W2D_CL[%u] idx rhw=%d box=(%.0f..%.0f,%.0f..%.0f) p=%u anc=%u",
-			                  static_cast<unsigned>(ci), isRhw ? 1 : 0, cl.minX, cl.maxX, cl.minY, cl.maxY, cl.primCount, cl.anchorId);
+			mc::DebugDumpLine("    W2D_CL[%u] %s rhw=%d box=(%.0f..%.0f,%.0f..%.0f) p=%u anc=%u",
+			                  static_cast<unsigned>(ci), isVertsOnly ? "vOnly" : "idx", isRhw ? 1 : 0,
+			                  cl.minX, cl.maxX, cl.minY, cl.maxY, cl.primCount, cl.anchorId);
 	}
 	return anyMatched;
 }
@@ -1030,6 +1032,106 @@ bool World2DReproj::TagVertsOnlyDraw(ID3D11DeviceContext *ctx,
 	if (vCap < 3u) return false;
 	const float fVpX = static_cast<float>(vpX), fVpY = static_cast<float>(vpY);
 	const float fVpW = static_cast<float>(vpW), fVpH = static_cast<float>(vpH);
+	// Batched ID3DXSprite / FontAtlas glyph draws use a dynamic VB (4 verts/quad) + static quad IB
+	// (2 tris/quad), putting multiple players' nametags and HUD text in one DrawIndexedPrimitive.
+	// Cluster each 4-vertex quad spatially so every nametag binds its own anchor while HUD stays at 0.
+	if (vCap == primCount * 2u && (primCount & 1u) == 0u && (vCap % 4u) == 0u && vCap >= 8u) {
+		const uint32_t quadCount = vCap / 4u;
+		const float maxPrimW = 0.35f * fVpW, maxPrimH = 0.25f * fVpH;
+		m_clusters.clear();
+		m_primCluster.assign(quadCount, UINT32_MAX);
+		for (uint32_t q = 0u; q < quadCount; ++q) {
+			float qMinX = 1e30f, qMinY = 1e30f, qMaxX = -1e30f, qMaxY = -1e30f;
+			bool okQ = true;
+			for (uint32_t k = 0u; k < 4u; ++k) {
+				float x = 0.0f, y = 0.0f;
+				if (!ProjectVertex2D(vbData + static_cast<size_t>(q * 4u + k) * stride, isRhw, wvp, fVpX, fVpY, fVpW, fVpH, x, y)) { okQ = false; break; }
+				if (x < qMinX) qMinX = x; if (x > qMaxX) qMaxX = x;
+				if (y < qMinY) qMinY = y; if (y > qMaxY) qMaxY = y;
+			}
+			if (!okQ || (qMaxX - qMinX) > maxPrimW || (qMaxY - qMinY) > maxPrimH) continue;
+			if (qMaxX < fVpX - kClusterWidth || qMinX > fVpX + fVpW + kClusterWidth ||
+			    qMaxY < fVpY - kClusterHeight || qMinY > fVpY + fVpH + kClusterHeight) continue;
+			uint32_t assigned = UINT32_MAX;
+			const size_t cCnt = m_clusters.size();
+			const size_t cLo  = (cCnt > 32u) ? (cCnt - 32u) : 0u;
+			for (size_t ci = cCnt; ci > cLo; --ci) {
+				Cluster2D &cl = m_clusters[ci - 1u];
+				if (qMinX <= cl.maxX + 12.0f && qMaxX >= cl.minX - 12.0f &&
+				    qMinY <= cl.maxY + 8.0f && qMaxY >= cl.minY - 8.0f) {
+					const float nMinX = (std::min)(cl.minX, qMinX), nMaxX = (std::max)(cl.maxX, qMaxX);
+					const float nMinY = (std::min)(cl.minY, qMinY), nMaxY = (std::max)(cl.maxY, qMaxY);
+					if ((nMaxX - nMinX) <= kClusterWidth && (nMaxY - nMinY) <= kClusterHeight) {
+						cl.minX = nMinX; cl.maxX = nMaxX; cl.minY = nMinY; cl.maxY = nMaxY;
+						cl.primCount += 2u;
+						assigned = static_cast<uint32_t>(ci - 1u);
+						break;
+					}
+				}
+			}
+			if (assigned == UINT32_MAX && m_clusters.size() < 512u) {
+				assigned = static_cast<uint32_t>(m_clusters.size());
+				m_clusters.push_back({ qMinX, qMinY, qMaxX, qMaxY, 2u, 0u, 0u });
+			}
+			m_primCluster[q] = assigned;
+		}
+		if (m_clusters.size() > 1u) {
+			const size_t n = m_clusters.size();
+			std::vector<uint32_t> parent(n);
+			for (size_t i = 0u; i < n; ++i) parent[i] = static_cast<uint32_t>(i);
+			auto findRoot = [&](uint32_t x) {
+				while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+				return x;
+			};
+			for (size_t i = 0u; i < n; ++i) {
+				for (size_t j = i + 1u; j < n; ++j) {
+					const uint32_t ri = findRoot(static_cast<uint32_t>(i));
+					const uint32_t rj = findRoot(static_cast<uint32_t>(j));
+					if (ri == rj) continue;
+					Cluster2D &a = m_clusters[ri];
+					const Cluster2D &b = m_clusters[rj];
+					if (a.minX <= b.maxX + 4.0f && a.maxX >= b.minX - 4.0f &&
+					    a.minY <= b.maxY + 3.0f && a.maxY >= b.minY - 3.0f) {
+						const float nMinX = (std::min)(a.minX, b.minX), nMaxX = (std::max)(a.maxX, b.maxX);
+						const float nMinY = (std::min)(a.minY, b.minY), nMaxY = (std::max)(a.maxY, b.maxY);
+						if ((nMaxX - nMinX) <= kClusterWidth && (nMaxY - nMinY) <= kClusterHeight) {
+							a.minX = nMinX; a.maxX = nMaxX; a.minY = nMinY; a.maxY = nMaxY;
+							a.primCount += b.primCount;
+							parent[rj] = ri;
+						}
+					}
+				}
+			}
+			for (uint32_t &ci : m_primCluster) if (ci != UINT32_MAX) ci = findRoot(ci);
+			for (size_t i = 0u; i < n; ++i) if (findRoot(static_cast<uint32_t>(i)) != i) m_clusters[i].primCount = 0u;
+		}
+		if (!MatchCurrentClusters(isRhw, scissorEn, scissorRect, fVpX, fVpY, fVpW, fVpH, true))
+			return false;
+		uint16_t uniformAid = 0u;
+		bool allUniform = true;
+		for (uint32_t q = 0u; q < quadCount; ++q) {
+			const uint32_t ci = m_primCluster[q];
+			const uint16_t aid = (ci != UINT32_MAX) ? m_clusters[ci].anchorId : 0u;
+			if (aid == 0u) { allUniform = false; break; }
+			if (uniformAid == 0u) uniformAid = aid;
+			else if (uniformAid != aid) { allUniform = false; break; }
+		}
+		if (allUniform && uniformAid != 0u)
+			return TryUploadBroadcastTag(ctx, uniformAid, outTagBaseIdx);
+		m_scratchTags.assign(vCap, 0u);
+		for (uint32_t q = 0u; q < quadCount; ++q) {
+			const uint32_t ci = m_primCluster[q];
+			if (ci == UINT32_MAX) continue;
+			const uint16_t aid = m_clusters[ci].anchorId;
+			if (aid == 0u) continue;
+			const uint32_t base = q * 4u;
+			m_scratchTags[base + 0u] = aid;
+			m_scratchTags[base + 1u] = aid;
+			m_scratchTags[base + 2u] = aid;
+			m_scratchTags[base + 3u] = aid;
+		}
+		return TryUploadTags(ctx, m_scratchTags.data(), vCap, outTagBaseIdx);
+	}
 	float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
 	uint32_t okV = 0u;
 	for (uint32_t v = 0u; v < vCap; ++v) {
@@ -1153,25 +1255,30 @@ void World2DReproj::UploadDeltaCb(ID3D11DeviceContext *ctx, const D3DMATRIX &liv
 
 bool D3D11Executor::PrepareW2dTag(uint32_t primCnt, bool isVOnly, bool dumpRej, bool &outIsRhw, bool &outScissor, D3DMATRIX &outWvp) const
 {
+	const char *tag = isVOnly ? "vOnly" : "idx";
 	if ((m_vs && m_vs->HasCompiledOrPending()) || (m_execMainRtv && m_curRtv != m_execMainRtv)) {
-		if (dumpRej) mc::DebugDumpLine("  W2D_REJ[idx] p=%u custVs=%d offRt=%d", primCnt, (m_vs && m_vs->HasCompiledOrPending()) ? 1 : 0, (m_execMainRtv && m_curRtv != m_execMainRtv) ? 1 : 0);
+		if (dumpRej) mc::DebugDumpLine("  W2D_REJ[%s] p=%u custVs=%d offRt=%d", tag, primCnt, (m_vs && m_vs->HasCompiledOrPending()) ? 1 : 0, (m_execMainRtv && m_curRtv != m_execMainRtv) ? 1 : 0);
 		return false;
 	}
-	if (m_w2dSuppress || m_radarMode != 0u || m_rs[D3DRS_ZENABLE] != 0u) {
+	if (m_w2dSuppress || m_radarMode != 0u) {
 		if (m_w2dSuppress && mc::IsDebugSessionActive()) mc::DebugSessionRecordW2dEvent(0u, false, isVOnly, 0, 0, 0, 0, primCnt, 0u, 0u);
-		if (dumpRej) mc::DebugDumpLine("  W2D_REJ[idx] p=%u sup=%d rad=%u z=%u", primCnt, m_w2dSuppress ? 1 : 0, m_radarMode, m_rs[D3DRS_ZENABLE]);
+		if (dumpRej) mc::DebugDumpLine("  W2D_REJ[%s] p=%u sup=%d rad=%u", tag, primCnt, m_w2dSuppress ? 1 : 0, m_radarMode);
 		return false;
 	}
 	outScissor = (m_rs[D3DRS_SCISSORTESTENABLE] != 0u);
 	if (outScissor && (m_scissor.left > 2 || m_scissor.top > 2 || m_scissor.right < static_cast<LONG>(m_curRtW) - 2 || m_scissor.bottom < static_cast<LONG>(m_curRtH) - 2)) {
-		if (dumpRej) mc::DebugDumpLine("  W2D_REJ[idx] p=%u scissor=(%ld,%ld,%ld,%ld)", primCnt, m_scissor.left, m_scissor.top, m_scissor.right, m_scissor.bottom);
+		if (dumpRej) mc::DebugDumpLine("  W2D_REJ[%s] p=%u scissor=(%ld,%ld,%ld,%ld)", tag, primCnt, m_scissor.left, m_scissor.top, m_scissor.right, m_scissor.bottom);
 		return false;
 	}
 	outIsRhw = IsRhwPosAtZero(m_vdecl, m_fvf);
+	if (!World2DReproj::IsZStateAllowedForTag(outIsRhw, m_rs[D3DRS_ZENABLE], m_rs[D3DRS_ZWRITEENABLE])) {
+		if (dumpRej) mc::DebugDumpLine("  W2D_REJ[%s] p=%u rhw=%d z=(%u,%u)", tag, primCnt, outIsRhw ? 1 : 0, m_rs[D3DRS_ZENABLE], m_rs[D3DRS_ZWRITEENABLE]);
+		return false;
+	}
 	if (!outIsRhw) {
-		if (fabsf(m_proj._34) >= 0.5f || fabsf(m_proj._44) <= 0.5f) { if (dumpRej) mc::DebugDumpLine("  W2D_REJ[idx] p=%u notOrtho p34=%.2f p44=%.2f", primCnt, m_proj._34, m_proj._44); return false; }
+		if (fabsf(m_proj._34) >= 0.5f || fabsf(m_proj._44) <= 0.5f) { if (dumpRej) mc::DebugDumpLine("  W2D_REJ[%s] p=%u notOrtho p34=%.2f p44=%.2f", tag, primCnt, m_proj._34, m_proj._44); return false; }
 		if (m_vdecl && !m_vdecl->Elements().empty() && (m_vdecl->Elements()[0].Offset != 0u || m_vdecl->Elements()[0].Stream != 0u)) {
-			if (dumpRej) mc::DebugDumpLine("  W2D_REJ[idx] p=%u declOff=%u str=%u", primCnt, m_vdecl->Elements()[0].Offset, m_vdecl->Elements()[0].Stream);
+			if (dumpRej) mc::DebugDumpLine("  W2D_REJ[%s] p=%u declOff=%u str=%u", tag, primCnt, m_vdecl->Elements()[0].Offset, m_vdecl->Elements()[0].Stream);
 			return false;
 		}
 		outWvp = MulMat4(MulMat4(m_world, m_view), m_proj);
@@ -1197,11 +1304,12 @@ void D3D11Executor::TryTagW2dVertsOnly(const uint8_t *vData, uint32_t vBytes, ui
                                        uint32_t numV, uint32_t primCnt, uint32_t &outTagBase)
 {
 	outTagBase = UINT32_MAX;
+	const bool dump = mc::IsRenderDumpActive();
 	if (!m_world2d.HasActiveAnchors() || !vData) return;
 	bool isRhw = false, scissorEn = false; D3DMATRIX wvp{};
-	if (!PrepareW2dTag(primCnt, true, false, isRhw, scissorEn, wvp)) return;
+	if (!PrepareW2dTag(primCnt, true, dump, isRhw, scissorEn, wvp)) return;
 	const bool ok = m_world2d.TagVertsOnlyDraw(m_ctx, vData, vBytes, stride, numV, primCnt, isRhw, wvp, m_vp.X, m_vp.Y, m_vp.Width, m_vp.Height, scissorEn, m_scissor, outTagBase);
-	if (mc::IsRenderDumpActive()) mc::DebugDumpLine("  W2D_TAG[vOnly] p=%u rhw=%d ok=%d bcast=%d tagBase=%d", primCnt, isRhw ? 1 : 0, ok ? 1 : 0, (outTagBase != UINT32_MAX && m_world2d.IsBroadcastTag(outTagBase)) ? 1 : 0, outTagBase == UINT32_MAX ? -1 : static_cast<int>(World2DReproj::TagBufferIndex(outTagBase)));
+	if (dump) mc::DebugDumpLine("  W2D_TAG[vOnly] p=%u rhw=%d ok=%d bcast=%d tagBase=%d", primCnt, isRhw ? 1 : 0, ok ? 1 : 0, (outTagBase != UINT32_MAX && m_world2d.IsBroadcastTag(outTagBase)) ? 1 : 0, outTagBase == UINT32_MAX ? -1 : static_cast<int>(World2DReproj::TagBufferIndex(outTagBase)));
 }
 
 void D3D11Executor::TryTagW2dNonIndexed(const uint8_t *vData, uint32_t vBytes, uint32_t stride,

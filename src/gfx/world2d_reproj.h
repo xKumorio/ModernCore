@@ -131,6 +131,13 @@ public:
 	                       uint32_t vpX, uint32_t vpY, uint32_t vpW, uint32_t vpH,
 	                       bool scissorEn, const RECT &scissorRect,
 	                       uint32_t &outTagBaseIdx);
+	static bool IsZStateAllowedForTag(bool isRhw, uint32_t zEnable, uint32_t zWriteEnable)
+	{
+		if (zEnable == 0u) return true;
+		// ID3DXSprite::Begin(D3DXSPRITE_ALPHABLEND) sets ZENABLE=TRUE, ZWRITEENABLE=FALSE on ORTHO sprite batches.
+		return !isRhw && zWriteEnable == 0u;
+	}
+
 	bool TagVertsOnlyDraw(ID3D11DeviceContext *ctx,
 	                      const uint8_t *vbData, uint32_t vbBytes, uint32_t stride,
 	                      uint32_t numVertices, uint32_t primCount,
@@ -181,7 +188,8 @@ private:
 	                              bool camMoved, const float prevCamPos[3], const float currCamPos[3],
 	                              bool isVertsOnly = false, uint8_t *outProvenHud = nullptr);
 	bool     MatchCurrentClusters(bool isRhw, bool scissorEn, const RECT &scissorRect,
-	                              float x, float y, float width, float height);
+	                              float x, float y, float width, float height,
+	                              bool isVertsOnly = false);
 	bool     TryUploadTags(ID3D11DeviceContext *ctx, const uint16_t *tags, uint32_t count, uint32_t &outBase);
 	bool     TryUploadBroadcastTag(ID3D11DeviceContext *ctx, uint16_t tag, uint32_t &outBase);
 	void     GrowTagVbIfNeeded();

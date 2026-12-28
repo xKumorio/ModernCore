@@ -221,6 +221,77 @@ int main()
 	Check(vOnlyTag != UINT32_MAX && w2d.IsBroadcastTag(vOnlyTag) && (w2d.TagWritePos() - posBeforeVOnly) == 1u,
 	      "TagVertsOnlyDraw uses 1 broadcast tag instead of 4096");
 
+	// 3b. Batched ID3DXSprite/FontAtlas ORTHO quad list (dynamic VB + static IB -> TagVertsOnlyDraw,
+	// Issue #471 / #515423 Radmir CRMP): multiple players' nametags + HUD text in 1 draw call must
+	// cluster per-quad so each player gets their own anchor while HUD stays at 0, and ZENABLE=1/ZWRITE=0 is allowed on ORTHO.
+	Check(World2DReproj::IsZStateAllowedForTag(false, 1u, 0u), "ORTHO ID3DXSprite Z=(1,0) allowed for W2D tagging");
+	Check(!World2DReproj::IsZStateAllowedForTag(false, 1u, 1u), "ORTHO Z-writing pass rejected for W2D tagging");
+	Check(!World2DReproj::IsZStateAllowedForTag(true, 1u, 0u), "RHW Z-tested pass still rejected for W2D tagging");
+	{
+		struct OrthoVert { float x, y, z; uint32_t col; float u, v; };
+		D3DMATRIX ortho{};
+		ortho._11 = 2.0f / 1920.0f; ortho._41 = -1.0f;
+		ortho._22 = -2.0f / 1080.0f; ortho._42 = 1.0f;
+		ortho._33 = 1.0f; ortho._44 = 1.0f;
+		auto pushQuad = [](std::vector<OrthoVert> &vb, float x0, float y0, float x1, float y1) {
+			vb.push_back({ x0, y0, 0.0f, 0xFFFFFFFFu, 0.0f, 0.0f });
+			vb.push_back({ x1, y0, 0.0f, 0xFFFFFFFFu, 1.0f, 0.0f });
+			vb.push_back({ x0, y1, 0.0f, 0xFFFFFFFFu, 0.0f, 1.0f });
+			vb.push_back({ x1, y1, 0.0f, 0xFFFFFFFFu, 1.0f, 1.0f });
+		};
+		// Single-player multi-quad sprite batch still broadcasts 1 tag.
+		std::vector<OrthoVert> oneTagVb;
+		for (int g = 0; g < 10; ++g) pushQuad(oneTagVb, 370.0f + g * 6.0f, 294.0f, 376.0f + g * 6.0f, 308.0f);
+		const uint32_t posBeforeOne = w2d.TagWritePos();
+		uint32_t oneTag = UINT32_MAX;
+		Check(w2d.TagVertsOnlyDraw(
+			ctx.Get(), reinterpret_cast<const uint8_t *>(oneTagVb.data()),
+			static_cast<uint32_t>(oneTagVb.size() * sizeof(OrthoVert)), sizeof(OrthoVert),
+			static_cast<uint32_t>(oneTagVb.size()), static_cast<uint32_t>(oneTagVb.size() / 2u),
+			false, ortho, 0u, 0u, 1920u, 1080u, false, fullSc, oneTag),
+			"Single-player ORTHO quad batch succeeds");
+		Check(oneTag != UINT32_MAX && w2d.IsBroadcastTag(oneTag) && (w2d.TagWritePos() - posBeforeOne) == 1u,
+		      "Uniform multi-quad ORTHO batch still broadcasts 1 tag");
+
+		// Multi-player + HUD mixed ID3DXSprite batch (player 1 at 400,300; player 2 at 900,300; chat at 30,40).
+		std::vector<OrthoVert> spriteVb;
+		for (int g = 0; g < 8; ++g) pushQuad(spriteVb, 376.0f + g * 6.0f, 294.0f, 382.0f + g * 6.0f, 308.0f); // 32 verts -> anc 1
+		for (int g = 0; g < 8; ++g) pushQuad(spriteVb, 876.0f + g * 6.0f, 294.0f, 882.0f + g * 6.0f, 308.0f); // 32 verts -> anc 2
+		for (int g = 0; g < 8; ++g) pushQuad(spriteVb, 30.0f  + g * 6.0f, 40.0f,  36.0f  + g * 6.0f, 54.0f);  // 32 verts -> HUD (0)
+		uint32_t spriteTag = UINT32_MAX;
+		Check(w2d.TagVertsOnlyDraw(
+			ctx.Get(), reinterpret_cast<const uint8_t *>(spriteVb.data()),
+			static_cast<uint32_t>(spriteVb.size() * sizeof(OrthoVert)), sizeof(OrthoVert),
+			static_cast<uint32_t>(spriteVb.size()), static_cast<uint32_t>(spriteVb.size() / 2u),
+			false, ortho, 0u, 0u, 1920u, 1080u, false, fullSc, spriteTag),
+			"Multi-player ORTHO ID3DXSprite batch succeeds");
+		Check(spriteTag != UINT32_MAX && !w2d.IsBroadcastTag(spriteTag),
+		      "Multi-player ORTHO ID3DXSprite batch uses per-vertex tags");
+		D3D11_BUFFER_DESC sd{};
+		sd.ByteWidth = static_cast<UINT>(spriteVb.size() * sizeof(uint16_t));
+		sd.Usage = D3D11_USAGE_STAGING;
+		sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		ComPtr<ID3D11Buffer> stg;
+		Check(SUCCEEDED(dev->CreateBuffer(&sd, nullptr, &stg)), "Create staging buffer for sprite tag readback");
+		if (stg) {
+			const UINT offB = World2DReproj::TagBufferIndex(spriteTag) * 2u;
+			D3D11_BOX box{ offB, 0u, 0u, offB + sd.ByteWidth, 1u, 1u };
+			ctx->CopySubresourceRegion(stg.Get(), 0u, 0u, 0u, 0u, w2d.TagVb(), 0u, &box);
+			D3D11_MAPPED_SUBRESOURCE ms{};
+			if (SUCCEEDED(ctx->Map(stg.Get(), 0u, D3D11_MAP_READ, 0u, &ms)) && ms.pData) {
+				const auto *t = static_cast<const uint16_t *>(ms.pData);
+				bool p1Ok = true, p2Ok = true, hudOk = true;
+				for (uint32_t i = 0u; i < 32u; ++i) if (t[i] != 1u) p1Ok = false;
+				for (uint32_t i = 32u; i < 64u; ++i) if (t[i] != 2u) p2Ok = false;
+				for (uint32_t i = 64u; i < 96u; ++i) if (t[i] != 0u) hudOk = false;
+				Check(p1Ok, "Player 1 glyphs in ID3DXSprite batch bound to anchor 1");
+				Check(p2Ok, "Player 2 glyphs in ID3DXSprite batch bound to anchor 2");
+				Check(hudOk, "Chat/HUD glyphs in ID3DXSprite batch remain untagged (anchor 0)");
+				ctx->Unmap(stg.Get(), 0u);
+			}
+		}
+	}
+
 	// 4. TagNonIndexedDraw with 200 triangles all on anchor 2 uses 1 broadcast tag.
 	std::vector<RhwVert> nonIdxVb(600u);
 	for (uint32_t t = 0u; t < 200u; ++t) {
