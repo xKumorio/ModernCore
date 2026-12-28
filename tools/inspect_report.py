@@ -401,6 +401,7 @@ REFUSAL_KINDS = (
     ("cpu_size", "no representable CPU size"),
     ("alignment", "does not fit the 16-byte alignment"),
     ("arena_overflow", "AllocArena overflow"),
+    ("cef_cap", "two matches of the clamp"),
 )
 # Every line that means "the bridge declined to do this" starts with one of these; the arena overflow is worded
 # differently because it is a drop, not a refusal, and it still explains a command that never reached the GPU.

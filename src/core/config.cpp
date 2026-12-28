@@ -160,6 +160,10 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; black. 0 = after the first reset, on Intel with 128 MB from the start [default], 1 = always from the start\r\n"
 			"TextureBackup=%u\r\n"
 			"\r\n"
+			"; CefHostCap: raise the launcher overlay frame cap from 144 to 1000 (0 = off [default], 1 = on)\r\n"
+			"; Patches the clamp inside the already-loaded loader.dll only, never another process; written for one launcher build, skipped when the pattern is not there\r\n"
+			"CefHostCap=%u\r\n"
+			"\r\n"
 			"; Show built-in ModernCore telemetry HUD on startup (first option inside F12 menu, or /mc hud)\r\n"
 			"HudEnabled=%u\r\n"
 			"\r\n"
@@ -196,7 +200,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"\r\n"
 			"; Language: 0 = Russian (default), 1 = English, 2 = Chinese\r\n"
 			"Language=%u\r\n"
-			"ConfigVersion=22\r\n",
+			"ConfigVersion=23\r\n",
 			g_cfg.enabled ? 1u : 0u,
 			g_cfg.allowTearing ? 1u : 0u,
 			g_cfg.asyncPresent ? 1u : 0u,
@@ -221,6 +225,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.mathSse2 ? 1u : 0u,
 			g_cfg.arizonaCpuOpt ? 1u : 0u,
 			g_cfg.textureBackup ? 1u : 0u,
+			g_cfg.cefHostCap ? 1u : 0u,
 			g_cfg.hudEnabled ? 1u : 0u,
 			g_cfg.hudToggleKeyName,
 			g_cfg.chatCommandName,
@@ -318,6 +323,10 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; чёрными. 0 = после первого сброса, на Intel со 128 МБ сразу [по умолчанию], 1 = всегда с самого запуска\r\n"
 			"TextureBackup=%u\r\n"
 			"\r\n"
+			"; CefHostCap: поднимает внутренний кап оверлея лаунчера с 144 до 1000 (0 = выкл [по умолчанию], 1 = вкл)\r\n"
+			"; Патчит только константу в уже загруженном loader.dll, в чужой процесс не лезет; написано под одну сборку лаунчера и пропускается, если шаблона нет\r\n"
+			"CefHostCap=%u\r\n"
+			"\r\n"
 			"; Встроенный HUD телеметрии ModernCore при запуске (первая настройка в меню F12 или /mc hud)\r\n"
 			"HudEnabled=%u\r\n"
 			"\r\n"
@@ -354,7 +363,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"\r\n"
 			"; Язык интерфейса: 0 = Русский (по умолчанию), 1 = English, 2 = 中文\r\n"
 			"Language=%u\r\n"
-			"ConfigVersion=22\r\n",
+			"ConfigVersion=23\r\n",
 			g_cfg.enabled ? 1u : 0u,
 			g_cfg.allowTearing ? 1u : 0u,
 			g_cfg.asyncPresent ? 1u : 0u,
@@ -379,6 +388,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.mathSse2 ? 1u : 0u,
 			g_cfg.arizonaCpuOpt ? 1u : 0u,
 			g_cfg.textureBackup ? 1u : 0u,
+			g_cfg.cefHostCap ? 1u : 0u,
 			g_cfg.hudEnabled ? 1u : 0u,
 			g_cfg.hudToggleKeyName,
 			g_cfg.chatCommandName,
@@ -624,6 +634,7 @@ void LoadConfig()
 	g_cfg.mathSse2          = getBool(L"MathSse2", "MathSse2", 1);
 	g_cfg.arizonaCpuOpt     = getBool(L"ArizonaCpuOpt", "ArizonaCpuOpt", 1);
 	g_cfg.textureBackup     = getBool(L"TextureBackup", "TextureBackup", 0);
+	g_cfg.cefHostCap         = getBool(L"CefHostCap", "CefHostCap", 0);
 	g_cfg.hudEnabled        = getBool(L"HudEnabled", "HudEnabled", 1);
 	{
 		char keyBuf[64]{};

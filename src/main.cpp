@@ -2,6 +2,7 @@
 #include "core/debug_activity.h"
 #include "core/background_ticks.h"
 #include "core/config.h"
+#include "core/cef_host_cap.h"
 #include "core/config_log.h"
 #include "core/build_identity.h"
 #include "core/frame_spikes.h"
@@ -495,6 +496,8 @@ void OnMainDeviceReady(mc::gfx::ProxyD3D11Device9 *dev)
 	if (mc::SentinelHadPrevBootFail())
 		mc::IssueReportNotifyBootOrDegradeAsync("[AUTO-BOOT-FAIL]", mc::SentinelBootReason());
 	mc::JobSystem::Instance().InitLazy();
+	if (mc::g_cfg.cefHostCap)
+		mc::InstallCefHostCap();
 	mc::ui::InitOverlayController();
 	mc::ui::SetOverlayCursorContext(dev->GameHwnd(), &IsExternalD3DCursorVisibleBridge);
 	dev->SetOverlayCallbacks(&mc::ui::RenderOverlayOnRenderThread, &mc::ui::ShutdownOverlayOnRenderThread);

@@ -81,6 +81,7 @@ class TestRefusalCoverage(unittest.TestCase):
             "surface 65535x2 fmt=0x15 has no representable CPU size, refusing the buffer",
             "vertex buffer refused: len=4294967280 does not fit the 16-byte alignment",
             "FrameCmdBuffer::AllocArena overflow (bytes=65536, used=1048576)",
+            "CefHostCap: scan: cef_host.exe has two matches of the clamp (bytes=12), refusing to guess which site to patch",
         ):
             self.assertTrue(inspect_report.refusals(line + "\n"), line)
 
