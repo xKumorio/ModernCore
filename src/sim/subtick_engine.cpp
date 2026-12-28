@@ -65,7 +65,12 @@ uintptr_t       g_duckOrigTarget = 0;
 // stack (MoonLoader + SAMPFUNCS + plugin-sdk addons + core.asi) installs more, and every refused
 // delegate stays loaded but never ticks, which reads as a broken plugin rather than a full chain.
 constexpr int   kMaxChain = 16;
-constexpr int   kMaxRechains = 8;
+// The budget is spent, never refilled: every time a client module puts its hook back on one of the two
+// sites we pay one rechain, and once the budget is gone InstallIdleHook()/InstallGpEventGuard() stop
+// recovering the site and say so once. Churn, not the number of delegates, sets the size - scripts that
+// reload on reconnect and menus that re-hook on every session change spend these on their own schedule.
+constexpr int   kMaxRechains = 64;
+static_assert(kMaxRechains >= kMaxChain * 4, "rechain budget must outlive churn at a full chain");
 IdleFn          g_idleChain[kMaxChain]{};
 VoidFn          g_gpEventChain[kMaxChain]{};
 int             g_idleChainLen = 0, g_gpEventChainLen = 0, g_idleRechainCount = 0, g_gpEventRechainCount = 0;
