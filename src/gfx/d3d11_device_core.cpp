@@ -856,7 +856,8 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 	DebugDumpOnSimFrameStart(nextFrameId, m_curCmd->FrameSeq(), menuActive, m_presenter.LastFocused(),
 	                         m_d3dCursorVis.load(std::memory_order_relaxed),
 	                         m_pp.BackBufferWidth, m_pp.BackBufferHeight);
-	m_mapReserve.EndFrame(MapTextureReserve::ShouldDisableForVa(wantTrimPools, trimFreeVa, kLowVaCritThresholdMB));
+	m_mapReserve.EndFrame(MapTextureReserve::ShouldDisableForVa(wantTrimPools, trimFreeVa, kLowVaCritThresholdMB),
+	                      MapTextureReserve::ShouldResumeForVa(m_lastFreeVaMb, kLowVaCritThresholdMB));
 	if (wantTrimPools)
 		m_curCmd->Emit(CmdOp::RetainedTrimPools, CmdSetU32{ 0, trimFreeVa });
 	// Evictions at frame START, so a freed Texture2DArray slice never collides with this frame's draws.

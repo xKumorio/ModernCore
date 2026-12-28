@@ -411,6 +411,22 @@ int main(int argc, char **argv)
 	ok &= SUCCEEDED(dev->CreateTexture(512, 512, 1, 0, D3DFMT_DXT1, D3DPOOL_MANAGED, &extra, nullptr));
 	ok &= mc::Diag().simTexCrCnt == before + 1;
 	if (extra) extra->Release();
+	// #469/#521704: Verify VA hysteresis policy and clean resume after a temporary critical-VA drain.
+	ok &= !MapTextureReserve::ShouldResumeForVa(260u, 260u);
+	ok &= !MapTextureReserve::ShouldResumeForVa(323u, 260u);
+	ok &=  MapTextureReserve::ShouldResumeForVa(324u, 260u);
+	reserve.EndFrame(false, true);
+	IDirect3DTexture9 *resumedSeed[4]{}, *resumedHit[4]{};
+	for (unsigned i = 0; i < 4; ++i)
+		ok &= SUCCEEDED(dev->CreateTexture(256, 256, 1, 0, D3DFMT_DXT1, D3DPOOL_MANAGED, &resumedSeed[i], nullptr));
+	reserve.EndFrame(false, true);
+	WaitForThreadpoolWorkCallbacks(reserve.*Work::value, FALSE);
+	const auto hitsBeforeResume = reserve.Hits();
+	for (unsigned i = 0; i < 4; ++i)
+		ok &= SUCCEEDED(dev->CreateTexture(256, 256, 1, 0, D3DFMT_DXT1, D3DPOOL_MANAGED, &resumedHit[i], nullptr));
+	ok &= (reserve.Hits() - hitsBeforeResume) == 4u;
+	for (auto *t : resumedSeed) if (t) t->Release();
+	for (auto *t : resumedHit) if (t) t->Release();
 	for (auto *t : a) if (t) t->Release();
 	for (auto *t : b) if (t) t->Release();
 	presenter.*Gpu::value = nullptr;

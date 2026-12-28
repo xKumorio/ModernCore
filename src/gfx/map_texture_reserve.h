@@ -30,11 +30,17 @@ public:
 		       threading.DriverConcurrentCreates;
 	}
 
-	// Only permanently disable the GPU texture reserve under critical 32-bit VA exhaustion (< critThresholdMb),
+	// Pause and drain the GPU texture reserve only under critical 32-bit VA exhaustion (< critThresholdMb),
 	// not on soft VA trims (~450-550 MB free) which are normal on Arizona/custom maps (#469/#520081).
 	static constexpr bool ShouldDisableForVa(bool wantTrimPools, uint32_t freeVaMb, uint32_t critThresholdMb)
 	{
 		return wantTrimPools && freeVaMb > 0u && freeVaMb < critThresholdMb;
+	}
+
+	// Resume background pre-warming with 64 MB hysteresis once 32-bit VA recovers after a brief dip (#469/#521704).
+	static constexpr bool ShouldResumeForVa(uint32_t freeVaMb, uint32_t critThresholdMb)
+	{
+		return freeVaMb >= critThresholdMb + 64u;
 	}
 
 	static constexpr unsigned kMaxBins = 96u;
@@ -44,9 +50,10 @@ public:
 	bool Start(ID3D11Device *dev, unsigned budgetPages = 256u, unsigned maxBins = 16u, unsigned maxDim = 512u)
 	{
 		if (m_work || m_disabled.load(std::memory_order_acquire) || !dev || (dev->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED)) return false;
-		m_freePages = (budgetPages >= 64u) ? budgetPages : 256u;
-		m_binCount  = (std::clamp)(maxBins, 4u, kMaxBins);
-		m_maxDim    = (maxDim >= 1024u) ? 1024u : 512u;
+		m_budgetPages = (budgetPages >= 64u) ? budgetPages : 256u;
+		m_freePages   = m_budgetPages;
+		m_binCount    = (std::clamp)(maxBins, 4u, kMaxBins);
+		m_maxDim      = (maxDim >= 1024u) ? 1024u : 512u;
 		m_work = CreateThreadpoolWork(&Fill, this, nullptr);
 		if (!m_work) return false;
 		m_device = dev;
@@ -57,6 +64,7 @@ public:
 	void Stop()
 	{
 		if (!m_work) return;
+		m_fatalDisabled.store(true, std::memory_order_release);
 		m_disabled.store(true, std::memory_order_release);
 		WaitForThreadpoolWorkCallbacks(m_work, TRUE);
 		CloseThreadpoolWork(m_work);
@@ -132,12 +140,20 @@ public:
 	}
 
 	// [SimThread] Publish demand after submission, outside the burst that measured it.
-	void EndFrame(bool trim)
+	void EndFrame(bool trim, bool allowResume = false)
 	{
 		if (!m_work) return;
 		if (trim) m_disabled.store(true, std::memory_order_release);
-		if ((!m_dirty && !trim) || !TryAcquireSRWLockExclusive(&m_lock)) {
+		const bool wantResume = !trim && allowResume && m_disabled.load(std::memory_order_acquire) &&
+		                        !m_fatalDisabled.load(std::memory_order_acquire);
+		if ((!m_dirty && !trim && !wantResume) || !TryAcquireSRWLockExclusive(&m_lock)) {
 			if (trim) m_dirty = true;
+			return;
+		}
+		if (wantResume && !m_busy && !m_fatalDisabled.load(std::memory_order_acquire)) {
+			m_disabled.store(false, std::memory_order_release);
+			m_dirty = false;
+			ReleaseSRWLockExclusive(&m_lock);
 			return;
 		}
 		m_dirty = false;
@@ -358,9 +374,21 @@ private:
 			}
 			if (!request) {
 				if (self.m_disabled.load(std::memory_order_acquire)) {
-					// Once disabled, no consumer may enter. Release outside the lock.
+					std::vector<Entry> toRelease;
+					for (unsigned i = 0; i < self.m_binCount; ++i) {
+						auto &b = self.m_bins[i];
+						while (b.ready) toRelease.push_back(b.entries[--b.ready]);
+						b.entries.clear();
+						b.goal = 0u;
+						b.demand = 0u;
+						b.desc = {};
+					}
+					for (auto &d : self.m_overflow) d = {};
+					self.m_replace = {};
+					self.m_freePages = self.m_budgetPages;
+					self.m_busy = false;
 					ReleaseSRWLockExclusive(&self.m_lock);
-					self.Clear();
+					for (auto &e : toRelease) e.Release();
 					return;
 				}
 				self.m_busy = false;
@@ -370,6 +398,7 @@ private:
 			Entry entry;
 			if (!self.Create(request->desc, entry)) {
 				entry.Release();
+				self.m_fatalDisabled.store(true, std::memory_order_release);
 				self.m_disabled.store(true, std::memory_order_release);
 				continue;
 			}
@@ -382,6 +411,8 @@ private:
 	ID3D11Device *m_device = nullptr; // [WorkerRO] Retained until work stops.
 	PTP_WORK m_work = nullptr; // [SimThread]
 	std::atomic<bool> m_disabled{false}; // [SimThread, Worker]
+	std::atomic<bool> m_fatalDisabled{false}; // [SimThread, Worker] Permanent stop or CreateTexture2D failure.
+	unsigned m_budgetPages = 256; // [SimThread/WorkerRO after Start] Initial budget restored after VA pause drain.
 	unsigned m_freePages = 256; // [m_lock] 64 KiB pages of estimated GPU storage.
 	unsigned m_binCount = 16;   // [SimThread/WorkerRO after Start] Active descriptor bin slots.
 	unsigned m_maxDim = 512;    // [SimThread/WorkerRO after Start] Max texture dimension to reserve.
