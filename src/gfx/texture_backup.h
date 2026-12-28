@@ -62,6 +62,11 @@ struct TextureBackup {
 	uint32_t size     = 0u;
 
 	bool Valid() const { return chunk != UINT32_MAX; }
+	// Lock-free atomic check paired with seq_cst generation updates in DropBackup / StoreTextureBackupImpl.
+	bool ValidAtomic() const noexcept
+	{
+		return std::atomic_ref<uint32_t>(const_cast<uint32_t &>(chunk)).load(std::memory_order_seq_cst) != UINT32_MAX;
+	}
 };
 
 // Enabled by TextureBackup=1, by an adapter known to reset, or by the first device loss of the session.

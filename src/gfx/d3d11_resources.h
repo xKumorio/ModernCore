@@ -369,7 +369,7 @@ public:
 	bool TrySaveBackupAsync();
 	void DropBackup()
 	{
-		m_backupGen.fetch_add(1u, std::memory_order_acq_rel);
+		m_backupGen.fetch_add(1u, std::memory_order_seq_cst);
 		FreeTextureBackup(m_backup);
 	} // The GPU copy changed, the saved pixels are stale.
 	const TextureBackup &Backup() const { return m_backup; }

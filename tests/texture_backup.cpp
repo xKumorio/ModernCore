@@ -385,6 +385,64 @@ int main()
 		capped.dst = &dummy; capped.gen = &dummyGen; capped.expectedGen = 0u;
 		capped.data = tiny; capped.bytes = sizeof(tiny);
 		Check(!QueueTextureBackupAsync(capped, 16u), "async backup queue enforces maxQueueBytes cap");
+
+		// #469/#517792: Dekker race between async worker publishing a backup and SimThread DropBackup().
+		{
+			constexpr size_t kIter = 256u;
+			std::vector<uint8_t> payload(65536u, 0xABu);
+			std::vector<TextureBackup> slots(kIter);
+			std::vector<std::atomic<uint32_t>> gens(kIter);
+			for (size_t i = 0; i < kIter; ++i) gens[i].store(1u, std::memory_order_relaxed);
+			for (size_t i = 0; i < kIter; ++i) {
+				AsyncTextureBackupJob j{};
+				j.dst = &slots[i];
+				j.gen = &gens[i];
+				j.expectedGen = 1u;
+				j.data = payload.data();
+				j.bytes = payload.size();
+				QueueTextureBackupAsync(j, 32u * 1024u * 1024u);
+			}
+			// Drop all slots concurrently while the worker is actively mapping and memcpy-ing.
+			for (size_t i = 0; i < kIter; ++i) {
+				gens[i].fetch_add(1u, std::memory_order_seq_cst);
+				FreeTextureBackup(slots[i]);
+			}
+			DrainTextureBackupAsync();
+			size_t survived = 0u;
+			for (size_t i = 0; i < kIter; ++i)
+				if (slots[i].Valid()) ++survived;
+			Check(survived == 0u, "Dekker gen + ValidAtomic prevents stale async backups under concurrent drops (#517792)");
+		}
+
+		// #469/#517792: Unlocked pagefile memcpy + ValidAtomic fast-path keep FreeTextureBackup non-blocking
+		// while the async worker streams heavy 512 KB backups.
+		{
+			constexpr size_t kHeavy = 48u;
+			std::vector<uint8_t> bigPayload(512u * 1024u, 0x5Cu);
+			std::vector<TextureBackup> heavy(kHeavy);
+			std::vector<std::atomic<uint32_t>> hGens(kHeavy);
+			for (size_t i = 0; i < kHeavy; ++i) hGens[i].store(1u, std::memory_order_relaxed);
+			for (size_t i = 0; i < kHeavy; ++i) {
+				AsyncTextureBackupJob j{};
+				j.dst = &heavy[i];
+				j.gen = &hGens[i];
+				j.expectedGen = 1u;
+				j.data = bigPayload.data();
+				j.bytes = bigPayload.size();
+				QueueTextureBackupAsync(j, 32u * 1024u * 1024u);
+			}
+			TextureBackup emptyB{};
+			LARGE_INTEGER freq{}, t0{}, t1{};
+			QueryPerformanceFrequency(&freq);
+			QueryPerformanceCounter(&t0);
+			for (int i = 0; i < 10000; ++i) FreeTextureBackup(emptyB);
+			QueryPerformanceCounter(&t1);
+			const double emptyMs = static_cast<double>(t1.QuadPart - t0.QuadPart) * 1000.0 / static_cast<double>(freq.QuadPart);
+			DrainTextureBackupAsync();
+			for (size_t i = 0; i < kHeavy; ++i) FreeTextureBackup(heavy[i]);
+			std::printf("Empty FreeTextureBackup x10000 under async load: %.3f ms\n", emptyMs);
+			Check(emptyMs < 50.0, "empty FreeTextureBackup does not stall on g_lock while async worker copies (#517792)");
+		}
 		mc::g_cfg.textureBackup = false;
 	}
 	TestStorage();

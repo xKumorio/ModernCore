@@ -21,9 +21,10 @@ constexpr uint32_t kMaxChunks  = kTextureBackupMaxChunks;
 constexpr uint32_t kViews      = 3u;   // 12 MB of address space at most
 
 struct View {
-	uint32_t chunk = UINT32_MAX;
-	uint8_t *data  = nullptr;
-	uint32_t used  = 0u;
+	uint32_t chunk    = UINT32_MAX;
+	uint8_t *data     = nullptr;
+	uint32_t used     = 0u;
+	uint32_t pinCount = 0u;
 };
 
 struct PoolState {
@@ -46,7 +47,7 @@ View              g_views[kViews];
 PoolState         g_pools[2]; // 0 = Texture, 1 = Buffer (guaranteed reserve so textures never starve meshes)
 std::atomic<bool> g_everStored{ false }; // Lets the common "nothing is saved" case skip the lock.
 
-// Saving runs on the thread that frees the buffer, often the game thread, so its cost goes to the log.
+// Saving runs on the thread that frees the buffer or the async backup worker, so its cost goes to the log.
 struct StoreCost {
 	uint32_t count = 0u, reportAt = 256u;
 	uint64_t bytes = 0u;
@@ -73,27 +74,31 @@ bool IsChunkMappedLocked(uint32_t chunk) noexcept
 }
 
 // Uploads come in bursts from one chunk, so a few cached views avoid mapping per texture.
-uint8_t *MapChunkLocked(uint32_t chunk)
+// Never evicts a view currently pinned for an unlocked memcpy; falls back to a transient mapping if all views are pinned.
+uint8_t *MapChunkLocked(uint32_t chunk, uint8_t *&transientOut)
 {
-	View *oldest = &g_views[0];
+	transientOut = nullptr;
+	View *oldest = nullptr;
 	for (View &v : g_views) {
-		if (v.chunk == chunk) {
+		if (v.chunk == chunk && v.data) {
 			v.used = ++g_useCounter;
 			return v.data;
 		}
-		if (v.used < oldest->used) oldest = &v;
+		if (v.pinCount == 0u && (!oldest || v.used < oldest->used)) oldest = &v;
 	}
-	if (oldest->data) UnmapViewOfFile(oldest->data);
-	*oldest = {};
 	auto *data = static_cast<uint8_t *>(MapViewOfFile(g_chunks[chunk], FILE_MAP_ALL_ACCESS, 0u, 0u, kChunkBytes));
-	if (data) {
-		++g_mapViewCount;
-		*oldest = { chunk, data, ++g_useCounter };
+	if (!data) return nullptr;
+	++g_mapViewCount;
+	if (oldest) {
+		if (oldest->data) UnmapViewOfFile(oldest->data);
+		*oldest = { chunk, data, ++g_useCounter, 0u };
+	} else {
+		transientOut = data;
 	}
 	return data;
 }
 
-bool AllocLocked(TextureBackup &out, uint32_t capacity, uint32_t cls, TextureBackupKind kind)
+bool AllocFromExistingLocked(TextureBackup &out, uint32_t capacity, uint32_t cls, TextureBackupKind kind)
 {
 	EnsureLimitsLocked();
 	const uint8_t ki = static_cast<uint8_t>(kind);
@@ -121,91 +126,245 @@ bool AllocLocked(TextureBackup &out, uint32_t capacity, uint32_t cls, TextureBac
 	}
 	// Tight 16-byte alignment avoids wasting hundreds of MB in power-of-two alignment holes inside 4 MB chunks.
 	pool.chunkUsed = (pool.chunkUsed + 15u) & ~15u;
-	if (pool.curChunk == UINT32_MAX || pool.chunkUsed + capacity > kChunkBytes) {
-		const bool texQuotaOk = (kind == TextureBackupKind::Buffer) ||
-		                        (pool.chunkCount < (g_maxChunks - g_bufReserve));
-		const HANDLE section = (texQuotaOk && g_chunkCount < g_maxChunks)
-			? CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0u, kChunkBytes, nullptr) : nullptr;
-		if (!section) {
-			pool.chunkUsed = kChunkBytes;
-			return false;
-		}
-		const uint32_t idx = g_chunkCount++;
-		g_chunks[idx]    = section;
-		g_chunkKind[idx] = ki;
-		pool.curChunk    = idx;
-		pool.chunkUsed   = 0u;
-		++pool.chunkCount;
+	if (pool.curChunk != UINT32_MAX && pool.chunkUsed + capacity <= kChunkBytes) {
+		out.chunk    = pool.curChunk;
+		out.offset   = pool.chunkUsed;
+		out.capacity = capacity;
+		pool.chunkUsed += capacity;
+		return true;
 	}
-	out.chunk    = pool.curChunk;
-	out.offset   = pool.chunkUsed;
+	return false;
+}
+
+bool AllocLocked(TextureBackup &out, uint32_t capacity, uint32_t cls, TextureBackupKind kind)
+{
+	if (AllocFromExistingLocked(out, capacity, cls, kind)) return true;
+	const uint8_t ki = static_cast<uint8_t>(kind);
+	PoolState &pool = g_pools[ki];
+	const bool texQuotaOk = (kind == TextureBackupKind::Buffer) ||
+	                        (pool.chunkCount < (g_maxChunks - g_bufReserve));
+	const HANDLE section = (texQuotaOk && g_chunkCount < g_maxChunks)
+		? CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0u, kChunkBytes, nullptr) : nullptr;
+	if (!section) {
+		pool.chunkUsed = kChunkBytes;
+		return false;
+	}
+	const uint32_t idx = g_chunkCount++;
+	g_chunks[idx]    = section;
+	g_chunkKind[idx] = ki;
+	pool.curChunk    = idx;
+	pool.chunkUsed   = capacity;
+	++pool.chunkCount;
+	out.chunk    = idx;
+	out.offset   = 0u;
 	out.capacity = capacity;
-	pool.chunkUsed += capacity;
 	return true;
 }
 
 void FreeLocked(TextureBackup &backup)
 {
-	if (backup.Valid() && backup.chunk < g_chunkCount) {
+	const uint32_t c = backup.chunk;
+	const uint32_t off = backup.offset;
+	const uint32_t cap = backup.capacity;
+	std::atomic_ref<uint32_t>(backup.chunk).store(UINT32_MAX, std::memory_order_seq_cst);
+	backup.offset   = 0u;
+	backup.capacity = 0u;
+	backup.size     = 0u;
+	if (c != UINT32_MAX && c < g_chunkCount) {
 		uint32_t dummyCap = 0u;
-		const uint32_t cls = QuantizeBackupClass(backup.capacity, dummyCap);
-		g_pools[g_chunkKind[backup.chunk]].freeLists[cls].push_back(
-			(static_cast<uint64_t>(backup.chunk) << 32) | backup.offset);
+		const uint32_t cls = QuantizeBackupClass(cap, dummyCap);
+		g_pools[g_chunkKind[c]].freeLists[cls].push_back(
+			(static_cast<uint64_t>(c) << 32) | off);
 	}
-	backup = {};
 }
 
-} // namespace
-
-bool TextureBackupEnabled()
+// Allocates a private block without holding g_lock across CreateFileMappingW.
+bool AllocBlockUnlocked(TextureBackup &out, uint32_t capacity, uint32_t cls, TextureBackupKind kind,
+                        bool &warnOut, uint32_t &poolChunksOut)
 {
-	return g_cfg.textureBackup || g_textureBackupOn.load(std::memory_order_relaxed);
+	const uint8_t ki = static_cast<uint8_t>(kind);
+	bool ok = false;
+	bool needNewChunk = false;
+	WithSrwExclusiveSeh(&g_lock, [&] {
+		g_everStored.store(true, std::memory_order_release);
+		ok = AllocFromExistingLocked(out, capacity, cls, kind);
+		if (!ok) {
+			PoolState &pool = g_pools[ki];
+			const bool texQuotaOk = (kind == TextureBackupKind::Buffer) ||
+			                        (pool.chunkCount < (g_maxChunks - g_bufReserve));
+			needNewChunk = texQuotaOk && g_chunkCount < g_maxChunks;
+			if (!needNewChunk) {
+				pool.chunkUsed = kChunkBytes;
+				warnOut = !pool.warned;
+				if (warnOut) pool.warned = true;
+				poolChunksOut = pool.chunkCount;
+			}
+		}
+	});
+	if (ok || !needNewChunk) return ok;
+
+	HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0u, kChunkBytes, nullptr);
+	HANDLE closeAfter = nullptr;
+	WithSrwExclusiveSeh(&g_lock, [&] {
+		PoolState &pool = g_pools[ki];
+		ok = AllocFromExistingLocked(out, capacity, cls, kind);
+		if (ok) {
+			closeAfter = section;
+			return;
+		}
+		const bool texQuotaOk = (kind == TextureBackupKind::Buffer) ||
+		                        (pool.chunkCount < (g_maxChunks - g_bufReserve));
+		if (section && texQuotaOk && g_chunkCount < g_maxChunks) {
+			const uint32_t idx = g_chunkCount++;
+			g_chunks[idx]    = section;
+			g_chunkKind[idx] = ki;
+			pool.curChunk    = idx;
+			pool.chunkUsed   = capacity;
+			++pool.chunkCount;
+			out.chunk    = idx;
+			out.offset   = 0u;
+			out.capacity = capacity;
+			ok = true;
+		} else {
+			closeAfter = section;
+			pool.chunkUsed = kChunkBytes;
+			warnOut = !pool.warned;
+			if (warnOut) pool.warned = true;
+			poolChunksOut = pool.chunkCount;
+		}
+	});
+	if (closeAfter) CloseHandle(closeAfter);
+	return ok;
 }
 
-bool StoreTextureBackup(TextureBackup &backup, const void *data, size_t bytes, TextureBackupKind kind)
+// Pins a view for chunk without holding g_lock across MapViewOfFile or UnmapViewOfFile.
+// Returns slot >= 0 for a pinned g_views entry, or slot == -1 for a transient mapping owned by the caller.
+bool PinViewForChunk(uint32_t chunk, uint8_t *&outData, int &outSlot)
 {
-	if (!data || bytes == 0u || bytes > kChunkBytes) {
-		FreeTextureBackup(backup);
+	outData = nullptr;
+	outSlot = -1;
+	HANDLE hSection = nullptr;
+	WithSrwExclusiveSeh(&g_lock, [&] {
+		for (int i = 0; i < static_cast<int>(kViews); ++i) {
+			if (g_views[i].chunk == chunk && g_views[i].data) {
+				g_views[i].used = ++g_useCounter;
+				++g_views[i].pinCount;
+				outData = g_views[i].data;
+				outSlot = i;
+				return;
+			}
+		}
+		if (chunk < g_chunkCount) hSection = g_chunks[chunk];
+	});
+	if (outData) return true;
+	if (!hSection) return false;
+
+	auto *mapped = static_cast<uint8_t *>(MapViewOfFile(hSection, FILE_MAP_ALL_ACCESS, 0u, 0u, kChunkBytes));
+	if (!mapped) return false;
+
+	uint8_t *unmapAfter = nullptr;
+	WithSrwExclusiveSeh(&g_lock, [&] {
+		for (int i = 0; i < static_cast<int>(kViews); ++i) {
+			if (g_views[i].chunk == chunk && g_views[i].data) {
+				g_views[i].used = ++g_useCounter;
+				++g_views[i].pinCount;
+				outData = g_views[i].data;
+				outSlot = i;
+				unmapAfter = mapped;
+				return;
+			}
+		}
+		++g_mapViewCount;
+		int victim = -1;
+		for (int i = 0; i < static_cast<int>(kViews); ++i) {
+			if (g_views[i].pinCount == 0u && (victim < 0 || g_views[i].used < g_views[victim].used))
+				victim = i;
+		}
+		if (victim >= 0) {
+			unmapAfter = g_views[victim].data;
+			g_views[victim] = { chunk, mapped, ++g_useCounter, 1u };
+			outData = mapped;
+			outSlot = victim;
+		} else {
+			outData = mapped;
+			outSlot = -1;
+		}
+	});
+	if (unmapAfter) UnmapViewOfFile(unmapAfter);
+	return true;
+}
+
+bool SafeCopyToView(void *dst, const void *src, size_t bytes) noexcept
+{
+	__try {
+		memcpy(dst, src, bytes);
+		return true;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
 		return false;
 	}
+}
+
+bool StoreTextureBackupImpl(TextureBackup &backup, const std::atomic<uint32_t> *gen, uint32_t expectedGen,
+                            const void *data, size_t bytes, TextureBackupKind kind)
+{
+	if (!data || bytes == 0u || bytes > kChunkBytes) {
+		if (!gen) FreeTextureBackup(backup);
+		return false;
+	}
+	if (gen && gen->load(std::memory_order_acquire) != expectedGen) return false;
 	LARGE_INTEGER start{}, end{};
 	QueryPerformanceCounter(&start);
 	const uint32_t size = static_cast<uint32_t>(bytes);
 	uint32_t capacity = 0u;
 	const uint32_t cls = QuantizeBackupClass(size, capacity);
-	const uint8_t ki = static_cast<uint8_t>(kind);
-	bool ok = false, warn = false, report = false;
+	bool warn = false, report = false, ok = false;
 	uint32_t poolChunks = 0u;
 	StoreCost cost{};
-	WithSrwExclusiveSeh(&g_lock, [&] {
-		g_everStored.store(true, std::memory_order_release);
-		const bool samePool = backup.Valid() && backup.chunk < g_chunkCount && g_chunkKind[backup.chunk] == ki;
-		if (!samePool || backup.capacity != capacity) FreeLocked(backup);
-		ok = backup.Valid() || AllocLocked(backup, capacity, cls, kind);
-		if (ok) {
-			uint8_t *view = MapChunkLocked(backup.chunk);
-			if (view) {
-				memcpy(view + backup.offset, data, size);
-				backup.size = size;
-			} else {
+
+	TextureBackup tmp{};
+	if (AllocBlockUnlocked(tmp, capacity, cls, kind, warn, poolChunks)) {
+		uint8_t *viewData = nullptr;
+		int viewSlot = -1;
+		bool copied = false;
+		if ((!gen || gen->load(std::memory_order_acquire) == expectedGen) &&
+		    PinViewForChunk(tmp.chunk, viewData, viewSlot)) {
+			// Run pagefile memcpy completely outside g_lock so SimThread DropBackup/FreeTextureBackup
+			// never stalls or convoys behind the async backup worker (#469/#517792).
+			copied = SafeCopyToView(viewData + tmp.offset, data, size);
+		}
+		WithSrwExclusiveSeh(&g_lock, [&] {
+			if (viewSlot >= 0 && g_views[viewSlot].pinCount > 0u) --g_views[viewSlot].pinCount;
+			const bool stale = gen && gen->load(std::memory_order_seq_cst) != expectedGen;
+			if (copied && !stale) {
 				FreeLocked(backup);
+				backup.offset   = tmp.offset;
+				backup.capacity = tmp.capacity;
+				backup.size     = size;
+				std::atomic_ref<uint32_t>(backup.chunk).store(tmp.chunk, std::memory_order_seq_cst);
+				// Dekker re-check paired with DropBackup's seq_cst gen++ -> ValidAtomic():
+				// if DropBackup ran concurrently and skipped g_lock, free our new block immediately.
+				if (gen && gen->load(std::memory_order_seq_cst) != expectedGen) {
+					FreeLocked(backup);
+					ok = false;
+				} else {
+					ok = true;
+				}
+			} else {
+				FreeLocked(tmp);
 				ok = false;
 			}
-		}
-		PoolState &pool = g_pools[ki];
-		warn = !ok && !pool.warned;
-		if (warn) pool.warned = true;
-		poolChunks = pool.chunkCount;
-		QueryPerformanceCounter(&end);
-		const int64_t ticks = end.QuadPart - start.QuadPart;
-		++g_cost.count;
-		g_cost.bytes += ok ? size : 0u;
-		g_cost.ticks += ticks;
-		if (ticks > g_cost.worst) g_cost.worst = ticks;
-		cost = g_cost;
-		report = cost.count == cost.reportAt;
-		if (report) g_cost.reportAt *= 4u;
-	});
+			QueryPerformanceCounter(&end);
+			const int64_t ticks = end.QuadPart - start.QuadPart;
+			++g_cost.count;
+			g_cost.bytes += ok ? size : 0u;
+			g_cost.ticks += ticks;
+			if (ticks > g_cost.worst) g_cost.worst = ticks;
+			cost = g_cost;
+			report = cost.count == cost.reportAt;
+			if (report) g_cost.reportAt *= 4u;
+		});
+		if (viewSlot < 0 && viewData) UnmapViewOfFile(viewData);
+	}
 	if (report) {
 		LARGE_INTEGER freq{};
 		QueryPerformanceFrequency(&freq);
@@ -223,6 +382,18 @@ bool StoreTextureBackup(TextureBackup &backup, const void *data, size_t bytes, T
 	return ok;
 }
 
+} // namespace
+
+bool TextureBackupEnabled()
+{
+	return g_cfg.textureBackup || g_textureBackupOn.load(std::memory_order_relaxed);
+}
+
+bool StoreTextureBackup(TextureBackup &backup, const void *data, size_t bytes, TextureBackupKind kind)
+{
+	return StoreTextureBackupImpl(backup, nullptr, 0u, data, bytes, kind);
+}
+
 bool PatchTextureBackup(TextureBackup &backup, uint32_t totalSize, uint32_t offset, const void *data, size_t bytes,
                         TextureBackupKind kind)
 {
@@ -235,24 +406,29 @@ bool PatchTextureBackup(TextureBackup &backup, uint32_t totalSize, uint32_t offs
 	const uint8_t ki = static_cast<uint8_t>(kind);
 	bool ok = false, warn = false;
 	uint32_t poolChunks = 0u;
+	uint8_t *transientView = nullptr;
 	WithSrwExclusiveSeh(&g_lock, [&] {
 		g_everStored.store(true, std::memory_order_release);
 		const bool reuse = backup.Valid() && backup.chunk < g_chunkCount && g_chunkKind[backup.chunk] == ki &&
 		                   backup.size == totalSize && backup.capacity == capacity;
 		if (!reuse) FreeLocked(backup);
-		ok = reuse || AllocLocked(backup, capacity, cls, kind);
+		TextureBackup target = reuse ? backup : TextureBackup{};
+		ok = reuse || AllocLocked(target, capacity, cls, kind);
 		if (ok) {
-			uint8_t *view = MapChunkLocked(backup.chunk);
+			uint8_t *view = MapChunkLocked(target.chunk, transientView);
 			if (view) {
-				uint8_t *dst = view + backup.offset;
+				uint8_t *dst = view + target.offset;
 				if (!reuse) {
 					if (offset > 0u) memset(dst, 0, offset);
 					if (offset + bytes < totalSize) memset(dst + offset + bytes, 0, totalSize - offset - bytes);
 				}
 				memcpy(dst + offset, data, bytes);
-				backup.size = totalSize;
+				backup.offset   = target.offset;
+				backup.capacity = target.capacity;
+				backup.size     = totalSize;
+				std::atomic_ref<uint32_t>(backup.chunk).store(target.chunk, std::memory_order_seq_cst);
 			} else {
-				if (!reuse) FreeLocked(backup);
+				if (!reuse) FreeLocked(target);
 				ok = false;
 			}
 		}
@@ -261,6 +437,7 @@ bool PatchTextureBackup(TextureBackup &backup, uint32_t totalSize, uint32_t offs
 		if (warn) pool.warned = true;
 		poolChunks = pool.chunkCount;
 	});
+	if (transientView) UnmapViewOfFile(transientView);
 	if (warn) {
 		LogWarn("TextureBackup: no room for %s after %u MB, further %s are not saved",
 		        kind == TextureBackupKind::Buffer ? "buffers" : "textures",
@@ -273,6 +450,7 @@ bool PatchTextureBackup(TextureBackup &backup, uint32_t totalSize, uint32_t offs
 uint32_t TextureBackupSize(const TextureBackup &backup)
 {
 	if (!g_everStored.load(std::memory_order_acquire)) return 0u;
+	if (!backup.ValidAtomic()) return 0u;
 	AcquireSRWLockShared(&g_lock);
 	const uint32_t bytes = backup.Valid() ? backup.size : 0u;
 	ReleaseSRWLockShared(&g_lock);
@@ -282,17 +460,25 @@ uint32_t TextureBackupSize(const TextureBackup &backup)
 bool LoadTextureBackup(const TextureBackup &backup, void *out, size_t bytes)
 {
 	if (!out) return false;
+	if (!g_everStored.load(std::memory_order_acquire)) return false;
 	// Another thread may free this backup and hand its block to a new owner, so nothing is read before the lock.
-	AcquireSRWLockExclusive(&g_lock);
-	const uint8_t *view = backup.Valid() && backup.size == bytes ? MapChunkLocked(backup.chunk) : nullptr;
-	if (view) memcpy(out, view + backup.offset, bytes);
-	ReleaseSRWLockExclusive(&g_lock);
-	return view != nullptr;
+	uint8_t *transientView = nullptr;
+	bool ok = false;
+	WithSrwExclusiveSeh(&g_lock, [&] {
+		const uint8_t *view = backup.Valid() && backup.size == bytes ? MapChunkLocked(backup.chunk, transientView) : nullptr;
+		if (view) {
+			memcpy(out, view + backup.offset, bytes);
+			ok = true;
+		}
+	});
+	if (transientView) UnmapViewOfFile(transientView);
+	return ok;
 }
 
 void FreeTextureBackup(TextureBackup &backup)
 {
 	if (!g_everStored.load(std::memory_order_acquire)) return;
+	if (!backup.ValidAtomic()) return;
 	WithSrwExclusiveSeh(&g_lock, [&] {
 		FreeLocked(backup);
 	});
@@ -327,62 +513,7 @@ bool                               g_asyncShuttingDown = false;
 bool StoreTextureBackupChecked(TextureBackup &backup, const std::atomic<uint32_t> *gen, uint32_t expectedGen,
                                const void *data, size_t bytes, TextureBackupKind kind)
 {
-	if (!data || bytes == 0u || bytes > kChunkBytes) return false;
-	if (gen && gen->load(std::memory_order_acquire) != expectedGen) return false;
-	LARGE_INTEGER start{}, end{};
-	QueryPerformanceCounter(&start);
-	const uint32_t size = static_cast<uint32_t>(bytes);
-	uint32_t capacity = 0u;
-	const uint32_t cls = QuantizeBackupClass(size, capacity);
-	const uint8_t ki = static_cast<uint8_t>(kind);
-	bool ok = false, warn = false, report = false;
-	uint32_t poolChunks = 0u;
-	StoreCost cost{};
-	WithSrwExclusiveSeh(&g_lock, [&] {
-		if (gen && gen->load(std::memory_order_acquire) != expectedGen) return;
-		g_everStored.store(true, std::memory_order_release);
-		const bool samePool = backup.Valid() && backup.chunk < g_chunkCount && g_chunkKind[backup.chunk] == ki;
-		if (!samePool || backup.capacity != capacity) FreeLocked(backup);
-		ok = backup.Valid() || AllocLocked(backup, capacity, cls, kind);
-		if (ok) {
-			uint8_t *view = MapChunkLocked(backup.chunk);
-			if (view) {
-				memcpy(view + backup.offset, data, size);
-				backup.size = size;
-			} else {
-				FreeLocked(backup);
-				ok = false;
-			}
-		}
-		PoolState &pool = g_pools[ki];
-		warn = !ok && !pool.warned;
-		if (warn) pool.warned = true;
-		poolChunks = pool.chunkCount;
-		QueryPerformanceCounter(&end);
-		const int64_t ticks = end.QuadPart - start.QuadPart;
-		++g_cost.count;
-		g_cost.bytes += ok ? size : 0u;
-		g_cost.ticks += ticks;
-		if (ticks > g_cost.worst) g_cost.worst = ticks;
-		cost = g_cost;
-		report = cost.count == cost.reportAt;
-		if (report) g_cost.reportAt *= 4u;
-	});
-	if (report) {
-		LARGE_INTEGER freq{};
-		QueryPerformanceFrequency(&freq);
-		const double ms = 1000.0 / static_cast<double>(freq.QuadPart);
-		LogInfo("TextureBackup: saved %u levels, %.1f MB in %.2f ms, slowest %.3f ms", cost.count,
-		        static_cast<double>(cost.bytes) / 1048576.0, static_cast<double>(cost.ticks) * ms,
-		        static_cast<double>(cost.worst) * ms);
-	}
-	if (warn) {
-		LogWarn("TextureBackup: no room for %s after %u MB, further %s are not saved",
-		        kind == TextureBackupKind::Buffer ? "buffers" : "textures",
-		        poolChunks * (kChunkBytes >> 20),
-		        kind == TextureBackupKind::Buffer ? "buffers" : "textures");
-	}
-	return ok;
+	return StoreTextureBackupImpl(backup, gen, expectedGen, data, bytes, kind);
 }
 
 VOID CALLBACK AsyncBackupWorker(PTP_CALLBACK_INSTANCE, PVOID, PTP_WORK)
