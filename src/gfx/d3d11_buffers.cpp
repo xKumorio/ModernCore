@@ -170,14 +170,18 @@ HRESULT STDMETHODCALLTYPE D11VertexBuffer9::Lock(UINT Offset, UINT SizeToLock, v
 		                          (((Flags & D3DLOCK_READONLY) != 0 && m_everUploaded) ||
 		                           (overlaps && (Flags & D3DLOCK_DISCARD) == 0));
 		if (m_uploadTicket || needPreserve) {
-			bool restored = false;
-			if (needPreserve && m_backupComplete && TextureBackupSize(m_backup) == m_desc.Size) {
-				if (m_uploadTicket) m_dev->m_recentUploads.Take(m_uploadTicket, nullptr);
+			bool restored = m_uploadTicket &&
+			                m_dev->m_recentUploads.Take(m_uploadTicket, needPreserve ? &m_cpuBuf : nullptr);
+			if (needPreserve && restored && m_cpuBuf.size() < m_desc.Size) {
+				std::vector<uint8_t>().swap(m_cpuBuf);
+				restored = false;
+			}
+			if (!restored && needPreserve && m_backupComplete && TextureBackupSize(m_backup) == m_desc.Size) {
 				m_cpuBuf.resize(m_desc.Size);
 				restored = LoadTextureBackup(m_backup, m_cpuBuf.data(), m_desc.Size);
 				if (!restored) std::vector<uint8_t>().swap(m_cpuBuf);
 			}
-			if (!restored) {
+			if (!restored && needPreserve) {
 				const HRESULT hr = m_dev->RestoreStaticBuffer(m_uploadTicket, needPreserve, m_buf, m_desc.Size,
 				                                             &m_mainCmdWriteFrame, m_cpuBuf, ReadbackKind::Vertex);
 				if (FAILED(hr)) {
@@ -451,14 +455,18 @@ HRESULT STDMETHODCALLTYPE D11IndexBuffer9::Lock(UINT Offset, UINT SizeToLock, vo
 		                          (((Flags & D3DLOCK_READONLY) != 0 && m_everUploaded) ||
 		                           (overlaps && (Flags & D3DLOCK_DISCARD) == 0));
 		if (m_uploadTicket || needPreserve) {
-			bool restored = false;
-			if (needPreserve && m_backupComplete && TextureBackupSize(m_backup) == m_desc.Size) {
-				if (m_uploadTicket) m_dev->m_recentUploads.Take(m_uploadTicket, nullptr);
+			bool restored = m_uploadTicket &&
+			                m_dev->m_recentUploads.Take(m_uploadTicket, needPreserve ? &m_cpuBuf : nullptr);
+			if (needPreserve && restored && m_cpuBuf.size() < m_desc.Size) {
+				std::vector<uint8_t>().swap(m_cpuBuf);
+				restored = false;
+			}
+			if (!restored && needPreserve && m_backupComplete && TextureBackupSize(m_backup) == m_desc.Size) {
 				m_cpuBuf.resize(m_desc.Size);
 				restored = LoadTextureBackup(m_backup, m_cpuBuf.data(), m_desc.Size);
 				if (!restored) std::vector<uint8_t>().swap(m_cpuBuf);
 			}
-			if (!restored) {
+			if (!restored && needPreserve) {
 				const HRESULT hr = m_dev->RestoreStaticBuffer(m_uploadTicket, needPreserve, m_buf, m_desc.Size,
 				                                             &m_mainCmdWriteFrame, m_cpuBuf, ReadbackKind::Index);
 				if (FAILED(hr)) {

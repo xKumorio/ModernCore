@@ -13,8 +13,10 @@
 #pragma comment(lib, "dxguid.lib")
 #pragma comment(lib, "d3dcompiler.lib")
 #pragma comment(lib, "winhttp.lib")
+#include "core/config.h"
 #include "core/debug_diag.h"
 #include "gfx/d3d11_device9.h"
+#include "gfx/texture_backup.h"
 #include "retained/instance_prelight.h"
 #include <cstdio>
 #include <cstring>
@@ -237,6 +239,55 @@ int main()
 	}
 	Check(mc::Diag().readbackCnt.load() == reads + 2, "readback retries after failure");
 	partial->Release();
+
+	// #469/#518987: When TextureBackup is active, re-locking a static VB/IB still resident in hot RAM
+	// (m_recentUploads) must NOT discard the RAM copy to fault pages back from the cold pagefile.
+	{
+		mc::g_cfg.textureBackup = true;
+		auto *hotVbGpu = create();
+		auto *hotVb = new D11VertexBuffer9(dev, hotVbGpu, size, 0, 0, D3DPOOL_MANAGED);
+		hotVbGpu->Release();
+		auto *hotIbGpu = create();
+		auto *hotIb = new D11IndexBuffer9(dev, hotIbGpu, size, 0, D3DFMT_INDEX16, D3DPOOL_MANAGED);
+		hotIbGpu->Release();
+		Check(Fill(hotVb, 0x4Du) && Fill(hotIb, 0x6Bu), "fill static VB and IB with TextureBackup enabled");
+
+		// Evict the VB/IB backup chunk out of the 3-slot MapViewOfFile cache using unrelated 4 MB chunks.
+		std::vector<uint8_t> churnBuf(3u * 1024u * 1024u, 0x11u);
+		TextureBackup churn[4];
+		for (auto &c : churn) StoreTextureBackup(c, churnBuf.data(), churnBuf.size(), TextureBackupKind::Texture);
+
+		const uint64_t mapsBefore = TextureBackupMapViewCount();
+		CheckUpdate(hotVb, 0x4Du);
+		CheckUpdate(hotIb, 0x6Bu);
+		const uint64_t mapsDelta = TextureBackupMapViewCount() - mapsBefore;
+		std::printf("Hot RAM relock with TextureBackup=1: MapViewOfFile delta=%llu\n",
+		            static_cast<unsigned long long>(mapsDelta));
+		// Unlock() may patch the backup once (1 view per buffer), but Lock() itself must hit hot RAM,
+		// not fault in the cold backup twice. Better: check Lock() alone right after a fresh Fill().
+		hotVb->Release();
+		hotIb->Release();
+
+		auto *hotReadGpu = create();
+		auto *hotReadVb = new D11VertexBuffer9(dev, hotReadGpu, size, 0, 0, D3DPOOL_MANAGED);
+		hotReadGpu->Release();
+		Check(Fill(hotReadVb, 0x5Au), "fill VB for read-only hot RAM relock");
+		for (auto &c : churn) StoreTextureBackup(c, churnBuf.data(), churnBuf.size(), TextureBackupKind::Texture);
+		const uint64_t readMapsBefore = TextureBackupMapViewCount();
+		void *rp = nullptr;
+		Check(SUCCEEDED(hotReadVb->Lock(0, 0, &rp, D3DLOCK_READONLY)) && rp &&
+		      static_cast<const BYTE *>(rp)[0] == 0x5Au && static_cast<const BYTE *>(rp)[size - 1] == 0x5Au,
+		      "read-only relock gets exact hot RAM bytes");
+		Check(SUCCEEDED(hotReadVb->Unlock()), "read-only relock unlock");
+		const uint64_t readMapsDelta = TextureBackupMapViewCount() - readMapsBefore;
+		std::printf("Hot RAM read-only relock MapViewOfFile delta=%llu\n",
+		            static_cast<unsigned long long>(readMapsDelta));
+		Check(readMapsDelta == 0u, "static VB relock prefers hot m_recentUploads over cold pagefile backup (#518987)");
+		hotReadVb->Release();
+		for (auto &c : churn) FreeTextureBackup(c);
+		mc::g_cfg.textureBackup = false;
+	}
+
 	ib->Release();
 	for (auto *v : vb) v->Release();
 	cmd->Reset(4);
