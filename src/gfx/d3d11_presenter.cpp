@@ -87,6 +87,8 @@ bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 
 	if (SentinelEnv().hasAmazing)
 		InstallAmazingDxgiWindowLongGuard();
+	if (ShouldAutoEnableTextureBackup(0u, 0u, g_cfg.exclusiveFullscreen, SentinelEnv().hasAmazing))
+		EnableTextureBackup();
 
 	auto checkHybrid = [](void *u, LUID rLuid, bool isVirt, uint32_t vramMb, bool hasOut, LUID *outDisp) -> bool {
 		return QueryWindowDisplayCrossAdapter(static_cast<HWND>(u), rLuid, isVirt, vramMb, hasOut, outDisp);

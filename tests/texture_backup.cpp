@@ -295,6 +295,12 @@ void TestStorage()
 	Check(AdapterNeedsTextureBackup(0x8086u, 128u), "128 MB Intel iGPUs start with it");
 	Check(!AdapterNeedsTextureBackup(0x8086u, 8192u) && !AdapterNeedsTextureBackup(0x1002u, 128u) &&
 	      !AdapterNeedsTextureBackup(0x10DEu, 3072u), "other adapters wait for a loss");
+	Check(ShouldAutoEnableTextureBackup(0x1002u, 3072u, false, true),
+	      "Amazing Online starts with pagefile backup on discrete GPUs (#319)");
+	Check(ShouldAutoEnableTextureBackup(0x10DEu, 3072u, true, false),
+	      "ExclusiveFullscreen starts with pagefile backup");
+	Check(!ShouldAutoEnableTextureBackup(0x1002u, 3072u, false, false),
+	      "non-Amazing windowed discrete GPUs wait for VA pressure or device loss");
 	EnableTextureBackup();
 	Check(TextureBackupEnabled(), "a device loss turns it on");
 }

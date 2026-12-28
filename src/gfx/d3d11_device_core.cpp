@@ -769,6 +769,10 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 			LogWarn("VA Guard: low 32-bit VA (%u MB free) -> trimming GPU/RT pools "
 			        "(idleCPU=%zuKB pendingCPU=%lluKB pooledTexEst=%lluKB arenaFreed=%zuKB)",
 			        freeVa, staging >> 10, m_pendingCpuTrimBytes >> 10, pooled >> 10, freedArena >> 10);
+			// Arm page-file texture/mesh backup (<=12 MB VA) before trimming CPU copies so a low-VA 0x887A0020
+			// driver reset can restore skins/cars/world textures instead of leaving them blank (#319).
+			if (freeVa == 0u || freeVa >= 160u)
+				EnableTextureBackup();
 			FlushPendingCpuTrims(0u);
 			RawByteBufTrim(); TrimIdleFontAtlasCache(this);
 			m_recentUploads.Trim();
