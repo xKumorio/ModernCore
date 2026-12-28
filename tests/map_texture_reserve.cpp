@@ -191,9 +191,111 @@ static bool TestArizonaBurstAndLargeShape(ID3D11Device *gpu)
 			cr1024Ok = (c1024Hits == 896u);
 		}
 	}
-	std::printf("Arizona expanded reserve: burst=%u/128 large1024=%d tiny2x2=%d shape72=%d crowd384=%d crEscalate=%d seed64=%d cr896=%d\n",
-	            burstHits, largeHit, tinyHit, shape72Hit, crowdOk, crEscalateOk, seedOk, cr1024Ok);
-	return burstHits == 128u && largeHit && tinyHit && shape72Hit && crowdOk && crEscalateOk && seedOk && cr1024Ok;
+	// 7. Verify boot-seeded bins are pinned against cold-bin eviction under budget saturation,
+	//    small 32x32/128x128 bursts do not waste 64 KiB/tex budget, multi-victim reclamation frees
+	//    multiple small cold bins for a larger unpinned burst, and VA resume re-seeds pinned bins (#258/#524243).
+	bool pinnedOk = false, smallAccountingOk = false, multiVictimOk = false, vaReseedOk = false;
+	{
+		MapTextureReserve pinned;
+		// 256 pages = 16 MiB = 4096 4KiB units.
+		if (pinned.Start(gpu, 256u, MapTextureReserve::kMaxBins, 1024u)) {
+			const auto pTake = [&](const D3D11_TEXTURE2D_DESC &d) {
+				ID3D11Texture2D *tex = nullptr;
+				ID3D11ShaderResourceView *srv = nullptr, *mip0 = nullptr;
+				const auto r = pinned.Take(d, tex, srv, mip0);
+				if (mip0) mip0->Release();
+				if (srv) srv->Release();
+				if (tex) tex->Release();
+				return r;
+			};
+			const auto pFill = [&] {
+				pinned.EndFrame(false);
+				WaitForThreadpoolWorkCallbacks(pinned.*Work::value, FALSE);
+			};
+			// Seed 64x 512x512 BC1 m1 (64 * 32 units = 2048 units = 8 MiB, half of budget), leaving 2048 units free.
+			const D3D11_TEXTURE2D_DESC d512{ 512u, 512u, 1u, 1u, DXGI_FORMAT_BC1_UNORM, {1, 0},
+			                                 D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+			pinned.Seed(d512, 64u);
+			pFill();
+			// Small 32x32 BC1 m6 burst (247x -> 741x at 3x scale = 741 units = 2.9 MiB instead of 46 MiB!).
+			const D3D11_TEXTURE2D_DESC d32{ 32u, 32u, 6u, 1u, DXGI_FORMAT_BC1_UNORM, {1, 0},
+			                                D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+			for (UINT i = 0; i < 64u; ++i) pTake(d32);
+			pFill();
+			unsigned s32Hits = 0u;
+			for (UINT i = 0; i < 64u; ++i)
+				if (pTake(d32) == mc::MapReserveResult::Ready) ++s32Hits;
+			smallAccountingOk = (s32Hits == 64u);
+			// Now saturate the remaining dynamic budget with several 512x512 BC3 shapes so cold eviction runs,
+			// while d512 stays untouched (oldest lastUse = 1!).
+			for (UINT m = 1u; m <= 6u; ++m) {
+				const D3D11_TEXTURE2D_DESC heavy{ 512u, 512u, m, 1u, DXGI_FORMAT_BC3_UNORM, {1, 0},
+				                                  D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+				for (UINT j = 0; j < 12u; ++j) pTake(heavy);
+				pFill();
+			}
+			// Verify all 64 seeded 512x512 BC1 m1 textures are STILL ready (never evicted!).
+			unsigned pHits = 0u;
+			for (UINT i = 0; i < 64u; ++i)
+				if (pTake(d512) == mc::MapReserveResult::Ready) ++pHits;
+			pinnedOk = (pHits == 64u);
+			// Verify VA pause + resume clears pinned bins cleanly and resumes demand-driven warming without re-blasting boot seeds.
+			pinned.EndFrame(true);
+			WaitForThreadpoolWorkCallbacks(pinned.*Work::value, FALSE);
+			pinned.EndFrame(false, true);
+			WaitForThreadpoolWorkCallbacks(pinned.*Work::value, FALSE);
+			const bool noImmediateReblast = (pTake(d512) != mc::MapReserveResult::Ready);
+			for (UINT i = 0; i < 4u; ++i) pTake(d512);
+			pinned.EndFrame(false, true);
+			WaitForThreadpoolWorkCallbacks(pinned.*Work::value, FALSE);
+			unsigned resumeHits = 0u;
+			for (UINT i = 0; i < 4u; ++i)
+				if (pTake(d512) == mc::MapReserveResult::Ready) ++resumeHits;
+			vaReseedOk = noImmediateReblast && (resumeHits == 4u);
+			pinned.Stop();
+		}
+	}
+	flushWarp();
+	{
+		// Multi-victim cold reclamation: fill a 64-page (1024-unit) reserve with 8 small unpinned bins (~128 units each),
+		// then demand 16x 512x512 BC1 m1 (512 units -> requires evicting >=4 cold bins in one pass).
+		MapTextureReserve mv;
+		if (mv.Start(gpu, 64u, MapTextureReserve::kMaxBins, 512u)) {
+			const auto mTake = [&](const D3D11_TEXTURE2D_DESC &d) {
+				ID3D11Texture2D *tex = nullptr;
+				ID3D11ShaderResourceView *srv = nullptr, *mip0 = nullptr;
+				const auto r = mv.Take(d, tex, srv, mip0);
+				if (mip0) mip0->Release();
+				if (srv) srv->Release();
+				if (tex) tex->Release();
+				return r;
+			};
+			const auto mFill = [&] {
+				mv.EndFrame(false);
+				WaitForThreadpoolWorkCallbacks(mv.*Work::value, FALSE);
+			};
+			for (UINT i = 0; i < 8u; ++i) {
+				const D3D11_TEXTURE2D_DESC d{ 256u, 256u, 1u + (i % 4u), 1u,
+				                              (i < 4u) ? DXGI_FORMAT_BC3_UNORM : DXGI_FORMAT_BC1_UNORM, {1, 0},
+				                              D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+				for (UINT j = 0; j < 8u; ++j) mTake(d);
+				mFill();
+			}
+			const D3D11_TEXTURE2D_DESC big{ 512u, 512u, 1u, 1u, DXGI_FORMAT_BC1_UNORM, {1, 0},
+			                                D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+			for (UINT j = 0; j < 16u; ++j) mTake(big);
+			mFill();
+			unsigned bigHits = 0u;
+			for (UINT j = 0; j < 16u; ++j)
+				if (mTake(big) == mc::MapReserveResult::Ready) ++bigHits;
+			multiVictimOk = (bigHits == 16u);
+			mv.Stop();
+		}
+	}
+	std::printf("Arizona expanded reserve: burst=%u/128 large1024=%d tiny2x2=%d shape72=%d crowd384=%d crEscalate=%d seed64=%d cr896=%d pinned=%d smallAcc=%d multiVictim=%d vaReseed=%d\n",
+	            burstHits, largeHit, tinyHit, shape72Hit, crowdOk, crEscalateOk, seedOk, cr1024Ok, pinnedOk, smallAccountingOk, multiVictimOk, vaReseedOk);
+	return burstHits == 128u && largeHit && tinyHit && shape72Hit && crowdOk && crEscalateOk && seedOk && cr1024Ok &&
+	       pinnedOk && smallAccountingOk && multiVictimOk && vaReseedOk;
 }
 
 static bool TestReserveReassignment(ID3D11Device *gpu, bool exhaustPages)
