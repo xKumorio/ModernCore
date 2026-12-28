@@ -2,6 +2,7 @@
 #include "d3d11_presenter.h"
 #include "d3d11_formats.h"
 #include "swapchain_transition.h"
+#include "gpu_sample.h"
 #include "../core/config.h"
 #include "../core/delay_load_guard.h"
 #include "../core/debug_diag.h"
@@ -456,6 +457,10 @@ void D3D11Presenter::PollGpuTimer()
 	const uint32_t r = m_tsIssued[m_tsWriteIdx] ? m_tsWriteIdx : (m_tsWriteIdx + 1u) % kGpuQuerySlots;
 	float ms = 0.0f;
 	if (!ReadGpuTimer(m_ctx, m_tsDisjoint[r], m_tsStart[r], m_tsEnd[r], m_tsIssued[r], ms)) return;
+	// A pair that straddled a stall measures the stall, not the frame, and the EMA below keeps 15% of it
+	// for the next seconds - which then moves adaptive aniso and the replay decisions that compare
+	// m_lastGpuMs against 6 ms. Drop such samples instead of filtering them.
+	if (!IsPlausibleGpuSampleMs(ms)) return;
 	m_lastGpuMs = (m_lastGpuMs <= 0.0f) ? ms : (m_lastGpuMs * 0.85f + ms * 0.15f);
 	m_exec.UpdateAdaptiveAniso(m_lastGpuMs);
 }
