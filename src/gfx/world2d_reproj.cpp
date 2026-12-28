@@ -279,11 +279,13 @@ uint16_t World2DReproj::MatchClusterToAnchor(const Cluster2D &c, bool isRhw, boo
 		}
 	}
 	// Rigid RHW parent-child lock: HP/armor bars drawn directly below an already-matched nametag text
-	// inherit that nametag's exact anchor so bars never detach or hijack a distant background ped in crowds.
-	if (bestId == 0u && isRhw && !isVertsOnly && !(blockSpatialHud && (inCrosshair || inRadarCorner)) && c.primCount <= 24u && w <= 160.0f && h <= 36.0f) {
+	// (either Arizona RHW or SA-MP vOnly ID3DXFont/ID3DXSprite, including high-poly rounded bars #489/#539131)
+	// inherit that nametag's exact anchor so bars never detach or get killed by crosshair guard.
+	if (bestId == 0u && isRhw && !isVertsOnly && !(blockSpatialHud && inRadarCorner) &&
+	    c.primCount >= 2u && w >= 8.0f && w <= 160.0f && h >= 2.0f && h <= 36.0f) {
 		for (size_t ri = m_matchedRects.size(); ri > 0u; --ri) {
 			const auto &mr = m_matchedRects[ri - 1u];
-			if ((mr.flags & 5u) != 5u) continue;
+			if ((mr.flags & 4u) == 0u) continue;
 			const float mrCx = 0.5f * (mr.minX + mr.maxX);
 			if (c.minX >= mr.minX - 16.0f && c.maxX <= mr.maxX + 16.0f && fabsf(cx - mrCx) <= 24.0f &&
 			    c.minY >= mr.maxY - 4.0f && c.minY <= mr.maxY + 24.0f) {
@@ -432,13 +434,12 @@ uint16_t World2DReproj::MatchClusterToAnchor(const Cluster2D &c, bool isRhw, boo
 		}
 		const float ad2 = adx * adx + ady * ady;
 		const bool anchorMoved = ancOffPrev || (hasAncDelta && ad2 >= 0.64f);
-		const bool ancMoving3d = ((a.negDeltaPos[0] * a.negDeltaPos[0] + a.negDeltaPos[1] * a.negDeltaPos[1] + a.negDeltaPos[2] * a.negDeltaPos[2]) > 1e-4f) ||
-		                         ((a.flags & (kW2DFlagLocalVeh | kW2DFlagLocalPed)) != 0u);
 		if (isStaticHud) {
 			const bool edgeHud = (c.minX > 0.72f * fw || c.maxX < 0.28f * fw || c.minY < 0.14f * fh || c.maxY > 0.78f * fh);
-			// A car matching our speed sits at the same screen pixel; require >=2px divergence before poisoning provenHud
-			// in the central 3D area so 0.8px head-bob never kills a moving vehicle nametag.
-			const bool divEnough = (edgeHud || !ancMoving3d) ? anchorMoved : (ancOffPrev || (hasAncDelta && ad2 >= 4.0f));
+			// In the central 3D area, require >=2px anchor divergence before poisoning provenHud:
+			// integer-snapped ID3DXFont/CSprite nametags can stay at the same integer pixel across <=1.41px
+			// of float anchor motion (#489/#539131), and matching-speed vehicles sit near the same pixel.
+			const bool divEnough = edgeHud ? anchorMoved : (ancOffPrev || (hasAncDelta && ad2 >= 4.0f));
 			if (divEnough || (!fromRhwParent && strictStaticHud && camMoved && edgeHud)) {
 				if (outProvenHud && camMoved && strictStaticHud && divEnough) *outProvenHud = 1u;
 				return 0u;
@@ -502,8 +503,10 @@ uint16_t World2DReproj::MatchClusterToAnchor(const Cluster2D &c, bool isRhw, boo
 			}
 		}
 		if (m_matchedRects.size() < 512u && (!isRhw || (c.primCount >= 2u && w >= 6.0f && h >= 4.0f && h <= 80.0f))) {
+			const bool isVOnlyNametag = isVertsOnly && !isRhw && c.primCount >= 8u && w >= 16.0f && h >= 6.0f && h <= 40.0f;
 			const uint16_t flags = isRhw ? static_cast<uint16_t>(1u | (c.primCount >= 8u ? 4u : 0u))
-			                             : ((orthoBadgeOk && c.primCount > 12u && w > h) ? kOrthoBadge : 0u);
+			                             : (isVOnlyNametag ? static_cast<uint16_t>(4u)
+			                                               : ((orthoBadgeOk && c.primCount > 12u && w > h) ? kOrthoBadge : 0u));
 			m_matchedRects.push_back({ c.minX, c.minY, c.maxX, c.maxY, bestId, flags });
 		}
 		if (mc::IsDebugSessionActive())

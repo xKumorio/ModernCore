@@ -417,6 +417,35 @@ int main()
 		check(r.m_scratchTags.size() > fillFirstVert &&
 		      r.m_scratchTags[0] != 0u && r.m_scratchTags[0] == r.m_scratchTags[fillFirstVert],
 		      "Evolve 2D nametag outline and fill inside one draw call (>8 clusters apart) must share one anchor");
+
+		// SA-MP vOnly nametag + RHW HP bar regression (#489/#539131):
+		// 1) Central integer-snapped ID3DXFont nametag must NOT be poisoned as provenHud on <2px float anchor drift.
+		// 2) High-poly RHW HP bars directly below matched vOnly nametags (even near crosshair) inherit parent anchor.
+		r.m_matchedRects.clear();
+		r.m_prevClusters.clear();
+		r.m_currClusters.clear();
+		r.m_hasPrevFrame = true;
+		r.m_simCamPos[0] = 0.05f;
+		r.m_prevCamPos[0] = 0.0f;
+		r.m_anchorCount = 2;
+		r.m_anchors[1] = {};
+		r.m_anchors[1].flags = kW2DKindCalcScreen | 0x10u;
+		r.m_anchors[1].screenPos[0] = 612.85f; r.m_anchors[1].screenPos[1] = 436.0f;
+		r.m_anchors[1].prevScreenPos[0] = 612.0f; r.m_anchors[1].prevScreenPos[1] = 436.0f;
+		r.m_anchors[2] = {};
+		r.m_anchors[2].flags = kW2DKindCalcScreen | 0x10u;
+		r.m_anchors[2].screenPos[0] = 1016.0f; r.m_anchors[2].screenPos[1] = 524.0f;
+		r.m_anchors[2].prevScreenPos[0] = 1016.0f; r.m_anchors[2].prevScreenPos[1] = 524.0f;
+		r.m_prevClusters.push_back({ 612.5f, 436.5f, 135.0f, 11.0f, 128u, 0u });
+		r.m_prevClusters.push_back({ 1016.0f, 524.0f, 100.0f, 12.0f, 180u, 0u });
+		const uint16_t ntOutline = draw({545, 680, 431, 442, 128}, false, true);
+		const uint16_t ntCenter  = draw({966, 1066, 518, 530, 180}, false, true);
+		const uint16_t hpBar1    = draw({594, 629, 443, 447, 900}, true, false);
+		const uint16_t hpBar2    = draw({1002, 1026, 531, 535, 600}, true, false);
+		check(ntOutline == 1u && hpBar1 == 1u,
+		      "central integer-snapped vOnly nametag avoids provenHud poisoning and locks its RHW HP bar (#489)");
+		check(ntCenter == 2u && hpBar2 == 2u,
+		      "RHW HP bar directly below matched vOnly nametag inherits anchor even near crosshair (#489)");
 	}
 
 	{
