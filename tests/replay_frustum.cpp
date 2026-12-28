@@ -82,6 +82,17 @@ int main()
 		Scan(30.0f, 20, true, mc::input::ActiveCameraSupportsReplay(camera));
 		Check(g_wide.sectorRad == ((slot == 0 || slot == 2) ? 1 : 0), "guard used the wrong active camera");
 	}
+	// Amazing Online (#319/#528052): exclude peds and clump objects from ReplayFrustum expansion while
+	// keeping buildings, rigid atomic objects, vehicles, and all non-Amazing games expanded.
+	using mc::sim::ShouldApplyWideReplayFrustum;
+	Check(!ShouldApplyWideReplayFrustum(true, 3u, 2u), "Amazing ped must use real frustum");
+	Check(!ShouldApplyWideReplayFrustum(true, 3u, 0u), "Amazing ped without rwObj must use real frustum");
+	Check(!ShouldApplyWideReplayFrustum(true, 4u, 2u), "Amazing clump CObject must use real frustum");
+	Check(ShouldApplyWideReplayFrustum(true, 4u, 1u), "Amazing atomic CObject must keep wide guard");
+	Check(ShouldApplyWideReplayFrustum(true, 1u, 1u), "Amazing building must keep wide guard");
+	Check(ShouldApplyWideReplayFrustum(true, 2u, 2u), "Amazing vehicle must keep wide guard");
+	Check(ShouldApplyWideReplayFrustum(false, 3u, 2u), "Non-Amazing ped must keep wide guard");
+	Check(ShouldApplyWideReplayFrustum(false, 4u, 2u), "Non-Amazing clump CObject must keep wide guard");
 	if (g_failures) return 1;
 	printf("replay_frustum: PASS\n");
 	return 0;

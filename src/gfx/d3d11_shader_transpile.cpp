@@ -24,6 +24,7 @@ constexpr uint32_t kShaderCacheMagic = 0x4353434Du; // "MCSC"
 constexpr uint32_t kShaderCacheVer   = 18u;
 constexpr uint8_t kStage0SrgbCacheFlag = 8u;
 constexpr uint8_t kVsDepthBiasCacheFlag = 32u;
+constexpr uint8_t kRelConstZeroOobCacheFlag = 64u;
 constexpr uint32_t kMaxShaderCacheBytes = 64u * 1024u * 1024u;
 
 struct DiskShaderRecHdr {
@@ -208,9 +209,11 @@ void EnsureShaderCacheLoaded()
 									    dxAtBytes > 4u * 1024u * 1024u || off + recBytes > rd)
 										break;
 									// Only pixel shaders that read stage 0 need rebuilding for sRGB world mips,
-									// and vertex shaders need rebuilding for exact clip-space D3DRS_DEPTHBIAS (reprojFlags.w).
+									// vertex shaders need rebuilding for exact clip-space D3DRS_DEPTHBIAS (reprojFlags.w),
+									// and relative-indexed shaders need rebuilding for D3D9 OOB zero semantics (_mcConstRel).
 									if ((h.isPs && (h.samplerMask & 1u) && !(h.flags & kStage0SrgbCacheFlag)) ||
-									    (!h.isPs && !(h.flags & kVsDepthBiasCacheFlag))) {
+									    (!h.isPs && !(h.flags & kVsDepthBiasCacheFlag)) ||
+									    ((h.flags & 1u) && !(h.flags & kRelConstZeroOobCacheFlag))) {
 										off += recBytes;
 										continue;
 									}
@@ -289,7 +292,7 @@ void StoreShaderCache(const TranspiledShader &ts)
 	h.isPs        = ts.isPixelShader ? 1u : 0u;
 	h.majorVer    = ts.majorVer;
 	h.minorVer    = ts.minorVer;
-	h.flags       = (ts.usesRelativeConst ? 1u : 0u) | (ts.usesBoolConst ? 2u : 0u) | (ts.wroteFog ? 4u : 0u) |
+	h.flags       = (ts.usesRelativeConst ? (1u | kRelConstZeroOobCacheFlag) : 0u) | (ts.usesBoolConst ? 2u : 0u) | (ts.wroteFog ? 4u : 0u) |
 	                (ts.usesIntConst ? 16u : 0u) |
 	                ((ts.isPixelShader && (ts.samplerMask & 1u)) ? kStage0SrgbCacheFlag : 0u) |
 	                (!ts.isPixelShader ? kVsDepthBiasCacheFlag : 0u);
@@ -449,9 +452,9 @@ std::string FormatSrc(DWORD tok, bool isPs, bool hasRel, DWORD relTok,
 			usesRel = true;
 			const char comp = "xyzw"[(relTok >> 16) & 3u];
 			if (RegType(relTok) == D3DSPR_LOOP)
-				_snprintf_s(buf, sizeof(buf), _TRUNCATE, "c[clamp((int)%u + _aL, 0, 255)]", idx);
+				_snprintf_s(buf, sizeof(buf), _TRUNCATE, "_mcConstRel((int)%u + _aL)", idx);
 			else
-				_snprintf_s(buf, sizeof(buf), _TRUNCATE, "c[clamp((int)%u + (int)a0.%c, 0, 255)]", idx, comp);
+				_snprintf_s(buf, sizeof(buf), _TRUNCATE, "_mcConstRel((int)%u + (int)a0.%c)", idx, comp);
 		} else {
 			if (idx + 1u > maxC) maxC = idx + 1u;
 			_snprintf_s(buf, sizeof(buf), _TRUNCATE, "c[%u]", idx & 255u);
@@ -1190,6 +1193,15 @@ static bool TranspileD3D9ShaderClaimed(ID3D11Device *dev, const DWORD *bc, size_
 		char cbLine[128];
 		_snprintf_s(cbLine, sizeof(cbLine), _TRUNCATE, "cbuffer D3D9ConstF : register(b0) { float4 c[%u]; };\n", out.maxConstF);
 		hlsl += cbLine;
+		if (out.usesRelativeConst) {
+			// D3D9 spec: out-of-bounds relative constant reads (<0 or >=maxConstF) evaluate to (0,0,0,0),
+			// never clamping to c[0] or c[255] (e.g. sentinel bone indices in SM2.1 skinning shaders).
+			// min(u, maxConstF - 1) keeps FXC's [unroll] static array checker satisfied on compile-time OOB indices.
+			_snprintf_s(cbLine, sizeof(cbLine), _TRUNCATE,
+			            "float4 _mcConstRel(int i) { uint u = (uint)i; return (u < %uu) ? c[min(u, %uu)] : float4(0,0,0,0); }\n",
+			            out.maxConstF, out.maxConstF > 0u ? (out.maxConstF - 1u) : 0u);
+			hlsl += cbLine;
+		}
 	}
 	if (out.usesIntConst)
 		hlsl += "cbuffer D3D9ConstI : register(b6) { int4 _mcConstI[16]; };\n";

@@ -85,5 +85,25 @@ int main()
 	bool ok = Run(dev, ctx, "loop 4 from 2 step 1", shader(4, 2, 1), 12.f + 13.f + 14.f + 15.f);
 	ok &= Run(dev, ctx, "loop 3 from 0 step 5", shader(3, 0, 5), 10.f + 15.f + 20.f);
 	ok &= Run(dev, ctx, "loop 0", shader(0, 0, 1), 0.f);
+	// D3D9 spec: out-of-bounds relative constant reads (>= 256 or < 0) must return 0, not clamp to c[255] / c[0].
+	ok &= Run(dev, ctx, "loop oob high (256+) returns 0", shader(2, 250, 10), 0.f);
+	// Verify negative a0.x index returns 0 even when c[0] is non-zero (77.0f).
+	static float cNonZero0[256][4];
+	for (int i = 0; i < 256; ++i) for (float &v : cNonZero0[i]) v = (i == 0) ? 77.0f : static_cast<float>(i);
+	const D3D11_SUBRESOURCE_DATA initNz{ cNonZero0, 0, 0 };
+	ID3D11Buffer *constsNz = nullptr;
+	if (FAILED(dev->CreateBuffer(&bd, &initNz, &constsNz))) return 2;
+	ctx->VSSetConstantBuffers(0, 1, &constsNz);
+	constexpr DWORD dstA0X = 0xB0010000u, srcA0X = 0xB0000000u, srcNegC20 = 0xA1E40014u; // mod=1 (neg), reg=20
+	const std::vector<DWORD> negA0Shader{ D3DVS_VERSION(2, 0),
+		op(D3DSIO_MOVA, 2), dstA0X, srcNegC20,
+		op(D3DSIO_MOV, 3), dstR0, srcC0 | 5u | relative, srcA0X, // 5 + (-20) = -15 -> OOB -> 0.0f (NOT c[0]=77!)
+		op(D3DSIO_MOV, 2), oT0, srcR0, op(D3DSIO_MOV, 2), oPos, srcR0, D3DSIO_END };
+	ok &= Run(dev, ctx, "a0 oob negative returns 0", negA0Shader, 0.f);
+	const std::vector<DWORD> highA0Shader{ D3DVS_VERSION(2, 0),
+		op(D3DSIO_MOVA, 2), dstA0X, srcC0 | 255u,
+		op(D3DSIO_MOV, 3), dstR0, srcC0 | 10u | relative, srcA0X, // 10 + 255 = 265 -> OOB -> 0.0f (NOT c[255]=255!)
+		op(D3DSIO_MOV, 2), oT0, srcR0, op(D3DSIO_MOV, 2), oPos, srcR0, D3DSIO_END };
+	ok &= Run(dev, ctx, "a0 oob high returns 0", highA0Shader, 0.f);
 	return ok ? 0 : 1;
 }

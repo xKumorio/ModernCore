@@ -12,6 +12,7 @@
 #include "../core/patch.h"
 #include "../core/visibility_lists.h"
 #include "../core/sentinel.h"
+#include "../retained/ped_attach_lock.h"
 
 #include <immintrin.h>
 #include <math.h>
@@ -215,7 +216,7 @@ inline int ReadModelId(const uint8_t *ent, bool isUnsigned)
 		: static_cast<int>(*reinterpret_cast<const int16_t *>(ent + 0x22));
 }
 
-inline bool IsSphereVisibleMatSse2(const uint8_t *cam, float ox, float oy, float oz, float radius, const RwMat *m)
+inline bool IsSphereVisibleMatSse2(const uint8_t *cam, float ox, float oy, float oz, float radius, const RwMat *m, bool allowWide = true)
 {
 	const __m128 vx = _mm_set1_ps(ox);
 	const __m128 vy = _mm_set1_ps(oy);
@@ -237,7 +238,7 @@ inline bool IsSphereVisibleMatSse2(const uint8_t *cam, float ox, float oy, float
 	float effRadius = radius;
 	const bool alphaFull = !g_alphaSortInstalled &&
 	                       (*reinterpret_cast<const uintptr_t *>(0x00C88158u) == 0x00C8815Cu);
-	const bool wideOn = (g_wideFrustumActive || g_wideRenderPhase) && !alphaFull &&
+	const bool wideOn = allowWide && (g_wideFrustumActive || g_wideRenderPhase) && !alphaFull &&
 	                    (*reinterpret_cast<const int32_t *>(kNoOfVisEnts) < 750);
 	if (wideOn && (g_wide.nearShellR > 0.0f || g_wide.guardSin > 0.0f)) {
 		if (g_wide.nearShellR > 0.0f) {
@@ -281,17 +282,19 @@ inline bool IsSphereVisibleMatSse2(const uint8_t *cam, float ox, float oy, float
 
 bool __fastcall HkIsSphereVisibleMat(const uint8_t *cam, void *, const Vec3 *origin, float radius, const RwMat *mat)
 {
-	return IsSphereVisibleMatSse2(cam, origin->x, origin->y, origin->z, radius, mat);
+	const bool allowWide = !(SentinelEnv().hasAmazing && mc::retained::PedAttachLock::IsInPedRender());
+	return IsSphereVisibleMatSse2(cam, origin->x, origin->y, origin->z, radius, mat, allowWide);
 }
 
 bool __fastcall HkIsSphereVisible2(const uint8_t *cam, void *, const Vec3 *origin, float radius)
 {
+	const bool allowWide = !(SentinelEnv().hasAmazing && mc::retained::PedAttachLock::IsInPedRender());
 	if (IsSphereVisibleMatSse2(cam, origin->x, origin->y, origin->z, radius,
-	                           reinterpret_cast<const RwMat *>(cam + 0xA4C)))
+	                           reinterpret_cast<const RwMat *>(cam + 0xA4C), allowWide))
 		return true;
 	if (*(cam + 0x970) != 0u) {
 		return IsSphereVisibleMatSse2(cam, origin->x, origin->y, origin->z, radius,
-		                              reinterpret_cast<const RwMat *>(cam + 0xA94));
+		                              reinterpret_cast<const RwMat *>(cam + 0xA94), allowWide);
 	}
 	return false;
 }
@@ -350,11 +353,20 @@ bool __fastcall HkEntityGetIsOnScreen(const uint8_t *ent, void *)
 		}
 	}
 
+	const uint8_t entType = *(ent + 0x36) & 7u;
+	uint8_t rwObjType = 0u;
+	if (SentinelEnv().hasAmazing && entType == 4u) {
+		const uint8_t *rwObj = *reinterpret_cast<const uint8_t *const *>(ent + 0x18);
+		if (reinterpret_cast<uintptr_t>(rwObj) >= 0x10000u)
+			rwObjType = *rwObj;
+	}
+	const bool allowWide = ShouldApplyWideReplayFrustum(SentinelEnv().hasAmazing, entType, rwObjType);
+
 	const auto *cam = reinterpret_cast<const uint8_t *>(kTheCamera);
-	if (IsSphereVisibleMatSse2(cam, wx, wy, wz, bs[3], reinterpret_cast<const RwMat *>(cam + 0xA4C)))
+	if (IsSphereVisibleMatSse2(cam, wx, wy, wz, bs[3], reinterpret_cast<const RwMat *>(cam + 0xA4C), allowWide))
 		return true;
 	if (*(cam + 0x970) != 0u) {
-		return IsSphereVisibleMatSse2(cam, wx, wy, wz, bs[3], reinterpret_cast<const RwMat *>(cam + 0xA94));
+		return IsSphereVisibleMatSse2(cam, wx, wy, wz, bs[3], reinterpret_cast<const RwMat *>(cam + 0xA94), allowWide);
 	}
 	return false;
 }
