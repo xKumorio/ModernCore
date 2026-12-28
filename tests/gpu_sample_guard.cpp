@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "gfx/gpu_sample.h"
 #include <cstdio>
+#include <limits>
 
 using mc::gfx::IsPlausibleGpuSampleMs;
 using mc::gfx::kMaxPlausibleGpuSampleMs;
@@ -26,6 +27,11 @@ int main()
 
 	// A negative delta means the queries came back out of order; it is not a fast frame.
 	check(!IsPlausibleGpuSampleMs(-1.0f), "negative delta");
+
+	// Non-finite samples must be rejected so they can never poison the EMA.
+	check(!IsPlausibleGpuSampleMs(std::numeric_limits<float>::quiet_NaN()), "NaN");
+	check(!IsPlausibleGpuSampleMs(std::numeric_limits<float>::infinity()), "+Inf");
+	check(!IsPlausibleGpuSampleMs(-std::numeric_limits<float>::infinity()), "-Inf");
 
 	std::printf(ok ? "ok: gpu sample guard\n" : "gpu sample guard: failures above\n");
 	return ok ? 0 : 1;

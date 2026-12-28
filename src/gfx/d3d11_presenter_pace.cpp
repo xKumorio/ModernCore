@@ -470,6 +470,7 @@ void D3D11Presenter::PollReplayGpuTimer()
 	const uint32_t r = GpuPaceDepthPolicy::ReplayReadSlot(m_repTsWriteIdx, m_repTsIssued);
 	float ms = 0.0f;
 	if (!ReadGpuTimer(m_ctx, m_repTsDisjoint[r], m_repTsStart[r], m_repTsEnd[r], m_repTsIssued[r], ms)) return;
+	if (!IsPlausibleGpuSampleMs(ms)) return;
 	if (GpuPaceDepthPolicy::RecentReplayMs(m_lastFrameId, m_repTsFrameId[r], ms) <= 0.0f) return;
 	const float prev = m_repGpuMs.load(std::memory_order_relaxed);
 	m_repGpuFrameId = m_repTsFrameId[r];
