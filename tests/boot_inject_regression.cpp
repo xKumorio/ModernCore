@@ -50,6 +50,9 @@ void AppendModForAddr(char *buf, size_t cap, uintptr_t addr)
 	_snprintf_s(buf, cap, _TRUNCATE, "0x%08X (?)", static_cast<unsigned>(addr));
 }
 
+// Same as AppendModForAddr above: no modules to walk in a host build, so the fallback finds nothing.
+bool NameTrampolineOwner(uintptr_t, char *, size_t) { return false; }
+
 void LogInfo(const char *fmt, ...)
 {
 	char buf[512]{};
