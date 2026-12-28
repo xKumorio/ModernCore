@@ -510,6 +510,46 @@ DWORD WINAPI HangWatchdogProc(LPVOID param)
 
 } // namespace
 
+namespace {
+
+const char *MemStateText(DWORD state)
+{
+	switch (state) {
+	case MEM_COMMIT:  return "commit";
+	case MEM_RESERVE: return "reserve";
+	case MEM_FREE:    return "free";
+	default:          return "state?";
+	}
+}
+
+const char *MemTypeText(DWORD type)
+{
+	switch (type) {
+	case MEM_IMAGE:   return "image";
+	case MEM_MAPPED:  return "mapped";
+	case MEM_PRIVATE: return "private";
+	default:          return "type?";
+	}
+}
+
+// PAGE_GUARD and PAGE_NOCACHE live above the protection nibble, so the mask keeps the switch honest.
+const char *MemProtectText(DWORD protect)
+{
+	switch (protect & 0xFFu) {
+	case PAGE_NOACCESS:          return "noaccess";
+	case PAGE_READONLY:          return "ro";
+	case PAGE_READWRITE:         return "rw";
+	case PAGE_WRITECOPY:         return "wc";
+	case PAGE_EXECUTE:           return "x";
+	case PAGE_EXECUTE_READ:      return "rx";
+	case PAGE_EXECUTE_READWRITE: return "rwx";
+	case PAGE_EXECUTE_WRITECOPY: return "wcx";
+	default:                     return "protect?";
+	}
+}
+
+} // namespace
+
 // Named here so other translation units can say which module owns an address (log.h).
 void AppendModForAddr(char *buf, size_t cap, uintptr_t addr)
 {
@@ -517,6 +557,19 @@ void AppendModForAddr(char *buf, size_t cap, uintptr_t addr)
 	if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
 	                        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
 	                        reinterpret_cast<LPCSTR>(addr), &hm) || !hm) {
+		// No module owns it: a trampoline pool, a JIT block or another plugin's allocation. "(?)" stays
+		// as the first thing after the address because every log parser keys on it, and what the memory
+		// manager can say about the block goes after it - a private RWX page and a mapped view of a file
+		// are different stories when a reader is trying to work out who allocated it.
+		MEMORY_BASIC_INFORMATION mbi{};
+		if (VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi)) == sizeof(mbi)) {
+			const uintptr_t base = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+			_snprintf_s(buf, cap, _TRUNCATE, "0x%08X (?) [%s %s %s 0x%08X+0x%X, 0x%X bytes]",
+			            static_cast<unsigned>(addr), MemStateText(mbi.State), MemTypeText(mbi.Type),
+			            MemProtectText(mbi.Protect), static_cast<unsigned>(base),
+			            static_cast<unsigned>(addr - base), static_cast<unsigned>(mbi.RegionSize));
+			return;
+		}
 		_snprintf_s(buf, cap, _TRUNCATE, "0x%08X (?)", static_cast<unsigned>(addr));
 		return;
 	}
