@@ -69,14 +69,21 @@ inline void PackSkinVertexWeights(const float rawW[4], uint32_t rawIdx, uint32_t
 	outPackedBones   = bi[0] | (bi[1] << 8u) | (bi[2] << 16u) | (bi[3] << 24u);
 }
 
-// Verifies RpSkinD3D9AtomicAllInOneNode privateData[0..6] (render, lighting, VS begin/light/mat/mesh/end)
-// belong to stock GTA:SA 1.0 US so custom skin shader pipelines fall back cleanly to native rendering.
+// One entry of RpSkinD3D9AtomicAllInOneNode privateData[0..6] (render, lighting, VS begin/light/mat/
+// mesh/end) is the game's own callback as long as it is null or inside the 1.0 US image. Kept separate
+// because the log line that names the culprit has to agree with the check that tripped it.
+inline bool IsStockSkinCallback(uintptr_t p) noexcept
+{
+	return p == 0u || (p >= 0x00401000u && p < 0x00857000u);
+}
+
+// Verifies the seven entries above belong to stock GTA:SA 1.0 US so custom skin shader pipelines fall
+// back cleanly to native rendering.
 inline bool AreSkinPipelineCallbacksStock(const uintptr_t *privData) noexcept
 {
 	if (!privData) return true;
 	for (int i = 0; i < 7; ++i) {
-		const uintptr_t p = privData[i];
-		if (p != 0u && (p < 0x00401000u || p >= 0x00857000u))
+		if (!IsStockSkinCallback(privData[i]))
 			return false;
 	}
 	return true;

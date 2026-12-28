@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <vector>
@@ -898,11 +899,22 @@ bool TryCaptureSkinnedSeh(void *self, rw::RpAtomic *atomic)
 				static bool s_loggedSkinCb = false;
 				if (!s_loggedSkinCb && privData) {
 					s_loggedSkinCb = true;
-					LogInfo("SkinCapture: native fallback (foreign RpSkin privData 0x%08X/0x%08X/0x%08X/0x%08X/0x%08X/0x%08X/0x%08X)",
-					        static_cast<unsigned>(privData[0]), static_cast<unsigned>(privData[1]),
-					        static_cast<unsigned>(privData[2]), static_cast<unsigned>(privData[3]),
-					        static_cast<unsigned>(privData[4]), static_cast<unsigned>(privData[5]),
-					        static_cast<unsigned>(privData[6]));
+					// Seven bare numbers left the reader to work out which one a mod had replaced, and the
+					// answer is usually a single entry out of seven. Name only those that are not the
+					// game's own callbacks, with the index so the site can be found in the disassembly.
+					char foreign[320]{};
+					size_t used = 0;
+					for (int i = 0; i < 7; ++i) {
+						if (IsStockSkinCallback(privData[i])) continue;
+						char one[160]{};
+						AppendModForAddr(one, sizeof(one), privData[i]);
+						const int written = _snprintf_s(foreign + used, sizeof(foreign) - used, _TRUNCATE,
+						                                "%sprivData[%d]=%s", used ? ", " : "", i, one);
+						if (written <= 0) break;
+						used += static_cast<size_t>(written);
+					}
+					LogInfo("SkinCapture: native fallback (foreign RpSkin callback %s)",
+					        foreign[0] ? foreign : "replaced out of the image");
 				}
 				return false;
 			}
@@ -934,9 +946,17 @@ void ReportPrelightSkip(PrelightSkip reason, uintptr_t cb0, uintptr_t cb1,
 	bool &seen = (reason == PrelightSkip::ForeignCallbacks) ? seenCallbacks : seenEntry;
 	if (seen) return;
 	seen = true;
-	if (reason == PrelightSkip::ForeignCallbacks)
-		LogWarn("Prelight: instance pipeline is not stock (0x%08X/0x%08X), stale prelight stays with its owner",
-		        static_cast<unsigned>(cb0), static_cast<unsigned>(cb1));
+	if (reason == PrelightSkip::ForeignCallbacks) {
+		// The skip is decided by the pair, so print the pair next to the stock one: two anonymous numbers
+		// did not say which of the two callbacks a mod had taken over.
+		char have0[160]{}, have1[160]{}, stock0[160]{}, stock1[160]{};
+		AppendModForAddr(have0, sizeof(have0), cb0);
+		AppendModForAddr(have1, sizeof(have1), cb1);
+		AppendModForAddr(stock0, sizeof(stock0), gta::kD3D9DefaultInstance);
+		AppendModForAddr(stock1, sizeof(stock1), gta::kD3D9DefaultReinstance);
+		LogWarn("Prelight: instance pipeline is not stock (%s/%s, stock %s/%s), stale prelight stays with its owner",
+		        have0, have1, stock0, stock1);
+	}
 	else
 		LogWarn("Prelight: repEntry is not the stock D3D9 entry (size %u vs %u, serial %u vs %u), stale prelight stays",
 		        static_cast<unsigned>(entrySize), static_cast<unsigned>(expectSize),
