@@ -43,15 +43,15 @@ ID3D11Buffer *CreateDynCB(ID3D11Device *dev, UINT bytes)
 }
 
 bool DetectVirtualWddmGpu(ID3D11Device *dev, D3D11Executor::HybridCheckFn hybridCheckFn, void *hybridCheckUser,
-                          uint32_t &outVid, uint32_t &outDid, uint32_t &outVramMb, LUID &outLuid, bool &outHasOut,
+                          uint32_t &outVid, uint32_t &outDid, uint32_t &outVramMb, uint32_t &outSharedMb, LUID &outLuid, bool &outHasOut,
                           bool &outHybrid, wchar_t (&outDesc)[128])
 {
-	IDXGIDevice *dd = nullptr; IDXGIAdapter *ad = nullptr; bool virt = false; outVid = 0u; outDid = 0u; outVramMb = 0u; outLuid = LUID{ 0u, 0 }; outHasOut = false; outHybrid = false; outDesc[0] = L'\0';
+	IDXGIDevice *dd = nullptr; IDXGIAdapter *ad = nullptr; bool virt = false; outVid = 0u; outDid = 0u; outVramMb = 0u; outSharedMb = 0u; outLuid = LUID{ 0u, 0 }; outHasOut = false; outHybrid = false; outDesc[0] = L'\0';
 	if (dev && SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&dd))) && dd) {
 		if (SUCCEEDED(dd->GetAdapter(&ad)) && ad) {
 			DXGI_ADAPTER_DESC d{};
 			if (SUCCEEDED(ad->GetDesc(&d))) {
-				outVid = static_cast<uint32_t>(d.VendorId); outDid = static_cast<uint32_t>(d.DeviceId); outVramMb = static_cast<uint32_t>(d.DedicatedVideoMemory >> 20u); outLuid = d.AdapterLuid;
+				outVid = static_cast<uint32_t>(d.VendorId); outDid = static_cast<uint32_t>(d.DeviceId); outVramMb = static_cast<uint32_t>(d.DedicatedVideoMemory >> 20u); outSharedMb = static_cast<uint32_t>(d.SharedSystemMemory >> 20u); outLuid = d.AdapterLuid;
 				wcsncpy_s(outDesc, d.Description, _TRUNCATE);
 				virt = (d.VendorId == 0x1414u || d.VendorId == 0x1AB8u || d.VendorId == 0x5404C42u ||
 				        d.VendorId == 0x15ADu || d.VendorId == 0x80EEu || wcsstr(d.Description, L"Parallels") ||
@@ -60,8 +60,8 @@ bool DetectVirtualWddmGpu(ID3D11Device *dev, D3D11Executor::HybridCheckFn hybrid
 				LUID dispLuid{};
 				outHybrid = hybridCheckFn ? hybridCheckFn(hybridCheckUser, d.AdapterLuid, virt, outVramMb, outHasOut, &dispLuid)
 				                          : (!virt && !outHasOut && (outVramMb >= 512u));
-				LogInfo("Adapter: %ls (vid=0x%04X did=0x%04X vram=%uMB FL=0x%X hybrid=%d)", d.Description, static_cast<unsigned>(outVid),
-				        static_cast<unsigned>(outDid), static_cast<unsigned>(outVramMb), static_cast<unsigned>(dev->GetFeatureLevel()), outHybrid ? 1 : 0);
+				LogInfo("Adapter: %ls (vid=0x%04X did=0x%04X vram=%uMB shared=%uMB FL=0x%X hybrid=%d)", d.Description, static_cast<unsigned>(outVid),
+				        static_cast<unsigned>(outDid), static_cast<unsigned>(outVramMb), static_cast<unsigned>(outSharedMb), static_cast<unsigned>(dev->GetFeatureLevel()), outHybrid ? 1 : 0);
 				if (outHybrid)
 					LogInfo("AdapterTopology: cross-adapter display detected (renderLUID=%08lX:%08lX dispLUID=%08lX:%08lX hasOut=%d)",
 					        static_cast<unsigned long>(d.AdapterLuid.HighPart), static_cast<unsigned long>(d.AdapterLuid.LowPart),
@@ -92,11 +92,11 @@ bool D3D11Executor::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, HybridChec
 	D3D11_BUFFER_DESC fzd{ sizeof(kFogZero), D3D11_USAGE_IMMUTABLE, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
 	D3D11_SUBRESOURCE_DATA fzs{ kFogZero, 0, 0 };
 	m_dev->CreateBuffer(&fzd, &fzs, &m_cbPsFogOff);
-	uint32_t adVid = 0u, adDid = 0u, adVramMb = 0u; bool adHybrid = false; wchar_t adDesc[128]{};
-	m_isVirtualGpu  = DetectVirtualWddmGpu(m_dev, hybridCheckFn, hybridCheckUser, adVid, adDid, adVramMb, m_adapterLuid, m_adapterHasOutputs, adHybrid, adDesc);
+	uint32_t adVid = 0u, adDid = 0u, adVramMb = 0u, adSharedMb = 0u; bool adHybrid = false; wchar_t adDesc[128]{};
+	m_isVirtualGpu  = DetectVirtualWddmGpu(m_dev, hybridCheckFn, hybridCheckUser, adVid, adDid, adVramMb, adSharedMb, m_adapterLuid, m_adapterHasOutputs, adHybrid, adDesc);
 	if (ShouldAutoEnableTextureBackup(adVid, adVramMb, g_cfg.exclusiveFullscreen, false)) EnableTextureBackup();
 	m_isHybridGpu.store(adHybrid, std::memory_order_relaxed);
-	m_adapterVid    = adVid; m_adapterVramMb = adVramMb; m_isAppleMetal = (adVid == 0x106Bu);
+	m_adapterVid    = adVid; m_adapterVramMb = adVramMb; m_adapterSharedMb = adSharedMb; m_isAppleMetal = (adVid == 0x106Bu);
 	m_isDiscreteGpu = !m_isVirtualGpu && (adVramMb >= 1024u) && (m_dev->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0);
 	const bool shadowCbRing = m_isVirtualGpu || (adVramMb > 0u && adVramMb <= 64u) || (adVid == 0x8086u && m_dev->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_1);
 	m_upVbCap = shadowCbRing ? (512u * 1024u) : (8u * 1024u * 1024u);

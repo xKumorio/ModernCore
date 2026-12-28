@@ -90,5 +90,6 @@ bool LoadTextureBackup(const TextureBackup &backup, void *out, size_t bytes);
 void FreeTextureBackup(TextureBackup &backup);
 
 size_t TextureBackupReservedBytes();
+uint64_t TextureBackupMapViewCount();
 
 } // namespace mc::gfx

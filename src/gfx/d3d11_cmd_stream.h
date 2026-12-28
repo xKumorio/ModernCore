@@ -617,7 +617,7 @@ public:
 	void SetHybridGpu(bool hybrid) { m_isHybridGpu.store(hybrid, std::memory_order_relaxed); }
 	void SetWindowFocused(bool focused) { m_retained.SetWindowFocused(focused); }
 	LUID AdapterLuid() const { return m_adapterLuid; } bool AdapterHasOutputs() const { return m_adapterHasOutputs; }
-	uint32_t AdapterVendorId() const { return m_adapterVid; } uint32_t AdapterVramMb() const { return m_adapterVramMb; }
+	uint32_t AdapterVendorId() const { return m_adapterVid; } uint32_t AdapterVramMb() const { return m_adapterVramMb; } uint32_t AdapterSharedMb() const { return m_adapterSharedMb; }
 	bool IsAppleMetal() const { return m_isAppleMetal; } bool LastPrepSkippedDraw() const { return m_lastPrepSkippedDraw; } bool LastSimDirectBb() const { return m_lastSimDirectBb; }
 	HRESULT DeviceLostHr() const { return m_deviceLostHr; }
 	bool IsRetainedReady() const { return m_retainedReady; } const RetainedVramBudget &RetainedVramBudgetInfo() const { return m_retained.VramBudget(); } ID3D11ShaderResourceView *LastResolvedMainSrv() const { return m_lastResolvedMainSrv; } ID3D11Texture2D *LastResolvedMainTex() const { return m_lastResolvedMainSrv ? m_msaa2dTex : nullptr; }
@@ -757,7 +757,7 @@ private:
 	bool                  m_retainedReady = false, m_isVirtualGpu = false, m_isAppleMetal = false, m_isDiscreteGpu = false, m_isLowEndIgpu = false, m_adapterHasOutputs = false;
 	std::atomic<bool>     m_isHybridGpu{false};
 	LUID                  m_adapterLuid{};
-	uint32_t              m_adapterVid = 0u, m_adapterVramMb = 0u;
+	uint32_t              m_adapterVid = 0u, m_adapterVramMb = 0u, m_adapterSharedMb = 0u;
 	HRESULT               m_deviceLostHr = S_OK;
 
 	static constexpr uint32_t kInitVsFrameSlots = 128u;

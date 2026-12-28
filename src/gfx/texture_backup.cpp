@@ -40,6 +40,7 @@ uint32_t          g_chunkCount   = 0u;
 uint32_t          g_maxChunks    = 0u;
 uint32_t          g_bufReserve   = 0u;
 uint32_t          g_useCounter   = 0u;
+uint64_t          g_mapViewCount = 0u;
 View              g_views[kViews];
 PoolState         g_pools[2]; // 0 = Texture, 1 = Buffer (guaranteed reserve so textures never starve meshes)
 std::atomic<bool> g_everStored{ false }; // Lets the common "nothing is saved" case skip the lock.
@@ -63,6 +64,13 @@ void EnsureLimitsLocked()
 	g_bufReserve = ComputeTextureBackupBufferReserve(g_maxChunks);
 }
 
+bool IsChunkMappedLocked(uint32_t chunk) noexcept
+{
+	for (const View &v : g_views)
+		if (v.data && v.chunk == chunk) return true;
+	return false;
+}
+
 // Uploads come in bursts from one chunk, so a few cached views avoid mapping per texture.
 uint8_t *MapChunkLocked(uint32_t chunk)
 {
@@ -77,7 +85,10 @@ uint8_t *MapChunkLocked(uint32_t chunk)
 	if (oldest->data) UnmapViewOfFile(oldest->data);
 	*oldest = {};
 	auto *data = static_cast<uint8_t *>(MapViewOfFile(g_chunks[chunk], FILE_MAP_ALL_ACCESS, 0u, 0u, kChunkBytes));
-	if (data) *oldest = { chunk, data, ++g_useCounter };
+	if (data) {
+		++g_mapViewCount;
+		*oldest = { chunk, data, ++g_useCounter };
+	}
 	return data;
 }
 
@@ -88,7 +99,19 @@ bool AllocLocked(TextureBackup &out, uint32_t capacity, uint32_t cls, TextureBac
 	PoolState &pool = g_pools[ki];
 	auto &freeBlocks = pool.freeLists[cls];
 	if (!freeBlocks.empty()) {
-		const uint64_t block = freeBlocks.back();
+		// Prefer a free slot in a chunk already mapped in g_views so streaming bursts do not thrash
+		// UnmapViewOfFile/MapViewOfFile TLB shootdowns and cold pagefile faults across hundreds of chunks (#469).
+		size_t pick = freeBlocks.size() - 1u;
+		const size_t scanLimit = (freeBlocks.size() > 4096u) ? (freeBlocks.size() - 4096u) : 0u;
+		for (size_t i = freeBlocks.size(); i > scanLimit; --i) {
+			const uint32_t candChunk = static_cast<uint32_t>(freeBlocks[i - 1u] >> 32);
+			if (IsChunkMappedLocked(candChunk)) {
+				pick = i - 1u;
+				break;
+			}
+		}
+		const uint64_t block = freeBlocks[pick];
+		freeBlocks[pick] = freeBlocks.back();
 		freeBlocks.pop_back();
 		out.chunk    = static_cast<uint32_t>(block >> 32);
 		out.offset   = static_cast<uint32_t>(block);
@@ -280,6 +303,14 @@ size_t TextureBackupReservedBytes()
 	const size_t bytes = static_cast<size_t>(g_chunkCount) * kChunkBytes;
 	ReleaseSRWLockShared(&g_lock);
 	return bytes;
+}
+
+uint64_t TextureBackupMapViewCount()
+{
+	AcquireSRWLockShared(&g_lock);
+	const uint64_t count = g_mapViewCount;
+	ReleaseSRWLockShared(&g_lock);
+	return count;
 }
 
 } // namespace mc::gfx

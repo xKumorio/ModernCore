@@ -19,9 +19,11 @@ public:
 	MapTextureReserve &operator=(const MapTextureReserve &) = delete;
 	~MapTextureReserve() { Stop(); }
 
-	static bool Supported(ID3D11Device *dev, bool heavyCustomMap, bool virtualGpu, unsigned vramMb)
+	static bool Supported(ID3D11Device *dev, bool heavyCustomMap, bool virtualGpu, unsigned vramMb,
+	                      unsigned sharedMb = 0u)
 	{
-		if (!dev || !heavyCustomMap || virtualGpu || vramMb < 1792u ||
+		const bool memOk = (vramMb >= 1792u) || (vramMb <= 512u && sharedMb >= 2048u);
+		if (!dev || !heavyCustomMap || virtualGpu || !memOk ||
 		    (dev->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED)) return false;
 		D3D11_FEATURE_DATA_THREADING threading{};
 		return SUCCEEDED(dev->CheckFeatureSupport(D3D11_FEATURE_THREADING, &threading, sizeof(threading))) &&

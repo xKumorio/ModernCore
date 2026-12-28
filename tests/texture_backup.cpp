@@ -290,6 +290,33 @@ void TestStorage()
 	      "buffer pool packs mixed tiny and 512 KB blocks without alignment holes");
 	for (int i = 0; i < 6; ++i) { FreeTextureBackup(packSmall[i]); FreeTextureBackup(packBig[i]); }
 
+	// #469: Hot-view chunk affinity prevents MapViewOfFile/UnmapViewOfFile thrashing when free-list blocks
+	// are interleaved across >3 chunks (simulating long streaming sessions on 8 GB laptops).
+	{
+		constexpr size_t kSlotBytes = 128u * 1024u; // 32 slots per 4 MB chunk
+		constexpr size_t kNumChunks = 8u;
+		constexpr size_t kPerChunk  = 32u;
+		constexpr size_t kTotal     = kNumChunks * kPerChunk;
+		std::vector<uint8_t> payload(kSlotBytes, 0x3Cu);
+		std::vector<TextureBackup> slots(kTotal);
+		bool okAlloc = true;
+		for (size_t i = 0; i < kTotal; ++i)
+			okAlloc &= StoreTextureBackup(slots[i], payload.data(), payload.size(), TextureBackupKind::Texture);
+		// Interleave frees across all 8 chunks in round-robin order (worst case for a naive LIFO free-list).
+		for (size_t s = 0; s < kPerChunk; ++s)
+			for (size_t c = 0; c < kNumChunks; ++c)
+				FreeTextureBackup(slots[c * kPerChunk + s]);
+		const uint64_t mapsBefore = TextureBackupMapViewCount();
+		for (size_t i = 0; i < kTotal; ++i)
+			okAlloc &= StoreTextureBackup(slots[i], payload.data(), payload.size(), TextureBackupKind::Texture);
+		const uint64_t mapsDelta = TextureBackupMapViewCount() - mapsBefore;
+		std::printf("Hot-view affinity: %zu interleaved 128 KB saves needed %llu MapViewOfFile calls (naive ~256)\n",
+		            kTotal, static_cast<unsigned long long>(mapsDelta));
+		Check(okAlloc && mapsDelta <= kNumChunks + 2u,
+		      "hot-view chunk affinity keeps interleaved saves inside mapped chunks (#469)");
+		for (size_t i = 0; i < kTotal; ++i) FreeTextureBackup(slots[i]);
+	}
+
 	mc::g_cfg.textureBackup = false;
 	Check(!TextureBackupEnabled(), "off by default");
 	Check(AdapterNeedsTextureBackup(0x8086u, 128u), "128 MB Intel iGPUs start with it");

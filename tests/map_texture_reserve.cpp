@@ -350,6 +350,12 @@ int main(int argc, char **argv)
 		ok &= IsCarMaterialRetainedSupported(&mat, 0u);  // Evolve untinted car body stays in Retained GPU
 		// #439: hasEvolve alone unlocks MapTextureReserve on 3GB+ GPUs without hasArizona.
 		ok &= MapTextureReserve::Supported(warp, env.hasArizona || env.hasEvolve, false, 3072u);
+		// #469: UMA iGPUs (e.g. Intel Iris Xe 128 MB dedicated + 3.5 GB shared) unlock MapTextureReserve,
+		// while low-RAM iGPUs (<2 GB shared) and low-VRAM discrete GPUs (1.5 GB) stay safely off.
+		ok &= MapTextureReserve::Supported(warp, true, false, 128u, 3553u);
+		ok &= MapTextureReserve::Supported(warp, true, false, 512u, 2048u);
+		ok &= !MapTextureReserve::Supported(warp, true, false, 128u, 1024u);
+		ok &= !MapTextureReserve::Supported(warp, true, false, 1536u, 4096u);
 		env.hasEvolve = false;
 	}
 	const_cast<mc::EnvInfo &>(mc::SentinelEnv()).hasArizona = true;

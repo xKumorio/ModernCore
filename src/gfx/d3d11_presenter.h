@@ -140,6 +140,7 @@ public:
 	bool            IsVirtualGpu() const { return m_exec.IsVirtualGpu(); }
 	bool            IsLowEndIgpu() const { return m_exec.IsLowEndIgpu(); }
 	unsigned        AdapterVramMb() const { return m_exec.AdapterVramMb(); }
+	unsigned        AdapterSharedMb() const { return m_exec.AdapterSharedMb(); }
 	bool            IsHybridGpu() const { return m_exec.IsHybridGpu(); }
 	bool            IsAppleMetal() const { return m_exec.IsAppleMetal(); }
 	bool            IsUnsupportedHardware() const { return m_unsupportedHw; }
