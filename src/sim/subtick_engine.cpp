@@ -61,7 +61,10 @@ ULONG           g_actualTimerRes100ns = 10000;
 bool            g_installed = false, g_idleHookInstalled = false, g_gpEventInstalled = false, g_duckVtblInstalled = false;
 uintptr_t       g_duckOrigTarget = 0;
 
-constexpr int   kMaxChain = 6;
+// Six slots cover the engine's own delegates plus one or two client hooks; a stock Arizona/Amazing
+// stack (MoonLoader + SAMPFUNCS + plugin-sdk addons + core.asi) installs more, and every refused
+// delegate stays loaded but never ticks, which reads as a broken plugin rather than a full chain.
+constexpr int   kMaxChain = 16;
 constexpr int   kMaxRechains = 8;
 IdleFn          g_idleChain[kMaxChain]{};
 VoidFn          g_gpEventChain[kMaxChain]{};
