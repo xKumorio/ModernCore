@@ -965,6 +965,43 @@ void MaybePreloadSystemD3D9OutsideLoaderLock()
 	}
 }
 
+bool RedirectLocalD3D9LoadW(LPCWSTR path, wchar_t *outPath, size_t outCap)
+{
+	if (!path || !path[0] || !outPath || outCap < MAX_PATH || g_d3d9Incompatible.load(std::memory_order_acquire))
+		return false;
+	const wchar_t *cmp = path;
+	if (cmp[0] == L'\\' && cmp[1] == L'\\' && cmp[2] == L'?' && cmp[3] == L'\\')
+		cmp += 4;
+	bool shouldRedirect = false;
+	if (!wcschr(cmp, L'\\') && !wcschr(cmp, L'/')) {
+		shouldRedirect = (_wcsicmp(cmp, L"d3d9.dll") == 0 || _wcsicmp(cmp, L"d3d9") == 0);
+	} else {
+		wchar_t exePath[MAX_PATH]{};
+		const DWORD n = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+		if (n > 0u && n < MAX_PATH) {
+			if (wchar_t *sl = wcsrchr(exePath, L'\\')) *sl = L'\0';
+			wchar_t localD3d9[MAX_PATH]{};
+			_snwprintf_s(localD3d9, _countof(localD3d9), _TRUNCATE, L"%s\\d3d9.dll", exePath);
+			wchar_t norm[MAX_PATH]{};
+			size_t len = 0u;
+			for (; cmp[len] && len + 1u < _countof(norm); ++len)
+				norm[len] = (cmp[len] == L'/') ? L'\\' : cmp[len];
+			norm[len] = L'\0';
+			if (!cmp[len] && _wcsicmp(norm, localD3d9) == 0)
+				shouldRedirect = true;
+		}
+	}
+	if (!shouldRedirect)
+		return false;
+	wchar_t sysDir[MAX_PATH]{};
+	if (GetSystemDirectoryW(sysDir, MAX_PATH) == 0)
+		return false;
+	_snwprintf_s(outPath, outCap, _TRUNCATE, L"%s\\d3d9.dll", sysDir);
+	if (!g_loggedRedirect.exchange(true, std::memory_order_acq_rel))
+		LogInfo("D3D9Bridge: redirected LoadLibraryExW(\"d3d9.dll\") -> system d3d9.dll");
+	return true;
+}
+
 HMODULE WINAPI hkIatLoadLibraryA(LPCSTR path)
 {
 	MaybePreloadSystemD3D9OutsideLoaderLock();
@@ -1206,9 +1243,11 @@ bool InstallD3D9Bridge()
 	if (HMODULE existingSys = FindLoadedSystemModule(L"d3d9.dll")) {
 		TryHookD3D9(existingSys, true);
 	} else if (HasLocalD3D9Dll() || GetModuleHandleA("d3d9.dll") != nullptr) {
-		// Defer system d3d9.dll preload to first IAT LoadLibraryA/GetProcAddress call (never CreateThread in DllMain).
+		// Preload system d3d9.dll on the very first LoadLibraryExW outside DllMain (before any subsequent ASI
+		// plugin can resolve a static or dynamic import against the local proxy d3d9.dll, #463).
 		g_needSystemD3D9Preload.store(true, std::memory_order_release);
 	}
+	SetLoadLibraryBridgeHooks(&MaybePreloadSystemD3D9OutsideLoaderLock, &RedirectLocalD3D9LoadW);
 	LogInfo("D3D9Bridge armed (iat=%d/%d ldr=%d d3d9=%d)",
 	        g_origIatLoadLibraryA ? 1 : 0, g_origIatGetProcAddr ? 1 : 0,
 	        g_ldrNotifyCookie ? 1 : 0, g_d3d9Hooked.load(std::memory_order_acquire) ? 1 : 0);
@@ -1217,6 +1256,7 @@ bool InstallD3D9Bridge()
 
 void ShutdownD3D9Bridge()
 {
+	SetLoadLibraryBridgeHooks(nullptr, nullptr);
 	UninstallAmazingCameraExtent();
 	if (g_ldrNotifyCookie) {
 		if (HMODULE ntdll = GetModuleHandleA("ntdll.dll")) {

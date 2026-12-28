@@ -542,6 +542,10 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved)
 {
 	if (reason == DLL_PROCESS_ATTACH) {
 		DisableThreadLibraryCalls(hInst);
+		struct DllMainAttachScope {
+			DllMainAttachScope() { mc::SetDllMainAttachActive(true); }
+			~DllMainAttachScope() { mc::SetDllMainAttachActive(false); }
+		} attachScope;
 		// Single-instance process guard: if a duplicate ModernCore copy (e.g. "ModernCore (2).asi")
 		// is sitting in the same game folder, stay completely inert so double-hooking never happens.
 		char mtxName[64]{};

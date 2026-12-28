@@ -1192,8 +1192,11 @@ void ShutdownRwDynVbNullGuard()
 namespace {
 
 using LoadLibraryExWFn = HMODULE(WINAPI *)(LPCWSTR, HANDLE, DWORD);
-LoadLibraryExWFn  g_origLoadLibraryExW = nullptr;
-std::atomic<bool> g_supersededGuardOn{ false };
+LoadLibraryExWFn                   g_origLoadLibraryExW = nullptr;
+std::atomic<bool>                  g_supersededGuardOn{ false };
+std::atomic<PreLoadLibraryFn>      g_preLoadLibFn{ nullptr };
+std::atomic<LoadLibraryRedirectFn> g_redirectLibFn{ nullptr };
+std::atomic<DWORD>                 g_dllMainAttachTid{ 0u };
 
 bool IsSupersededPluginFilename(LPCWSTR path, char *outBase, size_t outCap)
 {
@@ -1240,7 +1243,8 @@ HMODULE WINAPI hkLoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, DWORD dwFla
 {
 	constexpr DWORD kDataFlags =
 		LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE | LOAD_LIBRARY_AS_IMAGE_RESOURCE;
-	if (g_supersededGuardOn.load(std::memory_order_acquire) && (dwFlags & kDataFlags) == 0u) {
+	const bool isCodeLoad = (dwFlags & kDataFlags) == 0u;
+	if (isCodeLoad && g_supersededGuardOn.load(std::memory_order_acquire)) {
 		char baseName[128]{};
 		if (IsSupersededPluginFilename(lpLibFileName, baseName, sizeof(baseName))) {
 			LogInfo("CompatGuard: skipped '%s' (already built into ModernCore)", baseName);
@@ -1248,10 +1252,37 @@ HMODULE WINAPI hkLoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, DWORD dwFla
 			return nullptr;
 		}
 	}
-	return g_origLoadLibraryExW ? g_origLoadLibraryExW(lpLibFileName, hFile, dwFlags) : nullptr;
+	static thread_local bool t_inBridgeHook = false;
+	wchar_t redirected[MAX_PATH]{};
+	LPCWSTR effPath = lpLibFileName;
+	if (isCodeLoad && !t_inBridgeHook &&
+	    g_dllMainAttachTid.load(std::memory_order_acquire) != GetCurrentThreadId()) {
+		t_inBridgeHook = true;
+		if (auto preFn = g_preLoadLibFn.load(std::memory_order_acquire))
+			preFn();
+		if (effPath) {
+			if (auto redirFn = g_redirectLibFn.load(std::memory_order_acquire)) {
+				if (redirFn(effPath, redirected, _countof(redirected)) && redirected[0])
+					effPath = redirected;
+			}
+		}
+		t_inBridgeHook = false;
+	}
+	return g_origLoadLibraryExW ? g_origLoadLibraryExW(effPath, hFile, dwFlags) : nullptr;
 }
 
 } // namespace
+
+void SetLoadLibraryBridgeHooks(PreLoadLibraryFn preLoad, LoadLibraryRedirectFn redirect)
+{
+	g_preLoadLibFn.store(preLoad, std::memory_order_release);
+	g_redirectLibFn.store(redirect, std::memory_order_release);
+}
+
+void SetDllMainAttachActive(bool active)
+{
+	g_dllMainAttachTid.store(active ? GetCurrentThreadId() : 0u, std::memory_order_release);
+}
 
 void InstallSupersededPluginGuard()
 {
@@ -1259,8 +1290,14 @@ void InstallSupersededPluginGuard()
 		g_supersededGuardOn.store(true, std::memory_order_release);
 		return;
 	}
-	if (HMODULE kb = GetModuleHandleA("kernelbase.dll")) {
-		if (PatchExportJump5(kb, "LoadLibraryExW", reinterpret_cast<void *>(&hkLoadLibraryExW),
+	HMODULE kb = GetModuleHandleA("kernelbase.dll");
+	if (kb && PatchExportJump5(kb, "LoadLibraryExW", reinterpret_cast<void *>(&hkLoadLibraryExW),
+	                           reinterpret_cast<void **>(&g_origLoadLibraryExW))) {
+		g_supersededGuardOn.store(true, std::memory_order_release);
+		return;
+	}
+	if (HMODULE k32 = GetModuleHandleA("kernel32.dll")) {
+		if (PatchExportJump5(k32, "LoadLibraryExW", reinterpret_cast<void *>(&hkLoadLibraryExW),
 		                     reinterpret_cast<void **>(&g_origLoadLibraryExW))) {
 			g_supersededGuardOn.store(true, std::memory_order_release);
 		}

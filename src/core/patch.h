@@ -76,6 +76,13 @@ void ShutdownRwDynVbNullGuard();
 void InstallSupersededPluginGuard();
 void ShutdownSupersededPluginGuard();
 
+// Process-wide kernelbase!LoadLibraryExW hooks registered by D3D9Bridge outside the core->gfx DAG:
+// preloads system d3d9.dll/dxgi.dll on the first LoadLibrary outside DllMain and redirects bare/local d3d9.dll loads.
+using PreLoadLibraryFn      = void (*)();
+using LoadLibraryRedirectFn = bool (*)(LPCWSTR path, wchar_t *outPath, size_t outCap);
+void SetLoadLibraryBridgeHooks(PreLoadLibraryFn preLoad, LoadLibraryRedirectFn redirect);
+void SetDllMainAttachActive(bool active);
+
 // Invalidates RenderWare's CPU-side LastVertexDeclaration (and optionally LastFVF) cache on GTA:SA 1.0 US.
 void InvalidateRwVertexCache(bool includeFvf, uintptr_t boundDecl = UINTPTR_MAX, uint32_t boundFvf = UINT32_MAX);
 
