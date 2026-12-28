@@ -260,7 +260,8 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 	const bool extDrop = m_fseExternalDrop.exchange(false, std::memory_order_acq_rel);
 	if (!focused || forceExit || !wantRaw) {
 		m_fseDropState.Reset();
-		m_fseRetryAfterMs = 0ull;
+		if (ShouldClearFseCooldownOnUnfocused(cfgFse, userWin, m_fseRetryAfterMs))
+			m_fseRetryAfterMs = 0ull;
 		m_fseOverlayActive.store(false, std::memory_order_release);
 	} else if (curFs0 && !extDrop) {
 		m_fseDropState.OnStableTick(nowMs, true);
@@ -270,6 +271,7 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 		return;
 	if (!extDrop && ShouldThrottleFseEnter(want, curFs0, forceCheck, cfgToggledOn, nowMs, m_fseRetryAfterMs)) {
 		m_fseOverlayActive.store(m_fseDropState.IsCoolingDown(nowMs), std::memory_order_release);
+		m_fseSyncDue.store(true, std::memory_order_release);
 		return;
 	}
 	m_fseLastCheckMs = nowMs;
@@ -469,27 +471,41 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 	ResumeFromMainThreadSwapOp();
 	if (enteredNonNativeFse && fseTargetW >= 64u && fseTargetH >= 64u)
 		SetWindowPos(m_hwnd, HWND_TOPMOST, fseMonX, fseMonY, static_cast<int>(fseTargetW), static_cast<int>(fseTargetH), SWP_NOACTIVATE | SWP_FRAMECHANGED);
-	if (exitedFse && !IsIconic(m_hwnd)) {
-		WINDOWINFO wiEx{}; wiEx.cbSize = sizeof(wiEx);
-		if (GetWindowInfo(m_hwnd, &wiEx)) {
-			DWORD curSt = wiEx.dwStyle;
-			if (!userWin) {
-				const uint32_t fixSt = SanitizeBorderlessWindowStyle(static_cast<uint32_t>(curSt), false, false);
-				if (fixSt != curSt) {
-					SetWindowLongW(m_hwnd, GWL_STYLE, static_cast<LONG>(fixSt));
-					curSt = fixSt;
+	if (exitedFse) {
+		// SetFullscreenState(FALSE) can dispatch WM_ACTIVATEAPP(0) while m_inMainSwapOp is true;
+		// reconcile focus state immediately so a deactivated non-iconic window cannot re-enter FSE.
+		const HWND fgNow = GetForegroundWindow();
+		if (fgNow != m_hwnd && m_focusState.IsAppActive())
+			m_focusState.OnActivateApp(false);
+		const bool stillFocused = !forceExit && m_focusState.IsEffectiveFocused(
+			IsWindowVisible(m_hwnd) != FALSE, IsIconic(m_hwnd) != FALSE, fgNow == m_hwnd);
+		if (!IsIconic(m_hwnd)) {
+			WINDOWINFO wiEx{}; wiEx.cbSize = sizeof(wiEx);
+			if (GetWindowInfo(m_hwnd, &wiEx)) {
+				DWORD curSt = wiEx.dwStyle;
+				if (!userWin) {
+					const uint32_t fixSt = SanitizeBorderlessWindowStyle(static_cast<uint32_t>(curSt), false, false);
+					if (fixSt != curSt) {
+						SetWindowLongW(m_hwnd, GWL_STYLE, static_cast<LONG>(fixSt));
+						curSt = fixSt;
+					}
 				}
-			}
-			const LONG exSt = static_cast<LONG>(wiEx.dwExStyle);
-			if ((exSt & WS_EX_APPWINDOW) == 0 || (exSt & WS_EX_TOOLWINDOW) != 0)
-				SetWindowLongW(m_hwnd, GWL_EXSTYLE, (exSt & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
-			if ((exSt & WS_EX_TOPMOST) != 0)
-				SetWindowPos(m_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-			if (!focused && (curSt & WS_CAPTION) == 0u) {
-				if (ShouldMinimizeOnFullscreenDeactivation(SentinelEnv().hasAmazing))
-					ShowWindow(m_hwnd, SW_MINIMIZE);
-				else
-					SetWindowPos(m_hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+				const LONG exSt = static_cast<LONG>(wiEx.dwExStyle);
+				if ((exSt & WS_EX_APPWINDOW) == 0 || (exSt & WS_EX_TOOLWINDOW) != 0)
+					SetWindowLongW(m_hwnd, GWL_EXSTYLE, (exSt & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
+				const bool dropOnExit = !stillFocused && (curSt & WS_CAPTION) == 0u;
+				if (dropOnExit && !ShouldMinimizeOnFullscreenDeactivation(SentinelEnv().hasAmazing)) {
+					// HWND_BOTTOM atomically clears WS_EX_TOPMOST and lowers below all non-topmost windows
+					// without briefly raising the window to the top of non-topmost apps (HWND_NOTOPMOST).
+					const UINT swpFlags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE |
+					                      ((exSt & WS_EX_TOPMOST) != 0 ? SWP_FRAMECHANGED : 0u);
+					SetWindowPos(m_hwnd, HWND_BOTTOM, 0, 0, 0, 0, swpFlags);
+				} else {
+					if ((exSt & WS_EX_TOPMOST) != 0)
+						SetWindowPos(m_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+					if (dropOnExit)
+						ShowWindow(m_hwnd, SW_MINIMIZE);
+				}
 			}
 		}
 	}

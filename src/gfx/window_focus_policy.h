@@ -136,9 +136,18 @@ inline bool ShouldThrottleFseEnter(bool want, bool curFs, bool forceCheck, bool 
 	return nowMs < retryAfterMs;
 }
 
-inline uint64_t ComputeFseExitCooldownMs(bool forceExit, bool cfgFseStillEnabled, uint64_t nowMs)
+inline uint64_t ComputeFseExitCooldownMs(bool /*forceExit*/, bool cfgFseStillEnabled, uint64_t nowMs)
 {
-	return (forceExit || !cfgFseStillEnabled) ? 0ull : (nowMs + 500ull);
+	// Both focus-loss exits and OnFullscreenDeactivated(forceExit=true) must hold a 500 ms settle
+	// cooldown whenever FSE remains enabled in config, preventing rapid Alt+Tab FSE bounce loops.
+	return cfgFseStillEnabled ? (nowMs + 500ull) : 0ull;
+}
+
+// Keep an active focus-loss settle cooldown intact while unfocused; only clear it when FSE is
+// disabled, the window becomes user-windowed, or an Alt+Tab resets a permanent overlay yield.
+inline bool ShouldClearFseCooldownOnUnfocused(bool cfgFseStillEnabled, bool userWindowed, uint64_t retryAfterMs) noexcept
+{
+	return !cfgFseStillEnabled || userWindowed || retryAfterMs == UINT64_MAX;
 }
 
 } // namespace mc::gfx

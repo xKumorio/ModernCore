@@ -1197,7 +1197,7 @@ void ProxyD3D11Device9::OnWindowRestored(uint32_t actSeq)
 	// A mode switched by the emulated path was released on Alt+Tab and must be re-applied below.
 	const bool reapplyMode = m_displayModeChanged && !m_presenter.FseOwnsDisplayMode();
 	if (g_cfg.exclusiveFullscreen && !g_cfg.borderless && !m_presenter.IsUserWindowed() && !reapplyMode) {
-		m_presenter.NotifyRestored(); m_presenter.SyncExclusiveFullscreenMain(true);
+		m_presenter.NotifyRestored(); m_presenter.SyncExclusiveFullscreenMain(false);
 		if (!m_presenter.IsExclusiveFullscreen() && m_presenter.SwapWidth() >= 64u && m_presenter.SwapHeight() >= 64u &&
 		    m_presenter.IsHybridGpu())
 			m_presenter.ResizeSwapChain(m_presenter.SwapWidth(), m_presenter.SwapHeight(), true);

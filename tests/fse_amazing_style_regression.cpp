@@ -96,6 +96,7 @@ void TestAmazingStrippedPopupStyleGuard()
 void TestExplicitFseToggleBypassesBounceCooldown()
 {
 	using mc::gfx::ComputeFseExitCooldownMs;
+	using mc::gfx::ShouldClearFseCooldownOnUnfocused;
 	using mc::gfx::ShouldThrottleFseEnter;
 
 	// Case 1 (#76964 00:35:29-00:35:32): User explicitly disables FSE (cfgFseStillEnabled=false) then re-enables 150 ms later.
@@ -109,23 +110,36 @@ void TestExplicitFseToggleBypassesBounceCooldown()
 	                              /*cfgToggledOn=*/true, tExit + 150ull, tExit + 500ull),
 	      "#76964 explicit user FSE ON toggle must engage immediately without 500ms cooldown delay");
 
-	// Case 2 (#25 Alt+Tab focus bounce protection): Focus-loss exit while cfgFseStillEnabled=true MUST still arm 500 ms cooldown
-	// and throttle automatic non-config re-entry during the cooldown window.
+	// Case 2 (#25 & Amazing Alt+Tab bounce protection): BOTH focus-loss exit (forceExit=false) AND
+	// OnFullscreenDeactivated(forceExit=true) while cfgFseStillEnabled=true MUST arm the 500 ms settle cooldown,
+	// and unfocused ticks MUST NOT wipe it before it expires.
 	const uint64_t cdFocusLoss = ComputeFseExitCooldownMs(/*forceExit=*/false, /*cfgFseStillEnabled=*/true, tExit);
+	const uint64_t cdForceExit = ComputeFseExitCooldownMs(/*forceExit=*/true, /*cfgFseStillEnabled=*/true, tExit);
 	Check(cdFocusLoss == tExit + 500ull,
 	      "Focus-loss FSE exit must keep 500ms bounce cooldown (got %llu)",
 	      static_cast<unsigned long long>(cdFocusLoss));
+	Check(cdForceExit == tExit + 500ull,
+	      "OnFullscreenDeactivated(forceExit=true) with FSE still enabled must arm 500ms cooldown (got %llu)",
+	      static_cast<unsigned long long>(cdForceExit));
+	Check(!ShouldClearFseCooldownOnUnfocused(/*cfgFseStillEnabled=*/true, /*userWindowed=*/false, cdForceExit),
+	      "Unfocused frame must not wipe an active 500ms FSE exit cooldown");
+	Check(ShouldClearFseCooldownOnUnfocused(/*cfgFseStillEnabled=*/true, /*userWindowed=*/false, UINT64_MAX),
+	      "Unfocused Alt+Tab must still clear permanent external-overlay yield (UINT64_MAX)");
+	Check(ShouldClearFseCooldownOnUnfocused(/*cfgFseStillEnabled=*/false, /*userWindowed=*/false, cdForceExit),
+	      "Disabling FSE in config must clear any pending exit cooldown");
+	Check(ShouldClearFseCooldownOnUnfocused(/*cfgFseStillEnabled=*/true, /*userWindowed=*/true, cdForceExit),
+	      "Switching to user-windowed mode must clear any pending exit cooldown");
 	Check(ShouldThrottleFseEnter(/*want=*/true, /*curFs=*/false, /*forceCheck=*/false,
-	                             /*cfgToggledOn=*/false, tExit + 150ull, cdFocusLoss),
-	      "Automatic FSE re-entry inside focus-loss cooldown must remain throttled");
+	                             /*cfgToggledOn=*/false, tExit + 150ull, cdForceExit),
+	      "Deferred restore (forceCheck=false) inside 500ms exit cooldown must remain throttled");
 	Check(!ShouldThrottleFseEnter(/*want=*/true, /*curFs=*/false, /*forceCheck=*/false,
-	                              /*cfgToggledOn=*/false, tExit + 500ull, cdFocusLoss),
+	                              /*cfgToggledOn=*/false, tExit + 500ull, cdForceExit),
 	      "Automatic FSE re-entry must resume once cooldown expires");
 
-	// Case 3: forceCheck=true (e.g. deferred restore after Alt+Tab back in) bypasses cooldown cleanly.
+	// Case 3: forceCheck=true (e.g. VSync recovery) still bypasses cooldown cleanly.
 	Check(!ShouldThrottleFseEnter(/*want=*/true, /*curFs=*/false, /*forceCheck=*/true,
 	                              /*cfgToggledOn=*/false, tExit + 50ull, cdFocusLoss),
-	      "Explicit forceCheck=true (WM_ACTIVATEAPP restore) must bypass cooldown");
+	      "Explicit forceCheck=true must bypass cooldown");
 }
 
 void TestLiveHiddenHwndStyleRepairSmoke()

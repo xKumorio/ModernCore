@@ -467,15 +467,20 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 			if (!minimizeFirst) device->OnFullscreenDeactivated();
 			// Recheck after leaving exclusive mode. A failed style query is not a borderless window.
 			const bool valid = GetWindowInfo(hwnd, &info) != FALSE;
-			if (valid && (info.dwExStyle & WS_EX_TOPMOST) != 0) SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-			if (valid && focus.ShouldExecuteDeferredMinimize(seq, IsWindowVisible(hwnd) != FALSE) &&
-			    (info.dwStyle & WS_CAPTION) == 0 && !IsIconic(hwnd)) {
-				if (allowMinimize) {
+			const bool shouldDrop = valid && focus.ShouldExecuteDeferredMinimize(seq, IsWindowVisible(hwnd) != FALSE) &&
+			                        (info.dwStyle & WS_CAPTION) == 0 && !IsIconic(hwnd);
+			if (shouldDrop && !allowMinimize) {
+				// HWND_BOTTOM atomically removes WS_EX_TOPMOST without flashing the window above non-topmost apps.
+				const UINT swpFlags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE |
+				                      ((info.dwExStyle & WS_EX_TOPMOST) != 0 ? SWP_FRAMECHANGED : 0u);
+				SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, swpFlags);
+				device->EnsureTaskbarTab(hwnd, "DeferLower", true);
+			} else {
+				if (valid && (info.dwExStyle & WS_EX_TOPMOST) != 0)
+					SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+				if (shouldDrop) {
 					ShowWindow(hwnd, SW_MINIMIZE);
 					device->EnsureTaskbarTab(hwnd, "DeferMin", true);
-				} else {
-					SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-					device->EnsureTaskbarTab(hwnd, "DeferLower", true);
 				}
 			}
 			if (minimizeFirst) device->OnFullscreenDeactivated();

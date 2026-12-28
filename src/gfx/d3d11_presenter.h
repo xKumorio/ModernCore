@@ -101,7 +101,7 @@ public:
 	void            DrainStaticUploadsSync();
 	uint32_t        NotifyActivated()   { const uint32_t seq = m_focusState.OnActivateApp(true); m_focusInvalidated.store(true, std::memory_order_release); return seq; }
 	uint32_t        NotifyDeactivated() { const uint32_t seq = m_focusState.OnActivateApp(false); RestoreHwFseGamma(); ArmNoTearWindow(); m_focusInvalidated.store(true, std::memory_order_release); m_lastFocused.store(false, std::memory_order_release); m_trimRequested.store(true, std::memory_order_release); if (m_evWake) SetEvent(m_evWake); return seq; }
-	void            NotifyRestored()    { ArmNoTearWindow(); m_focusInvalidated.store(true, std::memory_order_release); m_vsyncResetReq.store(true, std::memory_order_release); }
+	void            NotifyRestored()    { ArmNoTearWindow(); m_focusInvalidated.store(true, std::memory_order_release); m_fseSyncDue.store(true, std::memory_order_release); m_vsyncResetReq.store(true, std::memory_order_release); }
 	const WindowFocusState &FocusState() const { return m_focusState; }
 	bool            IsAppActive() const { return m_focusState.IsAppActive(); }
 	bool            HasTearingSwapChain() const { return m_swapChainHasTearing; }
