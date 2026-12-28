@@ -56,6 +56,7 @@ uint32_t               g_swallowComboUpVk  = 0u;
 bool                   g_cursorLocked      = false;
 bool                   g_patchedGtaMouse   = false;
 bool                   g_patched6194A0     = false;
+bool                   g_extUiAtLock       = false;
 int                    g_cursorShowAdds    = 0;
 int                    g_hideCursorFrames  = 0;
 uint8_t                g_orig541DF5[5]     = {};
@@ -190,16 +191,60 @@ void RestoreGtaMousePatches()
 	}
 	SetDiMouseAcquired(true);
 	g_patchedGtaMouse = false;
+	g_extUiAtLock     = false;
+}
+
+void TryPatchGtaMouseForMenu(bool extUiNow)
+{
+	if (g_patchedGtaMouse || !IsGta10US()) return;
+	uint8_t cur541DF5[5]{}, cur53F417[5]{}, cur53F41F[4]{}, cur6194A0[1]{};
+	if (!SafeReadBytes(reinterpret_cast<const void *>(gta::kPadMouseLock3), cur541DF5, 5) ||
+	    !SafeReadBytes(reinterpret_cast<const void *>(gta::kPadMouseLock1), cur53F417, 5) ||
+	    !SafeReadBytes(reinterpret_cast<const void *>(gta::kPadMouseLock2), cur53F41F, 4) ||
+	    !SafeReadBytes(reinterpret_cast<const void *>(gta::kRsMouseSetPos), cur6194A0, 1))
+		return;
+	// Only patch GTA mouse lock when SA-MP / CEF hasn't already NOPed 0x53F417 or 0x541DF5.
+	// Do NOT gate on IsExternalUiActive(): if a 3rd-party client/mod (e.g. ExsellentClient,
+	// SAMPFUNCS, ImGui) leaves D3D9 ShowCursor(TRUE) or a UI flag set while GTA's mouse sites
+	// are still live, skipping this leaves the cursor stuck at screen center and camera spinning.
+	const bool alreadyLockedByMod = (cur53F417[0] == 0x90u || cur541DF5[0] == 0x90u);
+	if (alreadyLockedByMod) return;
+	memcpy(g_orig541DF5, cur541DF5, 5);
+	memcpy(g_orig53F417, cur53F417, 5);
+	memcpy(g_orig53F41F, cur53F41F, 4);
+	memcpy(g_orig6194A0, cur6194A0, 1);
+
+	static constexpr uint8_t kNop5[5]  = { 0x90, 0x90, 0x90, 0x90, 0x90 };
+	static constexpr uint8_t kSkip4[4] = { 0x33, 0xC0, 0x0F, 0x84 };
+	static constexpr uint8_t kRet1[1]  = { 0xC3 };
+	PatchBytes(gta::kPadMouseLock3, cur541DF5, kNop5, 5);
+	PatchBytes(gta::kPadMouseLock1, cur53F417, kNop5, 5);
+	PatchBytes(gta::kPadMouseLock2, cur53F41F, kSkip4, 4);
+	// Vanilla GTA:SA 1.0 US RsMouseSetPos (0x006194A0) is a 5-byte tail-jump `E9 4B BF 12 00`
+	// (`jmp psMouseSetPos`). Replacing only byte 0 (`E9 -> C3`) matches SA-MP's own cursor lock
+	// and preserves bytes 1..4 (vanilla target or external detour rel32) intact on restore.
+	g_patched6194A0 = (cur6194A0[0] != 0xC3u) &&
+	                  PatchBytes(gta::kRsMouseSetPos, cur6194A0, kRet1, 1);
+	__try {
+		*reinterpret_cast<uint32_t *>(gta::kPadMouseDeltaX) = 0;
+		*reinterpret_cast<uint32_t *>(gta::kPadMouseDeltaY) = 0;
+		reinterpret_cast<void(__cdecl *)()>(gta::kPadClearMouseHistory)(); // CPad::ClearMouseHistory
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+	}
+	SetDiMouseAcquired(false);
+	g_extUiAtLock     = extUiNow;
+	g_patchedGtaMouse = true;
 }
 
 void ApplyMenuCursorLock(bool lock)
 {
 	if (lock == g_cursorLocked) {
 		if (lock) {
+			TryPatchGtaMouseForMenu(IsExternalUiActive());
 			ClipCursor(nullptr);
 			SetCursor(PickMenuCursor());
 		} else {
-			if (g_patchedGtaMouse && IsGta10US() && !IsExternalUiActive())
+			if (g_patchedGtaMouse && IsGta10US() && (!IsExternalUiActive() || g_extUiAtLock))
 				RestoreGtaMousePatches();
 			if (g_hideCursorFrames > 0) {
 				--g_hideCursorFrames;
@@ -215,54 +260,19 @@ void ApplyMenuCursorLock(bool lock)
 	mc::input::Camera1000Hz::Instance().SetUiCursorActive(lock);
 
 	if (lock) {
-		const bool extUiNow = IsExternalUiActive();
-		if (!g_patchedGtaMouse && IsGta10US() && !extUiNow) {
-			uint8_t cur541DF5[5]{}, cur53F417[5]{}, cur53F41F[4]{}, cur6194A0[1]{};
-			if (SafeReadBytes(reinterpret_cast<const void *>(gta::kPadMouseLock3), cur541DF5, 5) &&
-			    SafeReadBytes(reinterpret_cast<const void *>(gta::kPadMouseLock1), cur53F417, 5) &&
-			    SafeReadBytes(reinterpret_cast<const void *>(gta::kPadMouseLock2), cur53F41F, 4) &&
-			    SafeReadBytes(reinterpret_cast<const void *>(gta::kRsMouseSetPos), cur6194A0, 1)) {
-				// Only patch GTA mouse lock when SA-MP / CEF hasn't already NOPed 0x53F417.
-				const bool alreadyLockedByMod = (cur53F417[0] == 0x90u || cur541DF5[0] == 0x90u);
-				if (!alreadyLockedByMod) {
-					memcpy(g_orig541DF5, cur541DF5, 5);
-					memcpy(g_orig53F417, cur53F417, 5);
-					memcpy(g_orig53F41F, cur53F41F, 4);
-					memcpy(g_orig6194A0, cur6194A0, 1);
-
-					static constexpr uint8_t kNop5[5]  = { 0x90, 0x90, 0x90, 0x90, 0x90 };
-					static constexpr uint8_t kSkip4[4] = { 0x33, 0xC0, 0x0F, 0x84 };
-					static constexpr uint8_t kRet1[1]  = { 0xC3 };
-					PatchBytes(gta::kPadMouseLock3, cur541DF5, kNop5, 5);
-					PatchBytes(gta::kPadMouseLock1, cur53F417, kNop5, 5);
-					PatchBytes(gta::kPadMouseLock2, cur53F41F, kSkip4, 4);
-					// Vanilla GTA:SA 1.0 US RsMouseSetPos (0x006194A0) is a 5-byte tail-jump `E9 4B BF 12 00`
-					// (`jmp psMouseSetPos`). Replacing only byte 0 (`E9 -> C3`) matches SA-MP's own cursor lock
-					// and preserves bytes 1..4 (vanilla target or external detour rel32) intact on restore.
-					g_patched6194A0 = (cur6194A0[0] != 0xC3u) &&
-					                  PatchBytes(gta::kRsMouseSetPos, cur6194A0, kRet1, 1);
-					__try {
-						*reinterpret_cast<uint32_t *>(gta::kPadMouseDeltaX) = 0;
-						*reinterpret_cast<uint32_t *>(gta::kPadMouseDeltaY) = 0;
-						reinterpret_cast<void(__cdecl *)()>(gta::kPadClearMouseHistory)(); // CPad::ClearMouseHistory
-					} __except (EXCEPTION_EXECUTE_HANDLER) {
-					}
-					SetDiMouseAcquired(false);
-					g_patchedGtaMouse = true;
-				}
-			}
-		}
+		TryPatchGtaMouseForMenu(IsExternalUiActive());
 		ClipCursor(nullptr);
 		EnsureCursorVisibleBalanced();
 		SetCursor(PickMenuCursor());
 	} else {
 		if (g_gameHwnd && GetCapture() == g_gameHwnd)
 			ReleaseCapture();
-		const bool extUiNow = IsExternalUiActive();
-		if (g_patchedGtaMouse && IsGta10US() && !extUiNow) {
+		const bool extUiNow  = IsExternalUiActive();
+		const bool keepExtUi = extUiNow && !g_extUiAtLock;
+		if (g_patchedGtaMouse && IsGta10US() && !keepExtUi) {
 			RestoreGtaMousePatches();
 		}
-		RestoreCursorVisibilityBalanced(extUiNow);
+		RestoreCursorVisibilityBalanced(keepExtUi);
 	}
 	g_cursorLocked = lock;
 }
