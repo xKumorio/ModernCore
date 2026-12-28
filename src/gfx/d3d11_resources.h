@@ -546,6 +546,7 @@ public:
 	UINT                      BindFlags() const { return m_bindFlags; }
 	UINT                      MiscFlags() const { return m_miscFlags; }
 	bool                      HasSrvMip0() const { return m_srvMip0 != nullptr; }
+	void                      SetWantSrvMip0() { m_wantSrvMip0 = true; }
 	void                      SwapBacking(ID3D11Texture2D *newTex, ID3D11ShaderResourceView *newSrv, ID3D11ShaderResourceView *newSrvMip0,
 	                                      ID3D11Texture2D *&oldTex, ID3D11ShaderResourceView *&oldSrv, ID3D11ShaderResourceView *&oldSrvMip0)
 	{

@@ -74,13 +74,25 @@ bool Fallback()
 	       Allocate(loss, removed, retries) == D3DERR_DEVICELOST && retries == 3 && removed.queries == 1 &&
 	       loss.Reason() == DXGI_ERROR_DEVICE_RESET;
 }
+bool CpuFallbackPolicy()
+{
+	return CanCreateCpuBackedTextureOnDeviceLoss(D3DPOOL_MANAGED, 0u, false) &&
+	       CanCreateCpuBackedTextureOnDeviceLoss(D3DPOOL_SYSTEMMEM, 0u, false) &&
+	       CanCreateCpuBackedTextureOnDeviceLoss(D3DPOOL_SCRATCH, 0u, false) &&
+	       CanCreateCpuBackedTextureOnDeviceLoss(D3DPOOL_MANAGED, D3DUSAGE_AUTOGENMIPMAP, false) &&
+	       !CanCreateCpuBackedTextureOnDeviceLoss(D3DPOOL_DEFAULT, 0u, false) &&
+	       !CanCreateCpuBackedTextureOnDeviceLoss(D3DPOOL_DEFAULT, D3DUSAGE_DYNAMIC, false) &&
+	       !CanCreateCpuBackedTextureOnDeviceLoss(D3DPOOL_MANAGED, D3DUSAGE_RENDERTARGET, false) &&
+	       !CanCreateCpuBackedTextureOnDeviceLoss(D3DPOOL_MANAGED, D3DUSAGE_DEPTHSTENCIL, false) &&
+	       !CanCreateCpuBackedTextureOnDeviceLoss(D3DPOOL_MANAGED, 0u, true);
+}
 }
 
 int main()
 {
 	const bool lost = Terminal(DXGI_ERROR_DEVICE_REMOVED) && Terminal(DXGI_ERROR_DEVICE_HUNG) &&
 	                  Terminal(DXGI_ERROR_DEVICE_RESET) && Terminal(DXGI_ERROR_DRIVER_INTERNAL_ERROR);
-	const bool mux = Transient(), fallback = Fallback(), recovery = RecoveryBoundary();
-	std::printf("Texture device loss: stop=%d MUX=%d fallback=%d recovery=%d\n", lost, mux, fallback, recovery);
-	return lost && mux && fallback && recovery ? 0 : 1;
+	const bool mux = Transient(), fallback = Fallback(), recovery = RecoveryBoundary(), cpu = CpuFallbackPolicy();
+	std::printf("Texture device loss: stop=%d MUX=%d fallback=%d recovery=%d cpu=%d\n", lost, mux, fallback, recovery, cpu);
+	return lost && mux && fallback && recovery && cpu ? 0 : 1;
 }

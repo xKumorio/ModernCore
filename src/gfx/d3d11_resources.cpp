@@ -880,11 +880,31 @@ HRESULT STDMETHODCALLTYPE D11Surface9::UnlockRect()
 	// uploading CPU pixels back to GPU when a caller locks with Flags == 0 (e.g. Amazing 496x94 plates).
 	if (HasReadShadow() && !m_lockReadOnly)
 		RetireReadShadow();
-	if (m_lockReadOnly || !m_dev || !m_tex) {
+	if (m_lockReadOnly || !m_dev) {
 		m_lockReadOnly = false;
 		if (m_tex && (m_desc.Usage & D3DUSAGE_DYNAMIC) == 0 && !m_isMainBB && !m_keepCpuBuf) {
 			if (!HasInflightUploads()) { SaveBackup(); m_cpuBuf.clear(); }
 			else if (!m_trimQueued && m_dev) { m_trimQueued = true; m_dev->DeferTrimCpuBuf(this, static_cast<uint32_t>(m_cpuBuf.size())); }
+		}
+		return D3D_OK;
+	}
+	// While the D3D11 device is lost (or for CPU-backed MANAGED textures created during TDR),
+	// keep/backup the newly written CPU pixels for Reset()->RestoreFromCpu() instead of copying
+	// megabytes into dead-device command arenas and tripping FlushArenaIfNearFull (#530824).
+	if (!m_tex || m_dev->IsDeviceRemoved()) {
+		DropBackup();
+		m_gpuWritten    = false;
+		m_uploadedOnce  = true;
+		m_needsFullInit = false;
+		m_hasLockRect   = false;
+		if (m_ownerTex) {
+			m_ownerTex->MarkMipUploaded(m_subresource);
+			if (m_subresource == 0 && m_ownerTex->HasAutoGenMips())
+				m_ownerTex->MarkAllMipsUploaded();
+		}
+		if ((m_desc.Usage & D3DUSAGE_DYNAMIC) == 0 && !m_isMainBB && !m_keepCpuBuf && !HasInflightUploads()) {
+			SaveBackup();
+			if (m_backup.Valid()) m_cpuBuf.clear();
 		}
 		return D3D_OK;
 	}

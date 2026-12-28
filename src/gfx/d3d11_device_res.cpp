@@ -105,11 +105,12 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 	if (!pp) return D3DERR_INVALIDCALL;
 	*pp = nullptr;
 	ID3D11Device *dev = m_presenter.Device();
-	if (!dev) {
+	const bool canCpuFallback = CanCreateCpuBackedTextureOnDeviceLoss(pool, usage, pShared != nullptr);
+	if (!dev && !m_presenter.IsDeviceRemoved()) {
 		if (ShouldLogAnomaly(Diag().texCreateFail, 8u)) LogWarn("CreateTexture failed: no D3D11 device (%ux%u fmt=0x%X)", w, h, static_cast<unsigned>(fmt));
 		return D3DERR_DEVICELOST;
 	}
-	if (m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
+	if (m_presenter.IsDeviceRemoved() && !canCpuFallback) return D3DERR_DEVICELOST;
 	auto &loss = m_presenter.TextureLoss();
 	if (w == 0) w = 1;
 	if (h == 0) h = 1;
@@ -179,6 +180,15 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 	const bool poolable = !virtGpu && !isRT && !isDS && !fi.isDepth && !isGen;
 	bool wantMip0 = (mips > 1u && !isGen && !isRT && !isDS);
 	const Tex2DPoolKey pkey{ w, h, mips, fi.texFmt, fi.srvFmt, td.BindFlags, td.MiscFlags, wantMip0 };
+	auto makeCpuBackedOnLoss = [&]() -> HRESULT {
+		auto *outTex = new D11Texture9(this, nullptr, nullptr, w, h, mips, usage, fmt, pool,
+		                               fi.needsCpuConv, nullptr, isGen, canGenMips);
+		if (wantMip0) outTex->SetWantSrvMip0();
+		*pp = outTex;
+		return D3D_OK;
+	};
+	if (!dev || m_presenter.IsDeviceRemoved()) return canCpuFallback ? makeCpuBackedOnLoss() : D3DERR_DEVICELOST;
+
 	ID3D11Texture2D *tex = nullptr; ID3D11ShaderResourceView *srv = nullptr, *srvMip0 = nullptr;
 	const bool fromPool = poolable && AcquirePooledTex(pkey, tex, srv, srvMip0);
 	const bool reserveFmt = (fmt == D3DFMT_DXT1 || fmt == D3DFMT_DXT3 || fmt == D3DFMT_DXT5 ||
@@ -207,6 +217,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 			FullLog("TEX_CREATE %ux%u mips=%u fmt=0x%X usage=0x%X pool=%u hr=0x%08X us=%llu", w, h, mips, static_cast<unsigned>(fmt),
 			        static_cast<unsigned>(usage), static_cast<unsigned>(pool), static_cast<unsigned>(hr), FullLogElapsedUs(tc0.QuadPart, tc1.QuadPart));
 		if (FAILED(hr) || !tex) {
+			if (canCpuFallback && IsTextureDeviceLoss(hr)) return makeCpuBackedOnLoss();
 			if (ShouldLogAnomaly(Diag().texCreateFail, 16u)) {
 				LogWarn("CreateTexture failed (%ux%u mips=%u usage=0x%X fmt=0x%X dxgi=%u hr=0x%08X)",
 				        w, h, mips, static_cast<unsigned>(usage), static_cast<unsigned>(fmt),
@@ -219,7 +230,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 		const HRESULT hrSrv = dev->CreateShaderResourceView(tex, &sd, &srv);
 		if (loss.Observe(dev, hrSrv)) {
 			tex->Release();
-			return D3DERR_DEVICELOST;
+			return canCpuFallback ? makeCpuBackedOnLoss() : D3DERR_DEVICELOST;
 		}
 		if (FAILED(hrSrv) || !srv) {
 			if (ShouldLogAnomaly(Diag().texCreateFail, 16u))
@@ -233,7 +244,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 			if (loss.Observe(dev, dev->CreateShaderResourceView(tex, &sd, &srvMip0))) {
 				if (srv) srv->Release();
 				tex->Release();
-				return D3DERR_DEVICELOST;
+				return canCpuFallback ? makeCpuBackedOnLoss() : D3DERR_DEVICELOST;
 			}
 		}
 	}
@@ -751,6 +762,7 @@ bool ProxyD3D11Device9::RecordOrQueueBuffer(AsyncUploadKind kind, Buffer *owner,
 template<class Buffer>
 bool ProxyD3D11Device9::SubmitBufferUpload(Buffer *owner, ID3D11Buffer *buf, uint32_t off, const void *data, uint32_t size)
 {
+	if (m_presenter.IsDeviceRemoved()) return true;
 	ApiLockGuard lock(&m_apiLock);
 	FlushArenaIfNearFull(size);
 	auto &cmd = Cmd();
@@ -799,6 +811,7 @@ bool ProxyD3D11Device9::SubmitTextureUpload(D11Surface9 *owner, ID3D11Texture2D 
                                             uint32_t x, uint32_t y, uint32_t w, uint32_t h, const void *data,
                                             uint32_t rowPitch, uint32_t bytes, uint8_t texFl, RawByteBuf *queued)
 {
+	if (m_presenter.IsDeviceRemoved()) return true;
 	const bool isBC = (texFl & 1u) != 0;
 	if (owner && owner->OwnerTex() && m_curCmd && owner->OwnerTex()->m_lastRetainFrame == m_curCmd->FrameSeq() &&
 	    !TryRenameTexForMidFrameOverwrite(owner, tex, subres, x, y, w, h)) {
@@ -880,6 +893,7 @@ bool ProxyD3D11Device9::RecordUploadTex2DConverted(D11Surface9 *owner, ID3D11Tex
 		return m_asyncUploads.PushRetainingOwner(std::move(op), *owner, bytes);
 	}
 	if (!DrainAsyncUploads()) return false;
+	if (m_presenter.IsDeviceRemoved()) return true;
 	if (owner) owner->DropBackup();
 	if (owner && owner->OwnerTex() && m_curCmd && owner->OwnerTex()->m_lastRetainFrame == m_curCmd->FrameSeq() &&
 	    !TryRenameTexForMidFrameOverwrite(owner, tex, subres, x, y, w, h)) {
@@ -935,6 +949,7 @@ bool ProxyD3D11Device9::RecordUploadTex2DRows(D11Surface9 *owner, ID3D11Texture2
 		return m_asyncUploads.PushRetainingOwner(std::move(op), *owner, bytes);
 	}
 	if (!DrainAsyncUploads()) return false;
+	if (m_presenter.IsDeviceRemoved()) return true;
 	if (owner && owner->OwnerTex() && m_curCmd && owner->OwnerTex()->m_lastRetainFrame == m_curCmd->FrameSeq() &&
 	    !TryRenameTexForMidFrameOverwrite(owner, tex, subres, x, y, w, h)) {
 		FlushRetainedIfPending();
