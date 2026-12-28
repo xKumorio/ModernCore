@@ -769,7 +769,9 @@ private:
 	UINT                 m_overEnd          = 0;
 	UINT                 m_gpuStart         = 0;
 	UINT                 m_gpuEnd           = 0;
-	uint64_t             m_lastDiscardFrame = 0;
+	uint64_t             m_lastDiscardFrame   = 0;
+	uint64_t             m_preUploadDrawFrame = 0;
+	bool                 m_needsFrameStartUp  = false;
 	PrivateDataStore    *m_privData         = nullptr;
 };
 
@@ -832,7 +834,9 @@ private:
 	UINT                m_overEnd          = 0;
 	UINT                m_gpuStart         = 0;
 	UINT                m_gpuEnd           = 0;
-	uint64_t            m_lastDiscardFrame = 0;
+	uint64_t            m_lastDiscardFrame   = 0;
+	uint64_t            m_preUploadDrawFrame = 0;
+	bool                m_needsFrameStartUp  = false;
 	PrivateDataStore   *m_privData         = nullptr;
 };
 

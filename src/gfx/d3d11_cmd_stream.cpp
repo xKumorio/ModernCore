@@ -135,6 +135,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 	const bool useInShaderCf = !keepReplay && mtInfo.cfFold.valid && mtInfo.cfFold.inShaderOk &&
 	                           (isReplay || !mtInfo.bindsMainAsSrv) && (m_cbCfMulActive != nullptr) && (m_cbCfMulIdent != nullptr);
 	const bool prepSkip = prepareOnly && !isReplay && !keepReplay && directToBb &&
+	                      !mtInfo.hasUnsafeDynamicPreDraw &&
 	                      !mtInfo.reusesOffscreenRt && !effBindsMain2 && !dumping &&
 	                      !m_gpuProfActive && m_cbReplayValid && (!mtInfo.cfFold.valid || useInShaderCf);
 	m_hasHudSpans = (mtInfo.hudSpanCount > 0u);
@@ -143,7 +144,12 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 	const bool wantMsaa2d = !keepReplay && !directToBb && !m_prepSkipDraw && mtInfo.mainIsMsaa &&
 	                        mtInfo.msaa2dStartOff != UINT32_MAX && mainColorRes && EnsureMsaa2dTarget(mainColorRes);
 	bool msaa2dActive = false; m_curRtIsMsaa = false; if (m_retainedReady) m_retained.SetRtIsMsaa(false);
-	if (!isReplay && !keepReplay) { m_lastPrepSkippedDraw = prepSkip; m_lastSimDirectBb = directToBb && !mtInfo.reusesOffscreenRt && !effBindsMain2; }
+	if (!isReplay && !keepReplay) {
+		m_lastPrepSkippedDraw = prepSkip;
+		m_lastSimDirectBb = directToBb && !mtInfo.reusesOffscreenRt && !effBindsMain2;
+		m_lastSimUnsafeForReplay = mtInfo.hasUnsafeDynamicPreDraw;
+		CapturePreFrameBufBackups();
+	}
 	if (m_retainedReady && prepSkip) m_retained.SetPrepSkipDraw(true);
 	if (m_retainedReady && !keepReplay && !isReplay && !buf.MotionDeltas().empty())
 		m_retained.UploadMotionDeltas(buf.MotionDeltas().data(), static_cast<uint32_t>(buf.MotionDeltas().size()));
@@ -229,7 +235,9 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 	if (wantRecordCl) {
 		PreUploadUnsafeSingleGenBufs(buf);
 		BeginReplayClRecordCtx(buf, mtInfo, liveViewOverride, radarDYaw, savedImmCtx, savedImmCtx1);
+		RestorePreFrameBufBackups();
 	} else {
+		if (isReplay) RestorePreFrameBufBackups();
 		if (isReplay && !m_replayCl && IsDebugSessionActive()) {
 			const uint8_t r = (!m_driverCmdLists || !m_defCtx) ? 0u : ((m_replayClSeqCount < 1u) ? 1u : ((m_replayClFailedSeq == buf.FrameSeq()) ? 2u : ((!effectiveMainRtv) ? 3u : (dumping ? 4u : (anyRepHudCapture ? 5u : 6u)))));
 			DebugDeepRecordClSkip(r);
@@ -718,6 +726,8 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 			{
 				const uint32_t inst = InstanceCountFromStreamFreqs(m_streamFreq, kStreamFreqStreams);
 				if (inst > 1u) {
+					if (!isReplay && !keepReplay && !m_dynBufStats.empty())
+						MarkStreamsNotPromoted(buf, (m_curRtv == activeMainRtv) || mtInfo.reusesOffscreenRt);
 					if (m_hudCapturing) m_hudLayers[m_hudCaptureIdx].tileMask = 0xFFFFFFFFu;
 					++passDrawCnt;
 					profPassthrough();
@@ -823,6 +833,8 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 			{
 				const uint32_t inst = InstanceCountFromStreamFreqs(m_streamFreq, kStreamFreqStreams);
 				if (inst > 1u) {
+					if (!isReplay && !keepReplay && !m_dynBufStats.empty())
+						MarkIndexedBuffersNotPromoted(buf, c, repExecIdx);
 					if (m_hudCapturing) m_hudLayers[m_hudCaptureIdx].tileMask = 0xFFFFFFFFu;
 					++passDrawCnt;
 					profPassthrough();

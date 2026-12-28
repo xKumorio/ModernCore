@@ -689,10 +689,7 @@ bool D3D11Executor::TryPromoteSimDrawPrim(const FrameCmdBuffer &buf, uint32_t cm
 	m_canCoalesceDynPrim = false;
 	if (TryPromoteSimDrawPrimGeneral(buf, cmdOff, c, replayExecutes, dumping, passDrawCnt))
 		return true;
-	if (info) {
-		if (replayExecutes) info->hasUnpromotedReplayDraw = true;
-		if (info->simUploadSkipped) FlushSkippedSimVbUpload(*info, buf);
-	}
+	MarkStreamsNotPromoted(buf, replayExecutes);
 	return false;
 }
 

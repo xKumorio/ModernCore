@@ -199,6 +199,7 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 	const bool onMainRtPending = (m_execMainRtv != nullptr && m_curRtv == m_execMainRtv);
 	if (!isRhw && onMainRtPending && m_vs && m_vs->Pending()) {
 		if (m_recordingReplayCl) { m_clAbort = true; m_clAbortReason = "pendingVs"; }
+		if (!isReplay) m_cbReplayValid = false;
 		m_intConstsLost = true;
 		return;
 	}
@@ -394,7 +395,7 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 		if (!isReplay && !m_preserveReplayActive && m_curCustVsRingCount > 0u) {
 			recCb.vsFirst = m_curCustVsRingFirst;
 			recCb.vsCount = m_curCustVsRingCount;
-			recCb.ub4Mask = m_curCustVsUb4Mask;
+			recCb.ub4Mask = ub4Mask;
 			didRecordCb   = true;
 		}
 	} else {

@@ -310,6 +310,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 		uint32_t      uploads          = 0, discards = 0, mainDraws = 0, offDraws = 0;
 		uint32_t      lastArenaOff     = FrameCmdBuffer::kInvalidArenaOff;
 		uint32_t      lastDstOff       = 0, lastSize = 0;
+		uint32_t      firstUploadOff   = UINT32_MAX;
 		bool          isDynamic        = false, firstNoOverwrite = false, eligible = true;
 	};
 	static thread_local std::vector<ScanVb> scanVbs;
@@ -318,12 +319,42 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 		for (auto &sv : scanVbs)
 			if (sv.buf == b) return &sv;
 		if (add && scanVbs.size() < 2048u) {
-			scanVbs.push_back({ b, 0u, 0u, 0u, 0u, FrameCmdBuffer::kInvalidArenaOff, 0u, 0u, false, false, true });
+			scanVbs.push_back({ b, 0u, 0u, 0u, 0u, FrameCmdBuffer::kInvalidArenaOff, 0u, 0u, UINT32_MAX, false, false, true });
 			return &scanVbs.back();
 		}
 		return nullptr;
 	};
-	ID3D11Buffer   *scanStr0    = nullptr;
+	struct FirstDrawSlot { uintptr_t key = 0; uint32_t cmdOff = UINT32_MAX; uint32_t gen = 0; };
+	static constexpr uint32_t kFirstDrawMask = 4095u;
+	static thread_local FirstDrawSlot firstDrawTab[kFirstDrawMask + 1u];
+	static thread_local uint32_t firstDrawGen = 0u;
+	if (++firstDrawGen == 0u) {
+		memset(firstDrawTab, 0, sizeof(firstDrawTab));
+		firstDrawGen = 1u;
+	}
+	auto recordFirstDraw = [&](ID3D11Buffer *b, uint32_t off) {
+		if (!b || !populateSkipVbs) return;
+		const uintptr_t k = reinterpret_cast<uintptr_t>(b);
+		uint32_t idx = static_cast<uint32_t>((k >> 4u) ^ (k >> 16u)) & kFirstDrawMask;
+		for (uint32_t probe = 0; probe < 16u; ++probe) {
+			auto &s = firstDrawTab[(idx + probe) & kFirstDrawMask];
+			if (s.gen != firstDrawGen) { s = { k, off, firstDrawGen }; return; }
+			if (s.key == k) return;
+		}
+	};
+	auto lookupFirstDraw = [&](ID3D11Buffer *b) -> uint32_t {
+		if (!b) return UINT32_MAX;
+		const uintptr_t k = reinterpret_cast<uintptr_t>(b);
+		uint32_t idx = static_cast<uint32_t>((k >> 4u) ^ (k >> 16u)) & kFirstDrawMask;
+		for (uint32_t probe = 0; probe < 16u; ++probe) {
+			const auto &s = firstDrawTab[(idx + probe) & kFirstDrawMask];
+			if (s.gen != firstDrawGen) return UINT32_MAX;
+			if (s.key == k) return s.cmdOff;
+		}
+		return UINT32_MAX;
+	};
+	ID3D11Buffer   *scanStreams[4] = { m_streams[0], m_streams[1], m_streams[2], m_streams[3] };
+	ID3D11Buffer   *scanStr0    = m_streams[0];
 	D11VertexDecl9 *scanDecl    = nullptr;
 	ID3D11Buffer   *scanIb      = m_ib;
 	DXGI_FORMAT     scanIbFmt   = m_ibFmt;
@@ -520,6 +551,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 			scanTss0Tci = 0u; scanTss0Ttf = 0u; scanTss1Cop = D3DTOP_DISABLE;
 			scanFvf = 0u; scanDecl = nullptr; scanVs = nullptr; scanPs = nullptr;
 			scanStr0 = nullptr; scanIb = nullptr; scanOff0 = 0u; scanStride0 = 0u;
+			memset(scanStreams, 0, sizeof(scanStreams));
 			memset(scanTexRes, 0, sizeof(scanTexRes));
 			memset(&scanProj, 0, sizeof(scanProj)); scanProj._11 = scanProj._22 = scanProj._33 = scanProj._44 = 1.0f;
 			scanView = scanProj;
@@ -605,6 +637,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 		case CmdOp::UploadBuffer: {
 			const auto &c = *static_cast<const CmdUploadBuffer *>(pay);
 			if (c.buf) if (ScanVb *sv = findScanVb(c.buf, true)) {
+				if (sv->firstUploadOff == UINT32_MAX) sv->firstUploadOff = cmdOff;
 				sv->lastArenaOff = c.arenaOff; sv->lastDstOff = c.dstOff; sv->lastSize = c.size;
 				++sv->uploads;
 				if (c.isDynamic) { sv->isDynamic = true; if (c.discard) ++sv->discards; else if (sv->discards == 0u) sv->firstNoOverwrite = true; }
@@ -614,6 +647,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 		}
 		case CmdOp::SetStream: {
 			const auto &c = *static_cast<const CmdSetStream *>(pay);
+			if (c.stream < 4u) scanStreams[c.stream] = c.buf;
 			if (c.stream == 0u) { scanStr0 = c.buf; scanOff0 = c.offset; scanStride0 = c.stride; }
 			else if (c.buf) { if (ScanVb *sv = findScanVb(c.buf, true)) sv->eligible = false; }
 			break;
@@ -780,6 +814,9 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 				else { if (sawMainZClear && sawOpaqueSkybox) info.overwritesMainFirst = true; decidedFirst = true; }
 			}
 			markPass3dAo(cmdOff);
+			if (populateSkipVbs) {
+				for (int s = 0; s < 4; ++s) recordFirstDraw(scanStreams[s], cmdOff);
+			}
 			if (populateSkipVbs && scanStr0) {
 				const auto &c = *static_cast<const CmdDrawPrim *>(pay);
 				if (ScanVb *sv = findScanVb(scanStr0, false)) {
@@ -900,6 +937,9 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 			}
 			markPass3dAo(cmdOff);
 			if (populateSkipVbs && !handledAsCfQuad) {
+				for (int s = 0; s < 4; ++s) recordFirstDraw(scanStreams[s], cmdOff);
+				if (scanIb && !(c.primType == D3DPT_TRIANGLEFAN && c.fanArenaOff != FrameCmdBuffer::kInvalidArenaOff && c.fanIdxBytes > 0u))
+					recordFirstDraw(scanIb, cmdOff);
 				const bool onlyStream0 = !scanDecl || scanDecl->UsesOnlyStream0();
 				const bool okIdxPt = (c.primType != D3DPT_TRIANGLEFAN);
 				if (scanStr0) {
@@ -1092,14 +1132,18 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 
 	if (populateSkipVbs) {
 		for (const auto &sv : scanVbs) {
-			const bool needsSnap = (sv.isDynamic && (sv.discards > 1u || sv.firstNoOverwrite)) || (!sv.isDynamic && sv.uploads > 1u);
-			const bool wantSkip  = sv.isDynamic && sv.eligible && sv.uploads >= 1u && sv.mainDraws >= 1u && sv.offDraws == 0u && !info.reusesOffscreenRt;
+			const bool drawnBeforeUp = (sv.uploads > 0u) && (lookupFirstDraw(sv.buf) < sv.firstUploadOff);
+			const bool needsSnap = drawnBeforeUp || (sv.isDynamic && (sv.discards > 1u || sv.firstNoOverwrite)) || (!sv.isDynamic && sv.uploads > 1u);
+			const bool wantSkip  = !drawnBeforeUp && sv.isDynamic && sv.eligible && sv.uploads >= 1u && sv.mainDraws >= 1u && sv.offDraws == 0u && !info.reusesOffscreenRt;
+			if (drawnBeforeUp && sv.isDynamic)
+				info.hasUnsafeDynamicPreDraw = true;
 			if (needsSnap || wantSkip) {
 				DynBufReplayInfo fresh{};
 				fresh.buf                 = sv.buf;
 				fresh.isDynamic           = sv.isDynamic;
 				fresh.needsReplaySnapshot = needsSnap;
 				fresh.skipSimUpload       = wantSkip;
+				fresh.drawnBeforeUpload   = drawnBeforeUp;
 				m_dynBufStats.push_back(std::move(fresh));
 			}
 		}

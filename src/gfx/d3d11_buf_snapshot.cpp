@@ -202,10 +202,10 @@ void D3D11Executor::HandleUploadBuffer(const FrameCmdBuffer &buf, const CmdUploa
 		bool canSkip = !c.isDynamic;
 		if (auto *e = FindDynBufStat(c.buf)) {
 			record = e;
-			const bool allCovered = !e->hasUnpromotedReplayDraw && (!e->everPromoted || m_upCacheValid);
-			canSkip = allCovered || (c.isDynamic
+			const bool allCovered = !e->drawnBeforeUpload && !e->hasUnpromotedReplayDraw && e->everPromoted && m_upCacheValid;
+			canSkip = allCovered || (!e->drawnBeforeUpload && (c.isDynamic
 				? (e->discardCount <= 1u && !e->unsafe && !e->simUploadSkipped)
-				: (e->uploadCount <= 1u));
+				: (e->uploadCount <= 1u)));
 		}
 		if (canSkip) return;
 	}
@@ -577,6 +577,56 @@ bool D3D11Executor::TryPromoteIndexedFanVb(const FrameCmdBuffer &buf, const CmdD
 	}
 	MarkStreamsNotPromoted(buf, replayExecutes);
 	return false;
+}
+
+void D3D11Executor::CapturePreFrameBufBackups()
+{
+	for (auto &b : m_preFrameBackups) b.active = false;
+	if (!m_dev || !m_ctx) return;
+	for (auto &e : m_dynBufStats) {
+		if (!e.drawnBeforeUpload || e.isDynamic || !e.buf) continue;
+		D3D11_BUFFER_DESC bd{};
+		e.buf->GetDesc(&bd);
+		if (bd.ByteWidth == 0u || bd.Usage != D3D11_USAGE_DEFAULT) continue;
+		PreFrameBufBackup *slot = nullptr;
+		for (auto &b : m_preFrameBackups) {
+			if (!b.active && b.bytes == bd.ByteWidth && b.backup) { slot = &b; break; }
+		}
+		if (!slot) {
+			D3D11_BUFFER_DESC copyDesc{};
+			copyDesc.ByteWidth = bd.ByteWidth;
+			copyDesc.Usage     = D3D11_USAGE_DEFAULT;
+			copyDesc.BindFlags = bd.BindFlags ? bd.BindFlags : D3D11_BIND_VERTEX_BUFFER;
+			ID3D11Buffer *copyBuf = nullptr;
+			if (FAILED(m_dev->CreateBuffer(&copyDesc, nullptr, &copyBuf)) || !copyBuf) {
+				m_lastSimUnsafeForReplay = true;
+				continue;
+			}
+			m_preFrameBackups.push_back({ e.buf, copyBuf, bd.ByteWidth, true });
+			slot = &m_preFrameBackups.back();
+		} else {
+			slot->dst    = e.buf;
+			slot->active = true;
+		}
+		m_ctx->CopyResource(slot->backup, e.buf);
+	}
+}
+
+void D3D11Executor::RestorePreFrameBufBackups()
+{
+	if (!m_ctx) return;
+	for (const auto &b : m_preFrameBackups) {
+		if (b.active && b.dst && b.backup)
+			m_ctx->CopyResource(b.dst, b.backup);
+	}
+}
+
+void D3D11Executor::ReleasePreFrameBufBackups()
+{
+	for (auto &b : m_preFrameBackups) {
+		if (b.backup) { b.backup->Release(); b.backup = nullptr; }
+	}
+	m_preFrameBackups.clear();
 }
 
 void D3D11Executor::PreUploadUnsafeSingleGenBufs(const FrameCmdBuffer &buf)

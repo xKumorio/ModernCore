@@ -304,12 +304,17 @@ void D11VertexBuffer9::FlushForDraw(FrameCmdBuffer &cmd, uint64_t fid, uint32_t 
 	};
 
 	if (!m_cpuDirty && !m_pendingDiscard && !m_hasOverwrite &&
+	    (!m_needsFrameStartUp || m_lastDiscardFrame == fid) &&
 	    m_gpuEnd > m_gpuStart && needStart >= m_gpuStart && needEnd <= m_gpuEnd) {
+		if (m_lastDiscardFrame != fid)
+			m_preUploadDrawFrame = fid;
 		return;
 	}
 
 	const bool overwriteHit = m_hasOverwrite && (needEnd > m_overStart) && (needStart < m_overEnd);
 	if (m_pendingDiscard || m_lastDiscardFrame != fid || m_gpuEnd <= m_gpuStart || overwriteHit) {
+		if (m_preUploadDrawFrame == fid)
+			m_needsFrameStartUp = true;
 		Diag().dynFullUploads.fetch_add(1u, std::memory_order_relaxed);
 		if (emitUpload(needStart, needEnd - needStart, true)) {
 			m_lastDiscardFrame = fid;
@@ -582,12 +587,17 @@ void D11IndexBuffer9::FlushForDraw(FrameCmdBuffer &cmd, uint64_t fid, uint32_t n
 	};
 
 	if (!m_cpuDirty && !m_pendingDiscard && !m_hasOverwrite &&
+	    (!m_needsFrameStartUp || m_lastDiscardFrame == fid) &&
 	    m_gpuEnd > m_gpuStart && needStart >= m_gpuStart && needEnd <= m_gpuEnd) {
+		if (m_lastDiscardFrame != fid)
+			m_preUploadDrawFrame = fid;
 		return;
 	}
 
 	const bool overwriteHit = m_hasOverwrite && (needEnd > m_overStart) && (needStart < m_overEnd);
 	if (m_pendingDiscard || m_lastDiscardFrame != fid || m_gpuEnd <= m_gpuStart || overwriteHit) {
+		if (m_preUploadDrawFrame == fid)
+			m_needsFrameStartUp = true;
 		Diag().dynFullUploads.fetch_add(1u, std::memory_order_relaxed);
 		if (emitUpload(needStart, needEnd - needStart, true)) {
 			m_lastDiscardFrame = fid;

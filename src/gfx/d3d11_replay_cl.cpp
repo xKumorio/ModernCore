@@ -197,6 +197,7 @@ void D3D11Executor::Shutdown()
 	rel(m_curRtRes); rel(m_ctx1); rel(m_gammaLutSrv); rel(m_gammaLutTex);
 	ReleaseHudLayers();
 	ReleaseSimColorSnapshots();
+	ReleasePreFrameBufBackups();
 	if (m_retainedReady) { m_retained.Shutdown(); m_retainedReady = false; }
 	m_hbao.Shutdown(); m_world2d.Shutdown();
 	m_worldText.Shutdown();
@@ -235,6 +236,8 @@ void D3D11Executor::InvalidateReplayCache()
 	InvalidateReplayCl();
 	if (m_retainedReady) m_retained.InvalidateCache();
 	m_dynBufStats.clear();
+	for (auto &b : m_preFrameBackups) b.active = false;
+	m_lastSimUnsafeForReplay = false;
 	m_upCache.clear();
 	m_dynPrimCache.clear();
 	m_dynIdxCache.clear();

@@ -1079,6 +1079,8 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		m_lastCanPinReplay = false;
 		return cancel();
 	}
+	const bool simCanReplay = canPinReplay && !m_exec.LastSimUnsafeForReplay();
+	m_lastCanPinReplay = simCanReplay;
 	const bool prepSkipped = m_exec.LastPrepSkippedDraw();
 	if (doGpuQ && !prepSkipped) {
 		m_ctx->End(m_tsEnd[m_tsWriteIdx]); m_ctx->End(m_tsDisjoint[m_tsWriteIdx]);
@@ -1099,7 +1101,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		else if (lockStepDownsample) { allowPresent = (++m_downsampleCounter >= presentStride); if (allowPresent) m_downsampleCounter = 0; }
 		else if (ShouldPresenterWaitForCap(cap, simPacedHz)) allowPresent = WaitForPresentSlot(m_presentSchedule, false);
 		if (allowPresent) {
-			const bool wantRef = prepSkipped || ((m_lastGpuMs < 6.0f) && ((willRefreshSim && simDirectBb) || (canPinReplay && hasLive && simDirectBb && !m_exec.IsVirtualGpu() && m_lastRenderMs >= 1.2f)));
+			const bool wantRef = prepSkipped || (simCanReplay && (m_lastGpuMs < 6.0f) && ((willRefreshSim && simDirectBb) || (hasLive && simDirectBb && !m_exec.IsVirtualGpu() && m_lastRenderMs >= 1.2f)));
 			const int64_t prevRefPresQpc = m_lastPresentQpc;
 			if (wantRef && RefreshStaleSimPresent(wi, simCanDirectBb, !gpuQEnded)) {
 				// RefreshStaleSimPresent already ran the first Replay-style pass (and primed ReplayCL) for this Sim slot:
@@ -1126,7 +1128,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 					m_tsIssued[m_tsWriteIdx] = true; m_tsWriteIdx = (m_tsWriteIdx + 1u) % kGpuQuerySlots; gpuQEnded = true;
 				}
 				// A synchronous caller still owns the slot's completion event while it waits.
-				slotReleased = !canPinReplay && !wi.executed;
+				slotReleased = !simCanReplay && !wi.executed;
 				const int64_t prevPresQpc = m_lastPresentQpc;
 				PresentBackbuffer(fbDirect ? nullptr : wi.colorSrv, false, false, slotReleased ? wi.slot : -1);
 				if (!prepSkipped && cap == 0u && m_lastPresentQpc != prevPresQpc && m_lastPresentQpc > t0.QuadPart) {
@@ -1149,7 +1151,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		m_ctx->End(m_tsEnd[m_tsWriteIdx]); m_ctx->End(m_tsDisjoint[m_tsWriteIdx]);
 		m_tsIssued[m_tsWriteIdx] = true; m_tsWriteIdx = (m_tsWriteIdx + 1u) % kGpuQuerySlots;
 	}
-	if (canPinReplay && !IsDeviceRemoved()) {
+	if (simCanReplay && !IsDeviceRemoved()) {
 		m_replaySlot = wi.slot; m_replaySlotAtomic.store(wi.slot, std::memory_order_release);
 		m_replayFrameId = wi.frameId; m_replayColorSrv = wi.colorSrv; m_replayMainRtv = wi.mainRtv;
 		m_replayMatchSwap = simMatchSwap; m_replayColorTex = simColorTex;

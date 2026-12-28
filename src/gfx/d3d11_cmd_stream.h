@@ -618,7 +618,7 @@ public:
 	void SetWindowFocused(bool focused) { m_retained.SetWindowFocused(focused); }
 	LUID AdapterLuid() const { return m_adapterLuid; } bool AdapterHasOutputs() const { return m_adapterHasOutputs; }
 	uint32_t AdapterVendorId() const { return m_adapterVid; } uint32_t AdapterVramMb() const { return m_adapterVramMb; } uint32_t AdapterSharedMb() const { return m_adapterSharedMb; }
-	bool IsAppleMetal() const { return m_isAppleMetal; } bool LastPrepSkippedDraw() const { return m_lastPrepSkippedDraw; } bool LastSimDirectBb() const { return m_lastSimDirectBb; }
+	bool IsAppleMetal() const { return m_isAppleMetal; } bool LastPrepSkippedDraw() const { return m_lastPrepSkippedDraw; } bool LastSimDirectBb() const { return m_lastSimDirectBb; } bool LastSimUnsafeForReplay() const { return m_lastSimUnsafeForReplay; }
 	HRESULT DeviceLostHr() const { return m_deviceLostHr; }
 	bool IsRetainedReady() const { return m_retainedReady; } const RetainedVramBudget &RetainedVramBudgetInfo() const { return m_retained.VramBudget(); } ID3D11ShaderResourceView *LastResolvedMainSrv() const { return m_lastResolvedMainSrv; } ID3D11Texture2D *LastResolvedMainTex() const { return m_lastResolvedMainSrv ? m_msaa2dTex : nullptr; }
 	void GetLastReplayExecDiag(ReplayDiagStats &out) const;
@@ -682,7 +682,7 @@ private:
 		bool             clearsColorFirst = false, overwritesMainFirst = false;
 		bool             bindsMainAsSrv = false, replayBindsMainAsSrv = false;
 		bool             reusesOffscreenRt = false, smallOffReuseOk = false;
-		bool             has3dAoWorld = false, mainIsMsaa = false;
+		bool             has3dAoWorld = false, mainIsMsaa = false, hasUnsafeDynamicPreDraw = false;
 		uint32_t         last3dAoCmdOff = UINT32_MAX, msaa2dStartOff = UINT32_MAX;
 		D3DMATRIX        last3dProj{}; float last3dFogEnd = 0.0f;
 		uint32_t         liveStretchOffs[16] = {}, liveStretchCount = 0; // 0xFFFFFFFFu = overflow
@@ -1057,6 +1057,9 @@ private:
 	bool              EnsureBufSnapshotSlice(DynBufReplayInfo &info, bool isIb, uint32_t reqStart, uint32_t reqEnd,
 	                                         uint32_t alignBytes, DXGI_FORMAT ibFmt, uint32_t &outUnitOff);
 	void              PreUploadUnsafeSingleGenBufs(const FrameCmdBuffer &buf);
+	void              CapturePreFrameBufBackups();
+	void              RestorePreFrameBufBackups();
+	void              ReleasePreFrameBufBackups();
 	ID3D11Buffer     *GetStretchBlitCb(const CmdStretchRect &c);
 	void              FlushSimDynPrimBatch(uint32_t &passDrawCnt);
 	bool              TryPromoteSimDrawPrim(const FrameCmdBuffer &buf, uint32_t cmdOff, const CmdDrawPrim &c,
@@ -1082,6 +1085,8 @@ private:
 	void              MarkIndexedBuffersNotPromoted(const FrameCmdBuffer &buf, const CmdDrawIndexed &c, bool replayExecutes);
 	static uint32_t   PrimToVertCountHelper(D3DPRIMITIVETYPE pt, uint32_t n);
 	std::vector<DynBufReplayInfo> m_dynBufStats;
+	std::vector<PreFrameBufBackup> m_preFrameBackups;
+	bool                          m_lastSimUnsafeForReplay = false;
 	size_t                        m_lastDynBufIdx       = 0;
 	std::vector<UpDrawSpan>       m_upCache;
 	std::vector<DynPrimSpan>      m_dynPrimCache;
