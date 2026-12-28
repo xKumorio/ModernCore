@@ -265,7 +265,8 @@ public:
 	uint32_t CurrentFrameSeq() const { return m_curCmd ? m_curCmd->FrameSeq() : 0u; }
 	void DeferRelease(IUnknown *obj);
 	void DeferTrimCpuBuf(D11Surface9 *surf, uint32_t bytes);
-	void FlushPendingCpuTrims(uint64_t minAgeFrames);
+	void FlushPendingCpuTrims(uint64_t minAgeFrames, bool syncBackup = false);
+	uint32_t LastFreeVaMb() const noexcept { return m_lastFreeVaMb.load(std::memory_order_relaxed); }
 	ID3D11RenderTargetView *CreateLevelRtv(ID3D11Texture2D *tex, D3DFORMAT fmt, UINT mip);
 	ID3D11DepthStencilView *CreateLevelDsv(ID3D11Texture2D *tex, D3DFORMAT fmt, UINT mip, bool readOnly = false);
 	UINT ResolveMsaaSampleCount(D3DMULTISAMPLE_TYPE msType, DWORD msQual, DXGI_FORMAT fmt1, DXGI_FORMAT fmt2 = DXGI_FORMAT_UNKNOWN) const;
@@ -877,6 +878,7 @@ private:
 	std::atomic<uint64_t>       m_texPoolBudgetBytes{ kTex2DPoolMaxBytes };
 	uint64_t                    m_trimTexThrough = 0; // [SimThread] Retirement cutoff at the last pressure signal.
 	uint64_t                    m_lastVaPollMs   = 0; // [SimThread] Wall-clock guard so low-SimHz bursts still poll VA every 500ms.
+	std::atomic<uint32_t>       m_lastFreeVaMb{ 0u };
 	void                        UpdateTex2DPoolBudget(uint32_t freeVaMb);
 	void                        TrimRetiredTextures();
 	void                        ClearTex2DPool();

@@ -54,7 +54,7 @@ ProxyD3D11Device9::~ProxyD3D11Device9()
 	UnregisterFontAtlasCacheDevice(this); m_mapReserve.Stop();
 	m_presenter.Drain();
 	DiscardAsyncUploads();
-	FlushPendingCpuTrims(0);
+	FlushPendingCpuTrims(0u, true);
 	ShutdownTextureBackupAsync();
 	if (m_recordingSb) { m_recordingSb->Release(); m_recordingSb = nullptr; }
 	for (int i = 0; i < kSamplerCount; ++i) m_tex[i] = nullptr;
@@ -765,6 +765,7 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 		m_lastVaPollMs = vaPollNowMs;
 		uint32_t freeVa = 0;
 		const bool trim = SentinelTakeVaTrimRequest(freeVa);
+		m_lastFreeVaMb.store(freeVa, std::memory_order_relaxed);
 		const size_t staging = UpdateRawPoolPressure(freeVa);
 		UpdateTex2DPoolBudget(freeVa);
 		UpdatePendingCpuTrimBudget(freeVa); m_deferQueue.SetFreeVaMb(freeVa);
@@ -783,12 +784,13 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 			// driver reset can restore skins/cars/world textures instead of leaving them blank (#319).
 			if (freeVa == 0u || freeVa >= 160u)
 				EnableTextureBackup();
-			FlushPendingCpuTrims(0u);
+			const bool critVa = (freeVa > 0u && freeVa < kLowVaCritThresholdMB);
+			FlushPendingCpuTrims(0u, critVa);
 			RawByteBufTrim(); TrimIdleFontAtlasCache(this);
 			m_recentUploads.Trim();
 			m_presenter.RequestReadbackTrim();
 			m_presenter.RequestDxgiTrim();
-			if (freeVa > 0u && freeVa < kLowVaCritThresholdMB)
+			if (critVa)
 				ClearTex2DPool();
 			m_trimTexThrough = nextFrameId;
 			trimFreeVa = freeVa;
@@ -854,7 +856,7 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 	DebugDumpOnSimFrameStart(nextFrameId, m_curCmd->FrameSeq(), menuActive, m_presenter.LastFocused(),
 	                         m_d3dCursorVis.load(std::memory_order_relaxed),
 	                         m_pp.BackBufferWidth, m_pp.BackBufferHeight);
-	m_mapReserve.EndFrame(wantTrimPools);
+	m_mapReserve.EndFrame(MapTextureReserve::ShouldDisableForVa(wantTrimPools, trimFreeVa, kLowVaCritThresholdMB));
 	if (wantTrimPools)
 		m_curCmd->Emit(CmdOp::RetainedTrimPools, CmdSetU32{ 0, trimFreeVa });
 	// Evictions at frame START, so a freed Texture2DArray slice never collides with this frame's draws.
@@ -1129,7 +1131,7 @@ bool ProxyD3D11Device9::ReclaimSurfaceCpuWriteAccessLocked(D11Surface9 *surf, bo
 	// Stage 1: drain in-flight uploads and return pending surface trims to RawByteBufPool.
 	DrainStaticTexUploads();
 	m_presenter.Drain();
-	FlushPendingCpuTrims(0u);
+	FlushPendingCpuTrims(0u, true);
 	m_recentUploads.Trim();
 	if (surf && surf->EnsureCpuBuf(wantZero)) return true;
 
@@ -1144,7 +1146,7 @@ bool ProxyD3D11Device9::ReclaimSurfaceCpuWriteAccessLocked(D11Surface9 *surf, bo
 
 	// Stage 3: flush live command streams holding retained upload snapshots, then retry once more.
 	flushPendingCmds();
-	FlushPendingCpuTrims(0u);
+	FlushPendingCpuTrims(0u, true);
 	RawByteBufTrim();
 	return surf ? surf->EnsureCpuBuf(wantZero) : false;
 }

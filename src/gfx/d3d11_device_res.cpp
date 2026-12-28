@@ -1026,7 +1026,7 @@ void ProxyD3D11Device9::UpdatePendingCpuTrimBudget(uint32_t freeVaMb)
 	const uint64_t next = ComputePendingCpuTrimMaxBytes(freeVaMb, kLowVaCritThresholdMB, kLowVaSoftThresholdMB);
 	m_pendingCpuTrimBudgetBytes.store(next, std::memory_order_relaxed);
 	if (m_pendingCpuTrimBytes > next)
-		FlushPendingCpuTrims(next == 0ull ? 0u : 1u);
+		FlushPendingCpuTrims(next == 0ull ? 0u : 1u, next == 0ull);
 }
 
 void ProxyD3D11Device9::DeferTrimCpuBuf(D11Surface9 *surf, uint32_t bytes)
@@ -1065,7 +1065,7 @@ void ProxyD3D11Device9::DeferTrimCpuBuf(D11Surface9 *surf, uint32_t bytes)
 	m_pendingCpuTrimBytes += bytes;
 }
 
-void ProxyD3D11Device9::FlushPendingCpuTrims(uint64_t minAgeFrames)
+void ProxyD3D11Device9::FlushPendingCpuTrims(uint64_t minAgeFrames, bool syncBackup)
 {
 	if (m_pendingCpuTrims.empty()) return;
 	const uint64_t now = m_frameId.load(std::memory_order_relaxed);
@@ -1086,7 +1086,7 @@ void ProxyD3D11Device9::FlushPendingCpuTrims(uint64_t minAgeFrames)
 		const bool canFree = !budgeted || (now >= e.frame + effMinAge &&
 		                                   freedCount < maxFreesPerFrame &&
 		                                   freedBytes < maxFreeBytesPerFrame);
-		if (canFree && (!e.surf || e.surf->TryTrimCpuBufIfTransient(!budgeted))) {
+		if (canFree && (!e.surf || e.surf->TryTrimCpuBufIfTransient(syncBackup || critical))) {
 			if (e.surf) e.surf->ReleasePrivate();
 			m_pendingCpuTrimBytes = (m_pendingCpuTrimBytes >= e.bytes) ? (m_pendingCpuTrimBytes - e.bytes) : 0;
 			++freedCount;

@@ -385,6 +385,18 @@ int main()
 		capped.dst = &dummy; capped.gen = &dummyGen; capped.expectedGen = 0u;
 		capped.data = tiny; capped.bytes = sizeof(tiny);
 		Check(!QueueTextureBackupAsync(capped, 16u), "async backup queue enforces maxQueueBytes cap");
+		// #469/#520081: Soft VA pressure (450-550 MB free on Arizona) must keep MapTextureReserve alive
+		// and allow a 64 MiB async backup queue, while critical VA (<260 MB) disables both safely.
+		Check(!MapTextureReserve::ShouldDisableForVa(true, 479u, 260u),
+		      "soft VA trim (479 MB) keeps MapTextureReserve alive (#520081)");
+		Check(MapTextureReserve::ShouldDisableForVa(true, 220u, 260u),
+		      "critical VA trim (<260 MB) disables MapTextureReserve");
+		Check(!MapTextureReserve::ShouldDisableForVa(false, 220u, 260u),
+		      "no trim flag never disables MapTextureReserve");
+		Check(ComputeAsyncBackupQueueBudget(479u, 260u) == 64u * 1024u * 1024u &&
+		      ComputeAsyncBackupQueueBudget(320u, 260u) == 16u * 1024u * 1024u &&
+		      ComputeAsyncBackupQueueBudget(220u, 260u) == 0u,
+		      "async backup queue scales safely across healthy/tight/critical VA (#520081)");
 
 		// #469/#517792: Dekker race between async worker publishing a backup and SimThread DropBackup().
 		{

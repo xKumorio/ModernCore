@@ -110,9 +110,19 @@ struct AsyncTextureBackupJob {
 	TextureBackupKind      kind          = TextureBackupKind::Texture;
 };
 
+// Dynamic 32-bit VA budget for queued async pagefile texture backups (#469/#520081).
+// Healthy VA (>=384 MB) allows 64 MiB to absorb 500-800 texture Arizona bursts off SimThread;
+// tight VA shrinks to 16 MiB, and critical VA (< critMb) forces immediate synchronous VA release.
+constexpr size_t ComputeAsyncBackupQueueBudget(uint32_t freeVaMb, uint32_t critMb)
+{
+	if (freeVaMb > 0u && freeVaMb < critMb) return 0u;
+	if (freeVaMb > 0u && freeVaMb < 384u)   return 16u * 1024u * 1024u;
+	return 64u * 1024u * 1024u;
+}
+
 // Queues a pagefile texture backup off SimThread when in-flight bytes fit in maxQueueBytes.
 // Returns true if queued (worker owns dataToken/owner release); false leaves caller responsible.
-bool QueueTextureBackupAsync(const AsyncTextureBackupJob &job, size_t maxQueueBytes = 24u * 1024u * 1024u);
+bool QueueTextureBackupAsync(const AsyncTextureBackupJob &job, size_t maxQueueBytes = 64u * 1024u * 1024u);
 void DrainTextureBackupAsync();
 void ShutdownTextureBackupAsync();
 

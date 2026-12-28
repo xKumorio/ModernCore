@@ -30,6 +30,13 @@ public:
 		       threading.DriverConcurrentCreates;
 	}
 
+	// Only permanently disable the GPU texture reserve under critical 32-bit VA exhaustion (< critThresholdMb),
+	// not on soft VA trims (~450-550 MB free) which are normal on Arizona/custom maps (#469/#520081).
+	static constexpr bool ShouldDisableForVa(bool wantTrimPools, uint32_t freeVaMb, uint32_t critThresholdMb)
+	{
+		return wantTrimPools && freeVaMb > 0u && freeVaMb < critThresholdMb;
+	}
+
 	static constexpr unsigned kMaxBins = 96u;
 	static constexpr unsigned kMaxOverflow = 32u;
 	static constexpr unsigned kBatch = 1024u;

@@ -757,7 +757,9 @@ bool D11Surface9::TrySaveBackupAsync()
 	job.owner        = this;
 	job.releaseOwner = [](void *p) { static_cast<D11Surface9 *>(p)->ReleasePrivate(); };
 	job.kind         = TextureBackupKind::Texture;
-	if (!QueueTextureBackupAsync(job)) {
+	const uint32_t freeVa = m_dev ? m_dev->LastFreeVaMb() : 0u;
+	const size_t queueCap = ComputeAsyncBackupQueueBudget(freeVa, kLowVaCritThresholdMB);
+	if (!QueueTextureBackupAsync(job, queueCap)) {
 		blk->Release();
 		ReleasePrivate();
 		return false;
