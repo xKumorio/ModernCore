@@ -6,6 +6,7 @@
 #include <atomic>
 #include <tlhelp32.h>
 #include <wchar.h>
+#include "../core/thread_name.h"
 
 namespace mc::gfx {
 
@@ -111,6 +112,7 @@ void PrewarmGameModules()
 
 DWORD WINAPI ShaderPrewarmProc(void *context)
 {
+	mc::NameThread("ModernCore:Shader");
 	PrewarmGameModules();
 	FreeLibraryAndExitThread(static_cast<HMODULE>(context), 0);
 }

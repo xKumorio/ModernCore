@@ -13,6 +13,7 @@
 #include <cstring>
 #include <unordered_map>
 #include <vector>
+#include "thread_name.h"
 
 namespace mc {
 
@@ -261,6 +262,7 @@ void WalkSuspendedStackSeh(uintptr_t esp, uintptr_t ebp, uintptr_t stackLo, uint
 
 DWORD WINAPI CpuSamplerProc(LPVOID)
 {
+	NameThread("ModernCore:Profiler");
 	g_profSelfTid = GetCurrentThreadId();
 	// Enumerating loaded modules and process threads can take a full tick on busy clients.
 	g_samples.reserve(16384u);
