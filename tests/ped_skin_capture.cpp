@@ -94,6 +94,13 @@ int main()
 		uintptr_t foreign[7] = { 0x00756DF0u, 0x007C8600u, 0x51CA1234u, 0u, 0u, 0u, 0u };
 		CHECK(!AreSkinPipelineCallbacksStock(foreign));
 		CHECK(AreSkinPipelineCallbacksStock(nullptr));
+		// The log line that names the replaced entries walks the same predicate, so it has to agree with
+		// the check on both edges of the image.
+		CHECK(IsStockSkinCallback(0u));
+		CHECK(IsStockSkinCallback(0x00401000u));
+		CHECK(IsStockSkinCallback(0x00856FFFu));
+		CHECK(!IsStockSkinCallback(0x00400FFFu));
+		CHECK(!IsStockSkinCallback(0x00857000u));
 	}
 
 	// 6. Shaders left bound by the previous RW draw do not push the ped to the native path; foreign ones do.
