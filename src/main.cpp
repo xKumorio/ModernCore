@@ -19,6 +19,7 @@
 #include "core/recent_load.h"
 #include "core/samp_detect.h"
 #include "core/sentinel.h"
+#include "core/stat_format.h"
 #include "core/telemetry.h"
 #include "gfx/d3d11_device9.h"
 #include "gfx/d3d9_bridge.h"
@@ -52,6 +53,7 @@
 #include <limits.h>
 #include <stdio.h>
 #include <windows.h>
+
 
 extern "C" __declspec(thread) int _Init_thread_epoch;
 
@@ -380,9 +382,15 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 		g_activeDev->GetGpuBreakdownMs(gpuBrk);
 		mc::TelemetrySnapshot tel{};
 		mc::TelemetryRead(tel);
+		// An unfocused window throws the frame-time history away on purpose, and a max dt of 0 ms means no
+		// frame was measured at all. Printing 0 for either is a number a reader will believe.
+		char low1[12]{}, low01[12]{}, maxDt[16]{};
+		mc::FormatStatOrNa(tel.fps1PctLow, low1, sizeof(low1), false);
+		mc::FormatStatOrNa(tel.fps01PctLow, low01, sizeof(low01), false);
+		mc::FormatStatOrNa(maxRtDt, maxDt, sizeof(maxDt), true);
 		mc::gfx::ReplayDiagStats rd{};
 		g_activeDev->GetReplayDiagStats(rd);
-		mc::LogInfo("STAT L=L%u Sim=%.1fHz(max=%.1fms) Render=%.1fFPS(avg=%.1f,1%%=%.0f,0.1%%=%.0f,max=%.1fms,cap=%u) Replay/s=%.0f RTms=%.2f/%.2f/%.2f Gpu=%.2fms(R:%.2f S:%.2f C:%.2f F:%.2f O:%.2f) Focus=%d VA=%uMB | "
+		mc::LogInfo("STAT L=L%u Sim=%.1fHz(max=%.1fms) Render=%.1fFPS(avg=%.1f,1%%=%s,0.1%%=%s,max=%s,cap=%u) Replay/s=%.0f RTms=%.2f/%.2f/%.2f Gpu=%.2fms(R:%.2f S:%.2f C:%.2f F:%.2f O:%.2f) Focus=%d VA=%uMB | "
 		            "Draws/f: Rigid=%u Skin=%u Im3D=%u Pass=%u WT=%u | Cam: ok=%d mode=%d rawPkt/s=%.0f | "
 		            "Diag: il=%u shd=%u tex=%u haz=%u rb=%u oom=%u peak=%uKB dxgi=%u fnt=%u/%u/%u cam=%u/%u/%u | "
 		            "Rep: gpu=%.2fms dc=%u(map=%u) dBb=%u cf=%u hud=%u(%u) cl=%u wsd=%u wait=%.2fms | "
@@ -392,9 +400,9 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 		            maxSimDt,
 		            g_activeDev->MeasuredRenderFps(),
 		            static_cast<double>(presents) / secs,
-		            tel.fps1PctLow,
-		            tel.fps01PctLow,
-		            maxRtDt,
+		            low1,
+		            low01,
+		            maxDt,
 		            mc::GetMaxFps(),
 		            static_cast<double>(replays) / secs,
 		            simExMs, repExMs, presMs, tel.gpuMs,

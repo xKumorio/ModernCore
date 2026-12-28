@@ -90,6 +90,17 @@ std::string Ansi1251ToUtf8(const char *s)
 	return out;
 }
 
+// JSON cannot spell NaN, and a percentile the window never sampled is unknown rather than 0.0 FPS:
+// an unfocused window discards the frame-time history on purpose. Null is how the schema says unknown.
+const char *JsonFpsOrNull(float fps, char *buf, size_t cap)
+{
+	if (fps == fps)
+		_snprintf_s(buf, cap, _TRUNCATE, "%.1f", static_cast<double>(fps));
+	else
+		_snprintf_s(buf, cap, _TRUNCATE, "null");
+	return buf;
+}
+
 std::string JsonEscape(const std::string &s)
 {
 	std::string out;
@@ -238,6 +249,7 @@ std::string BuildSystemJson(const std::string &descUtf8, const char *kind = null
 
 	TelemetrySnapshot t{};
 	TelemetryRead(t);
+	char low1[12]{}, low01[12]{};
 	const auto &d = Diag();
 
 	const std::string cpu = ReadCpuBrand();
@@ -267,8 +279,8 @@ std::string BuildSystemJson(const std::string &descUtf8, const char *kind = null
 		"  \"display\": \"%ux%u@%uHz\",\n"
 		"  \"level\": %u,\n"
 		"  \"renderFps\": %.1f,\n"
-		"  \"fps1PctLow\": %.1f,\n"
-		"  \"fps01PctLow\": %.1f,\n"
+		"  \"fps1PctLow\": %s,\n"
+		"  \"fps01PctLow\": %s,\n"
 		"  \"simHz\": %.1f,\n"
 		"  \"simMs\": %.2f,\n"
 		"  \"renderMs\": %.2f,\n"
@@ -289,7 +301,8 @@ std::string BuildSystemJson(const std::string &descUtf8, const char *kind = null
 		static_cast<unsigned>(ms.ullTotalPhys / (1024ull * 1024ull)),
 		static_cast<unsigned>(dm.dmPelsWidth), static_cast<unsigned>(dm.dmPelsHeight),
 		static_cast<unsigned>(dm.dmDisplayFrequency),
-		t.level, t.renderFps, t.fps1PctLow, t.fps01PctLow, t.simHz, t.simMs, t.renderMs, t.gpuMs,
+		t.level, t.renderFps, JsonFpsOrNull(t.fps1PctLow, low1, sizeof(low1)),
+		JsonFpsOrNull(t.fps01PctLow, low01, sizeof(low01)), t.simHz, t.simMs, t.renderMs, t.gpuMs,
 		t.hiZCullPct, t.freeVaMB,
 		t.drawsRigid, t.drawsSkin, t.drawsIm3D, t.drawsPass, t.drawsWorldText,
 		d.ilFail.load(std::memory_order_relaxed),
@@ -608,6 +621,7 @@ DWORD WINAPI TelemetryPingProc(LPVOID)
 
 	TelemetrySnapshot t{};
 	TelemetryRead(t);
+	char low1[12]{};
 	if (t.renderFps < 5.0f) {
 		g_telemBusy.store(false, std::memory_order_release);
 		return 0;
@@ -626,7 +640,7 @@ DWORD WINAPI TelemetryPingProc(LPVOID)
 		"{\"hwHash\":\"%016llx\",\"game\":\"%s\",\"build\":\"%s %s\","
 		"\"cpu\":\"%s\",\"cpuCores\":%u,\"gpu\":\"%s\",\"vramMB\":%u,\"ramMB\":%u,"
 		"\"display\":\"%ux%u@%uHz\",\"level\":%u,\"simHzCfg\":%u,\"maxFpsCfg\":%u,"
-		"\"renderFps\":%.1f,\"fps1PctLow\":%.1f,\"simHz\":%.1f,\"simMs\":%.2f,"
+		"\"renderFps\":%.1f,\"fps1PctLow\":%s,\"simHz\":%.1f,\"simMs\":%.2f,"
 		"\"renderMs\":%.2f,\"gpuMs\":%.2f,\"freeVaMB\":%u}",
 		static_cast<unsigned long long>(hwHash), DetectGameTagLocal(), __DATE__, __TIME__,
 		JsonEscape(cpu).c_str(), static_cast<unsigned>(si.dwNumberOfProcessors),
@@ -634,7 +648,8 @@ DWORD WINAPI TelemetryPingProc(LPVOID)
 		static_cast<unsigned>(dm.dmPelsWidth), static_cast<unsigned>(dm.dmPelsHeight),
 		static_cast<unsigned>(dm.dmDisplayFrequency),
 		t.level, g_cfg.simHz, GetMaxFps(),
-		t.renderFps, t.fps1PctLow, t.simHz, t.simMs, t.renderMs, t.gpuMs, t.freeVaMB);
+		t.renderFps, JsonFpsOrNull(t.fps1PctLow, low1, sizeof(low1)), t.simHz, t.simMs, t.renderMs, t.gpuMs,
+		t.freeVaMB);
 
 	if (n > 0 && EnsureDelayLoadDll(L"WINHTTP.dll")) {
 		HINTERNET hSess = WinHttpOpen(L"ModernCore-Telem/" MC_VERSION_SLUG_W, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
