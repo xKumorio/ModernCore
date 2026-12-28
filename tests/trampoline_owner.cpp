@@ -71,6 +71,22 @@ int main()
 	count = CollectStubBranchTargets(stub, sizeof(stub), base, out, 8);
 	Check(count >= 1 && out[0].value == Imm32Ptr(pluginFn), "mov reg, imm32; call reg must resolve to the immediate");
 
+	// mov edx, imm32 / jmp edx (FF E2) must resolve, while FF D8..DF (call far) must be ignored.
+	std::memset(stub, 0x90, sizeof(stub));
+	stub[0] = 0xBA;
+	PutImm32(stub, 1, static_cast<uint32_t>(pluginFn));
+	stub[5] = 0xFF; stub[6] = 0xDA; // invalid/far-call ModRM, must not match
+	stub[7] = 0xFF; stub[8] = 0xE2; // jmp edx
+	count = CollectStubBranchTargets(stub, sizeof(stub), base, out, 8);
+	Check(count == 1 && out[0].value == Imm32Ptr(pluginFn),
+	      "mov edx, imm32; jmp edx must match once and skip FF D8..DF");
+
+	// Short 16-byte slice (e.g. trampoline near the end of a 4 KB page) still decodes cleanly.
+	std::memset(stub, 0x90, sizeof(stub));
+	PutRel32(stub, 2, 0xE9, base + 2, pluginFn);
+	count = CollectStubBranchTargets(stub, 16, base, out, 8);
+	Check(count == 1 && out[0].value == pluginFn, "short 16-byte page-tail stub must still decode");
+
 	// A stub that jumps home first and into the plugin second: both are reported, in order, so the
 	// caller can skip the game image and keep looking.
 	std::memset(stub, 0x90, sizeof(stub));

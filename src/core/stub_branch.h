@@ -61,7 +61,9 @@ inline size_t CollectStubBranchTargets(const uint8_t *code, size_t size, uintptr
 			i += 5;
 			continue;
 		}
-		if (op == 0xFFu && i + 2 <= size && code[i + 1] >= 0xD0u && code[i + 1] <= 0xE7u) {
+		if (op == 0xFFu && i + 2 <= size &&
+		    ((code[i + 1] >= 0xD0u && code[i + 1] <= 0xD7u) ||
+		     (code[i + 1] >= 0xE0u && code[i + 1] <= 0xE7u))) {
 			const uint8_t reg = static_cast<uint8_t>(code[i + 1] & 0x07u);
 			if (regKnown[reg]) {
 				out[found++] = { regImm[reg], false };
