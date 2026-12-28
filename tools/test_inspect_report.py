@@ -355,6 +355,32 @@ class FocusFpsTests(unittest.TestCase):
             result = report.summarize("ModernCore x Forensic Debug Session (30s)\n")
         self.assertNotIn("focus_fps", result)
 
+    def test_hitch_names_the_side_that_spent_the_time(self):
+        text = ("[06:07:20.385] [WARN] [T:25072] AUTO_HITCH #2 detected: dt=75.19ms (avg=23.66ms) "
+                "exec=3.90ms pres=0.19ms sim=24.39ms cmd=237KB dRB=0 dFull=12 dNoow=134 dFnt=0\n"
+                "[05:58:37.342] [WARN] [T:25072] AUTO_HITCH #1 detected: dt=63.32ms (avg=11.21ms) "
+                "exec=2.68ms pres=0.14ms sim=6.92ms cmd=117KB dRB=26 dFull=9 dNoow=110 dFnt=0\n")
+        found = report.hitches(text)
+        self.assertEqual(found["count"], 2)
+        self.assertEqual(found["worst"]["dt_ms"], 75.19)
+        self.assertEqual(found["worst"]["sim_ms"], 24.39)
+        # Only the second one spent more than a 60 Hz budget inside the sim step alone.
+        self.assertEqual(found["sim_bound"], 1)
+        self.assertEqual(report.hitches("no hitches here\n"), {})
+
+    def test_camera_judder_separates_replay_from_sim(self):
+        text = ("[7m. ULTRA-DEEP CAMERA / SUBTICK / PACING / INPUT FORENSICS]\n"
+                "    NEW_SIM(st)  n=  1496 | maxDYaw= 5.87deg | maxJerk= 5.87deg (>0.25: 297 >0.50: 177) | maxPos=30.1cm\n"
+                "    PURE_REP(st) n=  8579 | maxDYaw=10.26deg | maxJerk=62.27deg (>0.25: 646 >0.50: 265) | maxPos=59.9cm\n"
+                "  [JUDDER_RING Worst True Jerk] (score=62.27):\n")
+        found = report.camera_judder(text)
+        self.assertEqual(found["pure_rep"]["n"], 8579)
+        self.assertEqual(found["pure_rep"]["max_jerk_deg"], 62.27)
+        self.assertEqual(found["new_sim"]["max_jerk_deg"], 5.87)
+        self.assertEqual(found["worst_score"], 62.27)
+        self.assertEqual(report.camera_judder("nothing measured\n"), {})
+
+
 
 if __name__ == "__main__":
     unittest.main()

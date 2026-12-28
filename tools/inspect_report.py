@@ -463,6 +463,47 @@ def hooks_disabled(text):
             "without_feature": without_feature, "sites": sites}
 
 
+# The watchdog prints one line per hitch: how long the frame really took next to the running average,
+# plus the split that says which side spent the time. A hitch whose sim share is the whole frame is CPU
+# (scripts, CEF, streaming), not the presenter - that is the difference between "lower the resolution"
+# and "some plugin eats the tick".
+AUTO_HITCH = re.compile(r"AUTO_HITCH #\d+ detected: dt=([0-9.]+)ms \(avg=([0-9.]+)ms\) "
+                        r"exec=([0-9.]+)ms pres=([0-9.]+)ms sim=([0-9.]+)ms", re.M)
+# A hitch is called sim-bound when the sim share alone already blows a 60 Hz budget.
+SIM_BOUND_MS = 16.7
+
+
+def hitches(text):
+    """Hitches over the session, worst first, with the side that spent the time."""
+    rows = [{"dt_ms": float(dt), "avg_ms": float(avg), "exec_ms": float(exec_ms),
+             "present_ms": float(pres), "sim_ms": float(sim)}
+            for dt, avg, exec_ms, pres, sim in AUTO_HITCH.findall(text or "")]
+    if not rows:
+        return {}
+    return {"count": len(rows),
+            "worst": max(rows, key=lambda row: row["dt_ms"]),
+            "sim_bound": sum(1 for row in rows if row["sim_ms"] >= SIM_BOUND_MS)}
+
+
+# Camera continuity is printed in section 7m for both streams. PURE_REP carrying a bigger jerk than
+# NEW_SIM means the interpolation between two sim frames is the rough one, not the physics step.
+CAM_CONTINUITY = re.compile(r"^\s+(NEW_SIM|PURE_REP)\(st\)\s*n=\s*(\d+) \| maxDYaw=\s*([0-9.]+)deg "
+                            r"\| maxJerk=\s*([0-9.]+)deg", re.M)
+JUDDER_RING = re.compile(r"\[JUDDER_RING Worst True Jerk\] \(score=([0-9.]+)\)")
+
+
+def camera_judder(text):
+    """Worst camera yaw step and jerk per stream, plus the ring score for the worst stretch."""
+    streams = {name.lower(): {"n": int(count), "max_dyaw_deg": float(yaw), "max_jerk_deg": float(jerk)}
+               for name, count, yaw, jerk in CAM_CONTINUITY.findall(text or "")}
+    if not streams:
+        return {}
+    score = JUDDER_RING.search(text or "")
+    if score:
+        streams["worst_score"] = float(score.group(1))
+    return streams
+
+
 # SLOW_READBACK is printed from d3d11_device_res.cpp with the phases only while a RAGE REC capture is on; otherwise
 # the field reads "n/a". The eight values come in the order of ReadbackPhaseTicks::Part (readback_profile.h).
 # The caller= field is deliberately not parsed: it is a module address, and the summary prints no addresses.
@@ -581,7 +622,8 @@ def summarize(text, archive=None, at=None):
         result["hooks_disabled"] = disabled
     # Whole text, not the last session: these lines are printed before the forensic marker, like the refusals.
     for key, found in (("slow_readback", slow_readbacks(text)), ("sim_gpu_io", sim_gpu_io(text)),
-                       ("frame_pace", frame_pace(text))):
+                       ("frame_pace", frame_pace(text)), ("hitches", hitches(text)),
+                       ("camera_judder", camera_judder(text))):
         if found:
             result[key] = found
     focus = focus_fps(text)
