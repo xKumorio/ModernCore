@@ -49,10 +49,29 @@
 #include "ui/overlay_controller.h"
 #include "ui/overlay_renderer.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <windows.h>
 
+extern "C" __declspec(thread) int _Init_thread_epoch;
+
 namespace {
+
+// MSVC /Zc:threadSafeInit initializes _Init_thread_epoch in .tls to INT_MIN (0x80000000).
+// Under Windows XP/98 compatibility shims (AcLayers.DLL / AcGenral.DLL) or custom DLL loaders,
+// the main thread's dynamic TLS block can arrive zero-filled (_Init_thread_epoch == 0), causing
+// every function-local static guard check (0 > 0) to skip initialization and stay all-zeros (#510924).
+bool RepairTlsStaticInitEpoch() noexcept
+{
+	__try {
+		if (_Init_thread_epoch >= 0) {
+			_Init_thread_epoch = INT_MIN;
+			return true;
+		}
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+	}
+	return false;
+}
 
 HANDLE                      g_instMutex          = nullptr;
 bool                        g_inactive           = false;
@@ -542,6 +561,7 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved)
 {
 	if (reason == DLL_PROCESS_ATTACH) {
 		DisableThreadLibraryCalls(hInst);
+		const bool repairedTlsEpoch = RepairTlsStaticInitEpoch();
 		struct DllMainAttachScope {
 			DllMainAttachScope() { mc::SetDllMainAttachActive(true); }
 			~DllMainAttachScope() { mc::SetDllMainAttachActive(false); }
@@ -570,6 +590,8 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved)
 		}
 		mc::LogInit();
 		mc::LogInfo(MC_BUILD_LINE);
+		if (repairedTlsEpoch)
+			mc::LogWarn("TlsEpoch: repaired zeroed _Init_thread_epoch (compatibility shim / loader TLS bug)");
 		mc::LogInfo("TimerRes: power throttling opt-out for timer resolution %s",
 		            OptOutTimerResolutionThrottling() ? "on" : "unavailable");
 		if (mc::StartupDiagnosticsEnabled())
