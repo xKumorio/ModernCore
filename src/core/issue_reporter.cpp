@@ -3,6 +3,7 @@
 #include "core/version.h"
 #include "delay_load_guard.h"
 #include "frame_spikes.h"
+#include "hitch_breakdown.h"
 #ifdef MC_OFFLINE
 #include "samp_detect.h"
 namespace mc {
@@ -740,16 +741,19 @@ void IssueReportRecordFrameTiming(const HitchFrameSample &sample, bool focused)
 
 	// Log the last 16 frames leading up to and including the hitch into ModernCore.log for diagnostics.
 	const size_t nDump = (g_hitchCount < 16u) ? g_hitchCount : 16u;
-	LogWarn("AUTO_HITCH #%u detected: dt=%.2fms (avg=%.2fms) exec=%.2fms pres=%.2fms sim=%.2fms cmd=%uKB dRB=%u dFull=%u dNoow=%u dFnt=%u",
+	LogWarn("AUTO_HITCH #%u detected: dt=%.2fms (avg=%.2fms) exec=%.2fms pres=%.2fms sim=%.2fms rest=%.2fms"
+	        " cmd=%uKB dRB=%u dFull=%u dNoow=%u dFnt=%u",
 	        g_hitchLoggedCount, sample.dtMs, prevEma, sample.execMs, sample.presMs, sample.simMs,
+	        HitchRestMs(sample.dtMs, HitchParts{ sample.execMs, sample.presMs, sample.simMs }),
 	        sample.cmdBytes / 1024u, sample.dRb, sample.dFull, sample.dNoow, sample.dFnt);
 	for (size_t i = 0; i < nDump; ++i) {
 		const size_t idx = (g_hitchHead + kHitchRingSize - nDump + i) % kHitchRingSize;
 		const HitchFrameSample &s = g_hitchRing[idx];
-		LogInfo("  HITCH_TRACE[%+d] f=%llu dt=%.2fms exec=%.2fms pres=%.2fms sim=%.2fms cmd=%uKB dRB=%u dFull=%u dNoow=%u dFnt=%u",
+		LogInfo("  HITCH_TRACE[%+d] f=%llu dt=%.2fms exec=%.2fms pres=%.2fms sim=%.2fms rest=%.2fms cmd=%uKB dRB=%u dFull=%u dNoow=%u dFnt=%u",
 		        static_cast<int>(i) - static_cast<int>(nDump - 1u),
 		        static_cast<unsigned long long>(s.frameId),
-		        s.dtMs, s.execMs, s.presMs, s.simMs, s.cmdBytes / 1024u,
+		        s.dtMs, s.execMs, s.presMs, s.simMs,
+		        HitchRestMs(s.dtMs, HitchParts{ s.execMs, s.presMs, s.simMs }), s.cmdBytes / 1024u,
 		        s.dRb, s.dFull, s.dNoow, s.dFnt);
 	}
 }
