@@ -51,10 +51,10 @@ inline std::string digest(const std::string& data) {
 #ifdef _WIN32
 	BCRYPT_ALG_HANDLE alg=nullptr;
 	if (BCryptOpenAlgorithmProvider(&alg,BCRYPT_SHA256_ALGORITHM,nullptr,0)<0) throw Error::damaged;
-	auto result=BCryptHash(alg,nullptr,0,reinterpret_cast<PUCHAR>(const_cast<char*>(data.data())),
+	auto hashStatus=BCryptHash(alg,nullptr,0,reinterpret_cast<PUCHAR>(const_cast<char*>(data.data())),
 		static_cast<ULONG>(data.size()),hash,static_cast<ULONG>(sizeof hash));
 	BCryptCloseAlgorithmProvider(alg,0);
-	if (result<0) throw Error::damaged;
+	if (hashStatus<0) throw Error::damaged;
 #else
 	if (!CC_SHA256(data.data(),static_cast<CC_LONG>(data.size()),hash)) throw Error::damaged;
 #endif

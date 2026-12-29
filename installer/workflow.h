@@ -81,8 +81,8 @@ std::optional<Outcome> manage(UI& ui,const fs::path& root,const std::string& dat
 		if (files.plugins.size()>1) state=ru?"Найдено несколько копий ModernCore":"Multiple ModernCore files detected";
 		auto details=utf8(game)+"\n\n"+state;
 		if (isAmazing(game)) details+=ru?
-			"\n\nAmazing может сообщить об ошибке целостности. В этом случае удалите мод и проверьте файлы в лаунчере."
-			:"\n\nIf Amazing reports a file integrity error, remove the mod and verify game files in the launcher.";
+			"\n\nНа одном из клиентов Amazing с этим модом не прошла проверка целостности. При такой ошибке удалите ModernCore и проверьте файлы в лаунчере."
+			:"\n\nAn Amazing client reported an integrity error with this mod installed. If affected, uninstall ModernCore and verify files in the launcher.";
 		details+=ru?"\n\nПеред заменой или удалением файлы будут сохранены вне игры."
 			:"\n\nBefore replacing or removing files, setup backs them up outside the game.";
 		Labels actions={current?(ru?"Проверить установку":"Verify installation"):
