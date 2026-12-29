@@ -112,19 +112,25 @@ bool QueryHudRadarGeomSeh(float &cx, float &cy, float &rx, float &ry)
 void __cdecl hkRadarDrawMap()
 {
 	float cx = 0, cy = 0, rx = 1, ry = 1;
-	const bool active = g_dev && IsSubTickInterpActive() && QueryHudRadarGeomSeh(cx, cy, rx, ry);
+	const bool interp = g_dev && IsSubTickInterpActive();
+	const bool active = interp && QueryHudRadarGeomSeh(cx, cy, rx, ry);
 	if (active) g_dev->SetRadarTransform(cx, cy, rx, ry, 1u);
+	else if (interp) g_dev->SetRadarTransform(0.0f, 0.0f, 1.0f, 1.0f, 0x10u);
 	g_origRadarDrawMap();
 	if (active) g_dev->SetRadarTransform(0.0f, 0.0f, 1.0f, 1.0f, 0u);
+	else if (interp) g_dev->SetRadarTransform(0.0f, 0.0f, 1.0f, 1.0f, 0x11u);
 }
 
 void __cdecl hkRadarDrawBlips()
 {
 	float cx = 0, cy = 0, rx = 1, ry = 1;
-	const bool active = g_dev && IsSubTickInterpActive() && QueryHudRadarGeomSeh(cx, cy, rx, ry);
+	const bool interp = g_dev && IsSubTickInterpActive();
+	const bool active = interp && QueryHudRadarGeomSeh(cx, cy, rx, ry);
 	if (active) g_dev->SetRadarTransform(cx, cy, rx, ry, 2u); // mode 2: rotate blips without scissor-clipping border icons
+	else if (interp) g_dev->SetRadarTransform(0.0f, 0.0f, 1.0f, 1.0f, 0x10u);
 	g_origRadarDrawBlips();
 	if (active) g_dev->SetRadarTransform(0.0f, 0.0f, 1.0f, 1.0f, 0u);
+	else if (interp) g_dev->SetRadarTransform(0.0f, 0.0f, 1.0f, 1.0f, 0x11u);
 }
 
 void __cdecl hkHudDraw()

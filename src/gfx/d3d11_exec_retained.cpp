@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_cmd_stream.h"
+#include "rhw_reproj_policy.h"
 #include "../core/local_live_pose_iface.h"
 #include "../input/camera_1000hz.h"
 #include "mapped_upload.h"
@@ -311,7 +312,7 @@ bool D3D11Executor::ExecuteRetainedOp(CmdOp op, const void *pay, const FrameCmdB
 	case CmdOp::SetRadarTransform: {
 		const auto &c = *static_cast<const CmdSetRadarTransform *>(pay);
 		if (c.mode == 0x10u || c.mode == 0x11u) {
-			m_w2dSuppress = (c.mode == 0x10u);
+			m_w2dSuppress = StepW2dSuppressDepth(m_w2dSuppressDepth, c.mode == 0x10u);
 			return true;
 		}
 		m_radarCx   = c.cx;

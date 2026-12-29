@@ -112,7 +112,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 	m_curRepMapCnt = 0u; m_curRepExtraDraws = 0u;
 	m_replayLiveView = liveViewOverride; m_replayProjScale = projScale; m_replayRadarDYaw = radarDYaw;
 	m_subTickBackAlpha = (subTickAlpha < 0.0f) ? 1.0f : ((subTickAlpha > 1.0f) ? 0.0f : (1.0f - subTickAlpha));
-	m_curPassthroughMotionId = 0; m_radarMode = 0; m_radarScissorActive = false; m_w2dSuppress = false;
+	m_curPassthroughMotionId = 0; m_radarMode = 0; m_radarScissorActive = false; m_w2dSuppress = false; m_w2dSuppressDepth = 0u; m_sawRhwZMask = false;
 	if (!keepReplay) { m_curFrameSeq = buf.FrameSeq(); m_lastResolvedMainSrv = nullptr; }
 	m_vsFrame3dDirty = m_vsFrameRhwDirty = true;
 	if (!isReplay || !m_hasSimPod || m_needBindReset) { InvalidateBindCache(); m_needBindReset = false; }
@@ -433,6 +433,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 			m_canCoalesceDynPrim = false;
 			if (!isReplay) {
 				ResetOnDeviceReset();
+				m_sawRhwZMask = false;
 				msaa2dActive  = false;
 				activeMainRtv = effectiveMainRtv;
 				m_execMainRtv = activeMainRtv;
@@ -524,7 +525,10 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 			flushSimDynPrimBatch(); m_canCoalesceDynPrim = false;
 			const bool targetsMain = c.rtv ? (c.rtv == mainRtv) : (m_curRtv == activeMainRtv);
 			if (!effReusesOff && isReplay && mainRtv && !targetsMain) break;
-			if (targetsMain) mainCopiedToSrc = false;
+			if (targetsMain) {
+				mainCopiedToSrc = false;
+				if ((c.flags & D3DCLEAR_ZBUFFER) != 0u) m_sawRhwZMask = false;
+			}
 			if (m_prepSkipDraw && targetsMain) {
 				if ((c.flags & D3DCLEAR_TARGET) || ((directToBb || (isReplay && mtInfo.overwritesMainFirst)) && !mtInfo.clearsColorFirst)) didDirectColorClear = true;
 				if ((c.flags & D3DCLEAR_ZBUFFER) && m_retainedReady) m_retained.InvalidateHiZ();

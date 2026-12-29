@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_cmd_stream.h"
+#include "rhw_reproj_policy.h"
 #include "d3d_util.h"
 #include "../core/local_live_pose_iface.h"
 #include "../input/camera_1000hz.h"
@@ -359,7 +360,8 @@ void D3D11Executor::BindCustomVsReproj(bool /*isReplay*/, bool forRhw, uint32_t 
 	const bool onMainCamOff = !onMainRt && m_world2d.MatchesMain3DCam(m_curRtW, m_curRtH, m_view, m_proj);
 	const bool hasTrackedMotion = (!forRhw && m_curPassthroughMotionId != 0u && m_retainedReady);
 	const bool want = (m_replayLiveView != nullptr) && (onMainRt || onMainCamOff) && isPersp && !isIdV &&
-	                  (forRhw ? (!m_w2dSuppress && m_radarMode == 0u && ((m_rs[D3DRS_ZENABLE] != 0u && m_rs[D3DRS_ZFUNC] != D3DCMP_ALWAYS) || (m_rs[D3DRS_ALPHABLENDENABLE] != 0u && m_rs[D3DRS_DESTBLEND] == D3DBLEND_ONE))) : (m_curDsv != nullptr && (isRealZTest || isSky3d || onMainCamOff || hasTrackedMotion)));
+	                  (forRhw ? ShouldReprojRhwDraw(m_w2dSuppress, m_radarMode, m_sawRhwZMask, m_rs[D3DRS_ZENABLE], m_rs[D3DRS_ZFUNC], m_rs[D3DRS_ALPHABLENDENABLE], m_rs[D3DRS_DESTBLEND])
+	                          : (m_curDsv != nullptr && (isRealZTest || isSky3d || onMainCamOff || hasTrackedMotion)));
 	ID3D11Buffer *target = (want || depthBiasF != 0.0f) ? m_cbVsReprojLive : m_cbVsReprojIdent;
 	if (!want && depthBiasF != 0.0f) {
 		if (m_recordingReplayCl) {

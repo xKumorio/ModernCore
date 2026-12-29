@@ -1014,8 +1014,8 @@ private:
 	float                     m_replayProjScale        = 1.0f;
 	float                     m_replayRadarDYaw        = 0.0f;
 	float                     m_radarCx = 0.0f, m_radarCy = 0.0f, m_radarRx = 1.0f, m_radarRy = 1.0f;
-	uint32_t                  m_radarMode = 0u;
-	bool                      m_radarScissorActive = false, m_w2dSuppress = false;
+	uint32_t                  m_radarMode = 0u, m_w2dSuppressDepth = 0u;
+	bool                      m_radarScissorActive = false, m_w2dSuppress = false, m_sawRhwZMask = false;
 	uint32_t                  m_curFrameSeq            = 0;
 	bool                      m_simHiZSafe             = false;
 	float                     m_simHiZDCam             = 0.0f;
