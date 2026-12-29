@@ -116,6 +116,7 @@ inline void BuildWorldLights(gfx::WorldLightFrame &frame, const GamePointLight *
 		}
 	}
 	std::memset(grid.cells, 0, sizeof(grid.cells));
+	std::memset(frame.rowNonEmpty, 0, sizeof(frame.rowNonEmpty));
 	for (int c = 0; c < 2; ++c) {
 		const float span = frame.hi[c] - frame.lo[c];
 		if (!ValidLightFloat(span)) { frame.count = 0; return; }
@@ -131,8 +132,11 @@ inline void BuildWorldLights(gfx::WorldLightFrame &frame, const GamePointLight *
 		const float r = radii[i];
 		const int x0 = cell(0, p[0] - r), x1 = cell(0, p[0] + r);
 		const int y0 = cell(1, p[1] - r), y1 = cell(1, p[1] + r);
-		for (int y = y0; y <= y1; ++y)
+		const uint16_t rowMask = static_cast<uint16_t>(((2u << x1) - 1u) & ~((1u << x0) - 1u));
+		for (int y = y0; y <= y1; ++y) {
+			frame.rowNonEmpty[y] |= rowMask;
 			for (int x = x0; x <= x1; ++x) grid.cells[16*y + x][i / 32u] |= 1u << (i % 32u);
+		}
 	}
 }
 

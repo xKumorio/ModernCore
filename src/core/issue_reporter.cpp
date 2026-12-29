@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "issue_reporter.h"
+#include "core/version.h"
 #include "delay_load_guard.h"
 #include "frame_spikes.h"
+#include "hitch_breakdown.h"
 #ifdef MC_OFFLINE
 #include "samp_detect.h"
 namespace mc {
@@ -78,15 +80,31 @@ void SetPendingChat(const char *msg)
 std::string Ansi1251ToUtf8(const char *s)
 {
 	if (!s || !s[0]) return {};
-	const int wlen = MultiByteToWideChar(1251, 0, s, -1, nullptr, 0);
-	if (wlen <= 1) return std::string(s);
-	std::wstring ws(static_cast<size_t>(wlen - 1), L'\0');
-	MultiByteToWideChar(1251, 0, s, -1, &ws[0], wlen);
-	const int ulen = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
-	if (ulen <= 1) return std::string(s);
-	std::string out(static_cast<size_t>(ulen - 1), '\0');
-	WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, &out[0], ulen, nullptr, nullptr);
+	// Count the bytes once and use that count in every call below, so no call is asked to write a
+	// terminating null into a buffer that was sized without one. With cch/cb = -1 both APIs do write
+	// the null, which is where the previous version wrote one unit past the string.
+	const int bytes = static_cast<int>(strlen(s));
+	const int wlen = MultiByteToWideChar(1251, 0, s, bytes, nullptr, 0);
+	if (wlen <= 0) return std::string(s);
+	std::wstring ws(static_cast<size_t>(wlen), L'\0');
+	if (MultiByteToWideChar(1251, 0, s, bytes, ws.data(), wlen) != wlen) return std::string(s);
+	const int ulen = WideCharToMultiByte(CP_UTF8, 0, ws.data(), wlen, nullptr, 0, nullptr, nullptr);
+	if (ulen <= 0) return std::string(s);
+	std::string out(static_cast<size_t>(ulen), '\0');
+	if (WideCharToMultiByte(CP_UTF8, 0, ws.data(), wlen, out.data(), ulen, nullptr, nullptr) != ulen)
+		return std::string(s);
 	return out;
+}
+
+// JSON cannot spell NaN, and a percentile the window never sampled is unknown rather than 0.0 FPS:
+// an unfocused window discards the frame-time history on purpose. Null is how the schema says unknown.
+const char *JsonFpsOrNull(float fps, char *buf, size_t cap)
+{
+	if (fps == fps)
+		_snprintf_s(buf, cap, _TRUNCATE, "%.1f", static_cast<double>(fps));
+	else
+		_snprintf_s(buf, cap, _TRUNCATE, "null");
+	return buf;
 }
 
 std::string JsonEscape(const std::string &s)
@@ -217,7 +235,8 @@ const char *ClassifyReportKind(const std::string &descUtf8, bool bootDiagOnly)
 	return bootDiagOnly ? "boot_fail" : "manual";
 }
 
-std::string BuildSystemJson(const std::string &descUtf8, const char *kind = nullptr)
+std::string BuildSystemJson(const std::string &descUtf8, const char *kind = nullptr,
+                            std::string_view buildOverride = {})
 {
 	GpuMeta gm{};
 	AcquireSRWLockShared(&g_metaLock);
@@ -236,16 +255,23 @@ std::string BuildSystemJson(const std::string &descUtf8, const char *kind = null
 
 	TelemetrySnapshot t{};
 	TelemetryRead(t);
+	char low1[12]{}, low01[12]{};
 	const auto &d = Diag();
 
 	const std::string cpu = ReadCpuBrand();
 	const char *gameTag   = DetectGameTagLocal();
 	const char *kindTag   = (kind && kind[0]) ? kind : ClassifyReportKind(descUtf8, false);
+	char buildBuf[64]{};
+	if (!buildOverride.empty())
+		_snprintf_s(buildBuf, sizeof(buildBuf), _TRUNCATE, "%.*s", static_cast<int>(buildOverride.size()), buildOverride.data());
+	else
+		_snprintf_s(buildBuf, sizeof(buildBuf), _TRUNCATE, "%s %s", __DATE__, __TIME__);
+
 	char buf[2048];
 	_snprintf_s(
 		buf, sizeof(buf), _TRUNCATE,
 		"{\n"
-		"  \"build\": \"%s %s\",\n"
+		"  \"build\": \"%s\",\n"
 		"  \"game\": \"%s\",\n"
 		"  \"kind\": \"%s\",\n"
 		"  \"description\": \"%s\",\n"
@@ -259,8 +285,8 @@ std::string BuildSystemJson(const std::string &descUtf8, const char *kind = null
 		"  \"display\": \"%ux%u@%uHz\",\n"
 		"  \"level\": %u,\n"
 		"  \"renderFps\": %.1f,\n"
-		"  \"fps1PctLow\": %.1f,\n"
-		"  \"fps01PctLow\": %.1f,\n"
+		"  \"fps1PctLow\": %s,\n"
+		"  \"fps01PctLow\": %s,\n"
 		"  \"simHz\": %.1f,\n"
 		"  \"simMs\": %.2f,\n"
 		"  \"renderMs\": %.2f,\n"
@@ -270,7 +296,7 @@ std::string BuildSystemJson(const std::string &descUtf8, const char *kind = null
 		"  \"draws\": {\"rigid\": %u, \"skin\": %u, \"im3d\": %u, \"pass\": %u, \"worldText\": %u},\n"
 		"  \"diag\": {\"il\": %u, \"shd\": %u, \"tex\": %u, \"haz\": %u, \"rb\": %u, \"oom\": %u, \"dxgi\": %u}\n"
 		"}\n",
-		__DATE__, __TIME__,
+		JsonEscape(buildBuf).c_str(),
 		gameTag,
 		kindTag,
 		JsonEscape(descUtf8).c_str(),
@@ -281,7 +307,8 @@ std::string BuildSystemJson(const std::string &descUtf8, const char *kind = null
 		static_cast<unsigned>(ms.ullTotalPhys / (1024ull * 1024ull)),
 		static_cast<unsigned>(dm.dmPelsWidth), static_cast<unsigned>(dm.dmPelsHeight),
 		static_cast<unsigned>(dm.dmDisplayFrequency),
-		t.level, t.renderFps, t.fps1PctLow, t.fps01PctLow, t.simHz, t.simMs, t.renderMs, t.gpuMs,
+		t.level, t.renderFps, JsonFpsOrNull(t.fps1PctLow, low1, sizeof(low1)),
+		JsonFpsOrNull(t.fps01PctLow, low01, sizeof(low01)), t.simHz, t.simMs, t.renderMs, t.gpuMs,
 		t.hiZCullPct, t.freeVaMB,
 		t.drawsRigid, t.drawsSkin, t.drawsIm3D, t.drawsPass, t.drawsWorldText,
 		d.ilFail.load(std::memory_order_relaxed),
@@ -300,6 +327,40 @@ void AppendBytes(std::vector<uint8_t> &dst, const void *src, size_t len)
 	const size_t off = dst.size();
 	dst.resize(off + len);
 	memcpy(dst.data() + off, src, len);
+}
+
+// Multipart delimiter with 128 random bits, so a payload cannot predict or forge it.
+// Uses dynamic RtlGenRandom (SystemFunction036) with QPC/counter fallback for /EHs-c- & Win7 safety.
+std::string MakeMultipartBoundary(const char *tag)
+{
+	uint32_t w[4]{};
+	using RtlGenRandomFn = BOOLEAN(WINAPI *)(PVOID, ULONG);
+	HMODULE adv = GetModuleHandleA("advapi32.dll");
+	if (!adv) adv = LoadLibraryA("advapi32.dll");
+	auto fn = adv ? reinterpret_cast<RtlGenRandomFn>(GetProcAddress(adv, "SystemFunction036")) : nullptr;
+	if (!fn || !fn(w, sizeof(w))) {
+		static std::atomic<uint64_t> s_seq{ 0u };
+		LARGE_INTEGER qpc{};
+		QueryPerformanceCounter(&qpc);
+		uint64_t z = static_cast<uint64_t>(qpc.QuadPart) ^
+		             (static_cast<uint64_t>(GetCurrentProcessId()) << 32) ^
+		             static_cast<uint64_t>(GetCurrentThreadId()) ^
+		             (s_seq.fetch_add(1u, std::memory_order_relaxed) * 0x9E3779B97F4A7C15ull);
+		auto next64 = [&]() -> uint64_t {
+			z += 0x9E3779B97F4A7C15ull;
+			uint64_t x = z;
+			x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+			x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+			return x ^ (x >> 31);
+		};
+		const uint64_t a = next64(), b = next64();
+		w[0] = static_cast<uint32_t>(a);       w[1] = static_cast<uint32_t>(a >> 32);
+		w[2] = static_cast<uint32_t>(b);       w[3] = static_cast<uint32_t>(b >> 32);
+	}
+	char buf[96]{};
+	_snprintf_s(buf, sizeof(buf), _TRUNCATE, "----ModernCore%s%08x%08x%08x%08x",
+	            tag ? tag : "", w[0], w[1], w[2], w[3]);
+	return buf;
 }
 
 void AppendPart(std::vector<uint8_t> &body, const std::string &boundary,
@@ -395,7 +456,7 @@ ReportResult PostMultipartReport(const std::vector<uint8_t> &body, const std::st
 	const int maxAttempts = manual ? 2 : 1;
 	const int sendRecvMs  = manual ? 45000 : 15000;
 	for (int attempt = 0; attempt < maxAttempts; ++attempt) {
-		HINTERNET hSess = WinHttpOpen(L"ModernCore/1.4-beta", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+		HINTERNET hSess = WinHttpOpen(L"ModernCore/" MC_VERSION_SLUG_W, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
 		                              WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
 		if (!hSess) {
 			LogWarn("IssueReporter: WinHttpOpen failed (Win32 %lu)", GetLastError());
@@ -488,7 +549,7 @@ DWORD WINAPI ReportWorkerProc(LPVOID param)
 	                                                    : ReadFileTail(customDumpPath, 2u * 1024u * 1024u));
 	const char *dumpName      = customDumpPath.empty() ? "ModernCore_dump.log" : "ModernCore.log";
 
-	const std::string boundary = "----ModernCoreReportBoundary7F3A9C";
+	const std::string boundary = MakeMultipartBoundary("Report");
 	std::vector<uint8_t> body;
 	body.reserve(sysJson.size() + mods.size() + iniData.size() + logData.size() + dumpData.size() + 4096u);
 
@@ -566,6 +627,7 @@ DWORD WINAPI TelemetryPingProc(LPVOID)
 
 	TelemetrySnapshot t{};
 	TelemetryRead(t);
+	char low1[12]{};
 	if (t.renderFps < 5.0f) {
 		g_telemBusy.store(false, std::memory_order_release);
 		return 0;
@@ -584,7 +646,7 @@ DWORD WINAPI TelemetryPingProc(LPVOID)
 		"{\"hwHash\":\"%016llx\",\"game\":\"%s\",\"build\":\"%s %s\","
 		"\"cpu\":\"%s\",\"cpuCores\":%u,\"gpu\":\"%s\",\"vramMB\":%u,\"ramMB\":%u,"
 		"\"display\":\"%ux%u@%uHz\",\"level\":%u,\"simHzCfg\":%u,\"maxFpsCfg\":%u,"
-		"\"renderFps\":%.1f,\"fps1PctLow\":%.1f,\"simHz\":%.1f,\"simMs\":%.2f,"
+		"\"renderFps\":%.1f,\"fps1PctLow\":%s,\"simHz\":%.1f,\"simMs\":%.2f,"
 		"\"renderMs\":%.2f,\"gpuMs\":%.2f,\"freeVaMB\":%u}",
 		static_cast<unsigned long long>(hwHash), DetectGameTagLocal(), __DATE__, __TIME__,
 		JsonEscape(cpu).c_str(), static_cast<unsigned>(si.dwNumberOfProcessors),
@@ -592,10 +654,11 @@ DWORD WINAPI TelemetryPingProc(LPVOID)
 		static_cast<unsigned>(dm.dmPelsWidth), static_cast<unsigned>(dm.dmPelsHeight),
 		static_cast<unsigned>(dm.dmDisplayFrequency),
 		t.level, g_cfg.simHz, GetMaxFps(),
-		t.renderFps, t.fps1PctLow, t.simHz, t.simMs, t.renderMs, t.gpuMs, t.freeVaMB);
+		t.renderFps, JsonFpsOrNull(t.fps1PctLow, low1, sizeof(low1)), t.simHz, t.simMs, t.renderMs, t.gpuMs,
+		t.freeVaMB);
 
 	if (n > 0 && EnsureDelayLoadDll(L"WINHTTP.dll")) {
-		HINTERNET hSess = WinHttpOpen(L"ModernCore-Telem/1.4-beta", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+		HINTERNET hSess = WinHttpOpen(L"ModernCore-Telem/" MC_VERSION_SLUG_W, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
 		                              WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
 		if (hSess) {
 			WinHttpSetTimeouts(hSess, 4000, 4000, 4000, 4000);
@@ -683,16 +746,19 @@ void IssueReportRecordFrameTiming(const HitchFrameSample &sample, bool focused)
 
 	// Log the last 16 frames leading up to and including the hitch into ModernCore.log for diagnostics.
 	const size_t nDump = (g_hitchCount < 16u) ? g_hitchCount : 16u;
-	LogWarn("AUTO_HITCH #%u detected: dt=%.2fms (avg=%.2fms) exec=%.2fms pres=%.2fms sim=%.2fms cmd=%uKB dRB=%u dFull=%u dNoow=%u dFnt=%u",
+	LogWarn("AUTO_HITCH #%u detected: dt=%.2fms (avg=%.2fms) exec=%.2fms pres=%.2fms sim=%.2fms rest=%.2fms"
+	        " cmd=%uKB dRB=%u dFull=%u dNoow=%u dFnt=%u",
 	        g_hitchLoggedCount, sample.dtMs, prevEma, sample.execMs, sample.presMs, sample.simMs,
+	        HitchRestMs(sample.dtMs, HitchParts{ sample.execMs, sample.presMs, sample.simMs }),
 	        sample.cmdBytes / 1024u, sample.dRb, sample.dFull, sample.dNoow, sample.dFnt);
 	for (size_t i = 0; i < nDump; ++i) {
 		const size_t idx = (g_hitchHead + kHitchRingSize - nDump + i) % kHitchRingSize;
 		const HitchFrameSample &s = g_hitchRing[idx];
-		LogInfo("  HITCH_TRACE[%+d] f=%llu dt=%.2fms exec=%.2fms pres=%.2fms sim=%.2fms cmd=%uKB dRB=%u dFull=%u dNoow=%u dFnt=%u",
+		LogInfo("  HITCH_TRACE[%+d] f=%llu dt=%.2fms exec=%.2fms pres=%.2fms sim=%.2fms rest=%.2fms cmd=%uKB dRB=%u dFull=%u dNoow=%u dFnt=%u",
 		        static_cast<int>(i) - static_cast<int>(nDump - 1u),
 		        static_cast<unsigned long long>(s.frameId),
-		        s.dtMs, s.execMs, s.presMs, s.simMs, s.cmdBytes / 1024u,
+		        s.dtMs, s.execMs, s.presMs, s.simMs,
+		        HitchRestMs(s.dtMs, HitchParts{ s.execMs, s.presMs, s.simMs }), s.cmdBytes / 1024u,
 		        s.dRb, s.dFull, s.dNoow, s.dFnt);
 	}
 }
@@ -812,11 +878,12 @@ DWORD WINAPI CrashReportWorkerProc(LPVOID param)
 	const auto bytes = record.trace.size();
 	const char *gameTag       = DetectGameTagLocal();
 	const char *kindTag       = ClassifyReportKind(desc, args.bootDiagOnly);
-	const std::string sysJson = BuildSystemJson(desc, kindTag);
+	const std::string_view origBuild = args.fromNextBoot ? ExtractBuildFromCrashTrace(record.trace) : std::string_view{};
+	const std::string sysJson = BuildSystemJson(desc, kindTag, origBuild);
 	const std::string mods    = CollectModulesText();
 	const auto iniData        = ReadFileTailPreferred(IniPathW(), IniPath(), 32u * 1024u);
 
-	const std::string boundary = "----ModernCoreCrashBoundary9B2E41";
+	const std::string boundary = MakeMultipartBoundary("Crash");
 	std::vector<uint8_t> body;
 	body.reserve(sysJson.size() + mods.size() + iniData.size() + bytes * 2u + 4096u);
 

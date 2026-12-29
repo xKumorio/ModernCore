@@ -110,6 +110,8 @@ WorldSurface WorldSurfaceFor(GpuDrawItem d, float3 posRel, float3 normal, float3
 
 float4 ShadeWorld(float4 base, WorldSurface surface)
 {
+	// Uniform early-out before gradient ops when no world point lights are bound (cb5 unbound -> worldGrid == 0).
+	[branch] if (worldGrid.z <= 0.0f) return base;
 	// Derivatives of perspective-correct position recover the face normal of prelit roads with no normals.
 	float3 face = cross(ddx(surface.relPos), ddy(surface.relPos));
 	[branch] if (!any(surface.response)) return base;
@@ -319,6 +321,21 @@ VsOut VsRetainedMerged(MergedVsIn inp)
 	return VsRetainedRigid(r);
 }
 
+struct VsOutOpaqueUnlit {
+	float4 pos                   : SV_POSITION;
+	float4 color                 : COLOR0;
+	float3 uvFog                 : TEXCOORD0;
+	nointerpolation uint texSlice : TEXCOORD2;
+};
+
+struct VsOutCutoutUnlit {
+	float4 pos                   : SV_POSITION;
+	float4 color                 : COLOR0;
+	float3 uvFog                 : TEXCOORD0;
+	nointerpolation uint texSlice : TEXCOORD2;
+	nointerpolation float alphaRef : TEXCOORD3;
+};
+
 struct VsOutOpaque {
 	WorldSurface surface;
 	float4 pos                   : SV_POSITION;
@@ -328,6 +345,59 @@ struct VsOutOpaque {
 };
 
 struct VsOutCutout { WorldSurface surface; float4 pos : SV_POSITION; float4 color : COLOR0; float3 uvFog : TEXCOORD0; nointerpolation uint texSlice : TEXCOORD2; nointerpolation float alphaRef : TEXCOORD3; };
+
+VsOutOpaqueUnlit VsRetainedMergedOpaqueUnlit(MergedVsIn inp)
+{
+	uint  vOff = inp.vertDraw.x * 32u;
+	uint4 v0   = g_megaVbRaw.Load4(vOff);
+	uint4 v1   = g_megaVbRaw.Load4(vOff + 16u);
+	GpuDrawItem d = g_draws[inp.vertDraw.y];
+	float3 nW = float3(0.0f, 0.0f, 1.0f);
+	bool isLit = (d.flags & 4u) != 0u;
+	if (isLit) {
+		float3 nL = UnpackSnorm10(v0.w);
+		float3 nT = float3(dot(nL, d.worldRow0.xyz), dot(nL, d.worldRow1.xyz), dot(nL, d.worldRow2.xyz));
+		float n2 = dot(nT, nT); nW = (n2 > 1e-8f) ? (nT * rsqrt(n2)) : float3(0.0f, 0.0f, 0.0f);
+	}
+	float3 posL   = asfloat(v0.xyz);
+	float3 objRel = float3(d.worldRow0.w, d.worldRow1.w, d.worldRow2.w) - camPosDn.xyz;
+	float3 posRel = float3(dot(posL, d.worldRow0.xyz) + objRel.x, dot(posL, d.worldRow1.xyz) + objRel.y, dot(posL, d.worldRow2.xyz) + objRel.z);
+	if (d.motionId != 0u) ApplySubTickMotionRel(d.motionId, posRel, nW, isLit);
+	float4 clip = mul(float4(posRel, 1.0f), mViewProj);
+	clip.z = ApplyRevZTieBreaker(d, clip);
+	float4 vCol = (d.flags & 32u) ? UnpackRgba8(v1.x) : float4(1.0f, 1.0f, 1.0f, 1.0f);
+	if (d.flags & 2u) vCol.rgb = lerp(vCol.rgb, UnpackRgba8(v1.y).rgb, camPosDn.w);
+	float4 mCol = UnpackRgba8(d.matColor);
+	VsOutOpaqueUnlit o;
+	o.pos = clip;
+	if (isLit) {
+		float ndotl = max(dot(nW, -sunDirFlags.xyz), 0.0f);
+		float3 prelitAdd = (d.flags & 32u) ? vCol.rgb : float3(0.0f, 0.0f, 0.0f);
+		float dProp = (d.flags & 512u) ? f16tof32(d.envPack.w & 0xFFFFu) : 1.0f, aProp = (d.flags & 512u) ? f16tof32(d.envPack.w >> 16u) : 1.0f;
+		float3 aCol = ambientColor.rgb, sCol = sunColor.rgb; if (d.flags & 262144u) { float4 pl = UnpackRgba8(d.sortOrder) * 2.0f; aCol = pl.rgb; sCol *= pl.a; }
+		o.color = float4(saturate(mCol.rgb * (aCol * aProp + sCol * (dProp * ndotl) + prelitAdd)), vCol.a * mCol.a);
+	} else {
+		o.color = float4(saturate(vCol.rgb * mCol.rgb), vCol.a * mCol.a);
+	}
+	float fogF = 1.0f;
+	if ((d.flags & 16u) && fogParams.y != 0.0f) {
+		float viewZ = abs(dot(posRel, float3(mView[0][2], mView[1][2], mView[2][2])));
+		fogF = (fogParams.y > 0.0f) ? saturate((fogParams.x - viewZ) * fogParams.y) : ((viewZ < fogParams.x) ? 1.0f : 0.0f);
+	}
+	o.uvFog = float3(asfloat(v1.zw), fogF);
+	o.texSlice = d.texSlice;
+	return o;
+}
+
+VsOutCutoutUnlit VsRetainedMergedCutoutUnlit(MergedVsIn inp)
+{
+	VsOutOpaqueUnlit b = VsRetainedMergedOpaqueUnlit(inp);
+	GpuDrawItem d = g_draws[inp.vertDraw.y];
+	VsOutCutoutUnlit o;
+	o.pos = b.pos; o.color = b.color; o.uvFog = b.uvFog; o.texSlice = b.texSlice;
+	o.alphaRef = (d.flags & 524288u) ? (2.0f + d.alphaRef) : ((d.flags & 8u) ? d.alphaRef : -1.0f);
+	return o;
+}
 
 VsOutOpaque VsRetainedMergedOpaque(MergedVsIn inp)
 {
@@ -418,6 +488,34 @@ float4 PsRetainedArrayOpaque(VsOut inp) : SV_TARGET
 {
 	float4 tex = (inp.flags & 1u) ? g_texArray.Sample(g_smpLinear, float3(inp.uv0, (float)inp.texSlice)) : float4(1, 1, 1, 1);
 	return FinishPsOpaque(inp, tex);
+}
+
+[earlydepthstencil]
+float4 PsRetainedArrayMergedOpaqueUnlit(VsOutOpaqueUnlit inp) : SV_TARGET
+{
+	float4 col = g_texArray.Sample(g_smpLinear, float3(inp.uvFog.xy, (float)inp.texSlice)) * inp.color;
+	col.rgb = saturate(lerp(fogColor.rgb, col.rgb, inp.uvFog.z)) * motionParams.yzw;
+	return col;
+}
+
+float4 PsRetainedArrayMergedCutoutUnlit(VsOutCutoutUnlit inp) : SV_TARGET
+{
+	float4 col = g_texArray.Sample(g_smpLinear, float3(inp.uvFog.xy, (float)inp.texSlice)) * inp.color;
+	float fw = fwidth(col.a);
+	if (inp.alphaRef >= 2.0f) { float refLess = inp.alphaRef - 2.0f; if (col.a >= refLess || col.a <= 0.0039f) discard; }
+	else if (inp.alphaRef >= 0.0f) { if (col.a <= inp.alphaRef) discard; if (inp.alphaRef > 0.05f && inp.alphaRef < 0.45f && fw > 1e-4f) col.a *= saturate((col.a - inp.alphaRef) / fw); }
+	col.rgb = saturate(lerp(fogColor.rgb, col.rgb, inp.uvFog.z)) * motionParams.yzw;
+	return col;
+}
+
+float4 PsRetainedArrayMergedCutoutMsaaUnlit(VsOutCutoutUnlit inp, uint sid : SV_SampleIndex) : SV_TARGET
+{
+	float2 uv = EvaluateAttributeAtSample(inp.uvFog, sid).xy;
+	float4 col = g_texArray.Sample(g_smpLinear, float3(uv, (float)inp.texSlice)) * inp.color;
+	if (inp.alphaRef >= 2.0f) { float refLess = inp.alphaRef - 2.0f; if (col.a >= refLess || col.a <= 0.0039f) discard; }
+	else if (inp.alphaRef >= 0.0f && col.a <= inp.alphaRef) discard;
+	col.rgb = saturate(lerp(fogColor.rgb, col.rgb, inp.uvFog.z)) * motionParams.yzw;
+	return col;
 }
 
 [earlydepthstencil]
@@ -1032,11 +1130,13 @@ bool RetainedShaders::Init(ID3D11Device *dev)
 		return CompileEntry(e, "cs_5_0", bc) && SUCCEEDED(dev->CreateComputeShader(bc.data(), bc.size(), nullptr, &out));
 	};
 	if (!makeVS("VsRetainedRigid", vsRigid, &vsBc) || !makeVS("VsRetainedMerged", vsMerged, &vsMrgBc) ||
-	    !makeVS("VsRetainedMergedOpaque", vsMergedOpaque) || !makeVS("VsRetainedMergedCutout", vsMergedCutout) ||
+	    !makeVS("VsRetainedMergedOpaque", vsMergedOpaque) || !makeVS("VsRetainedMergedOpaqueUnlit", vsMergedOpaqueUnlit) ||
+	    !makeVS("VsRetainedMergedCutout", vsMergedCutout) || !makeVS("VsRetainedMergedCutoutUnlit", vsMergedCutoutUnlit) ||
 	    !makeVS("VsRetainedSkinned", vsSkinned, &vsSkinBc) || !makeVS("VsRetainedIm3D", vsIm3D, &vsIm3DBc) ||
 	    !makePS("PsRetainedArray", psArray) || !makePS("PsRetainedArrayMsaa", psArrayMsaa) || !makePS("PsRetainedSingle", psSingle) || !makePS("PsRetainedSingleMsaa", psSingleMsaa) ||
-	    !makePS("PsRetainedArrayOpaque", psArrayOpaque) || !makePS("PsRetainedArrayMergedOpaque", psArrayMergedOpaque) ||
-	    !makePS("PsRetainedArrayMergedCutout", psArrayMergedCutout) || !makePS("PsRetainedArrayMergedCutoutMsaa", psArrayMergedCutoutMsaa) || !makePS("PsRetainedSingleOpaque", psSingleOpaque) ||
+	    !makePS("PsRetainedArrayOpaque", psArrayOpaque) || !makePS("PsRetainedArrayMergedOpaque", psArrayMergedOpaque) || !makePS("PsRetainedArrayMergedOpaqueUnlit", psArrayMergedOpaqueUnlit) ||
+	    !makePS("PsRetainedArrayMergedCutout", psArrayMergedCutout) || !makePS("PsRetainedArrayMergedCutoutUnlit", psArrayMergedCutoutUnlit) ||
+	    !makePS("PsRetainedArrayMergedCutoutMsaa", psArrayMergedCutoutMsaa) || !makePS("PsRetainedArrayMergedCutoutMsaaUnlit", psArrayMergedCutoutMsaaUnlit) || !makePS("PsRetainedSingleOpaque", psSingleOpaque) ||
 	    !makePS("PsRetainedArrayCar", psArrayCar) || !makePS("PsRetainedSingleCar", psSingleCar) ||
 	    !makePS("PsRetainedIm3D", psIm3D) || !makePS("PsRetainedIm3DOpaque", psIm3DOpaque) ||
 	    !makeCS("CsHiZInit4Mips", csHiZInit4) || !makeCS("CsHiZInit4MipsMsaa", csHiZInit4Msaa) ||
@@ -1091,8 +1191,8 @@ bool RetainedShaders::Init(ID3D11Device *dev)
 void RetainedShaders::Shutdown()
 {
 	auto rel = [](auto *&p) { if (p) { p->Release(); p = nullptr; } };
-	rel(vsRigid); rel(vsMerged); rel(vsMergedOpaque); rel(vsMergedCutout); rel(vsSkinned); rel(vsIm3D);
-	rel(psArray); rel(psArrayMsaa); rel(psSingle); rel(psSingleMsaa); rel(psArrayOpaque); rel(psArrayMergedOpaque); rel(psArrayMergedCutout); rel(psArrayMergedCutoutMsaa); rel(psSingleOpaque); rel(psArrayCar); rel(psSingleCar); rel(psIm3D); rel(psIm3DOpaque);
+	rel(vsRigid); rel(vsMerged); rel(vsMergedOpaque); rel(vsMergedOpaqueUnlit); rel(vsMergedCutout); rel(vsMergedCutoutUnlit); rel(vsSkinned); rel(vsIm3D);
+	rel(psArray); rel(psArrayMsaa); rel(psSingle); rel(psSingleMsaa); rel(psArrayOpaque); rel(psArrayMergedOpaque); rel(psArrayMergedOpaqueUnlit); rel(psArrayMergedCutout); rel(psArrayMergedCutoutUnlit); rel(psArrayMergedCutoutMsaa); rel(psArrayMergedCutoutMsaaUnlit); rel(psSingleOpaque); rel(psArrayCar); rel(psSingleCar); rel(psIm3D); rel(psIm3DOpaque);
 	rel(csHiZInit4); rel(csHiZInit4Msaa); rel(csHiZDown3); rel(csCull); rel(csCullSB); rel(csPackRefs); rel(csPackStatic);
 	rel(ilRigid); rel(ilMerged); rel(ilSkinned); rel(ilIm3D);
 }

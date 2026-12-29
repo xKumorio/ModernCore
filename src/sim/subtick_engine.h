@@ -33,6 +33,9 @@ bool IsInSimOnlyTick();
 // Returns and resets QPC ticks spent sleeping in PacerWaitUntil() since the last full origIdle().
 int64_t ConsumeSubtickPaceSleepQpc();
 
+// True when the local player holds Sniper Rifle (weapon 34) or is aiming in MODE_SNIPER (7).
+bool IsLocalPedUsingSniper();
+
 // Seamless Subtick -> origIdle exit handoff (called by PublishSimViewToCamera before SubmitSlot).
 bool IsSubtickExiting();
 bool ConsumeSubtickExit();

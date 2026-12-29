@@ -81,6 +81,19 @@ int main()
 	Check(files == INVALID_HANDLE_VALUE, "no temporary file left behind");
 	if (files != INVALID_HANDLE_VALUE) FindClose(files);
 
+	// The Russian INI template is the longest (~8 KB) and must never silently overflow the writer buffer
+	// even with a long ChatCommand, 3-key MenuKey combo, and AutoDumpFrame enabled.
+	mc::g_cfg.language = 0u;
+	strcpy_s(mc::g_cfg.chatCommandName, sizeof(mc::g_cfg.chatCommandName), "moderncore_long_cmd_test");
+	const uint32_t combo[3] = { VK_CONTROL, VK_SHIFT, VK_F12 };
+	mc::SetHudToggleCombo(combo, 3u);
+	mc::g_cfg.autoDumpFrame = 123456u;
+	mc::SaveConfig();
+	const std::string ruIni = Read(ini);
+	Check(ruIni.find("\r\nLanguage=0\r\n") != std::string::npos &&
+	      ruIni.find("\r\nAutoDumpFrame=123456\r\n") != std::string::npos,
+	      "Russian INI with long command + 3-key combo + AutoDumpFrame saves cleanly");
+
 	FreeLibrary(mod);
 	for (const auto &f : { dll, ini, old }) DeleteFileW(f.c_str());
 	RemoveDirectoryW(dir.c_str());

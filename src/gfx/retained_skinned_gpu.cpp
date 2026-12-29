@@ -47,21 +47,21 @@ void MergeBoundSpheresSk(float dst[4], const float src[4])
 bool RetainedGpuRenderer::InitSkinnedAndIm3DResources()
 {
 	D3D11_BUFFER_DESC svd{};
-	svd.ByteWidth = kSkinVbMaxVerts * sizeof(CanonicalSkinnedVertex);
+	svd.ByteWidth = m_vramBudget.skinVbVerts * sizeof(CanonicalSkinnedVertex);
 	svd.Usage     = D3D11_USAGE_DEFAULT;
 	svd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
 	if (FAILED(m_dev->CreateBuffer(&svd, nullptr, &m_skinVb))) return false;
 
 	D3D11_BUFFER_DESC sid{};
-	sid.ByteWidth = kSkinIbMaxIndices * sizeof(uint32_t);
+	sid.ByteWidth = m_vramBudget.skinIbIndices * sizeof(uint32_t);
 	sid.Usage     = D3D11_USAGE_DEFAULT;
 	sid.BindFlags = D3D11_BIND_INDEX_BUFFER;
 	if (FAILED(m_dev->CreateBuffer(&sid, nullptr, &m_skinIb))) return false;
 
-	// 6-slot ring of DYNAMIC bone palettes (DISCARD on first batch of frame, NO_OVERWRITE on subsequent batches:
+	// Ring of DYNAMIC bone palettes (DISCARD on first batch of frame, NO_OVERWRITE on subsequent batches:
 	// eliminates Intel UHD partial-box UpdateSubresource hazards and avoids staging copies on UMA iGPUs).
 	D3D11_BUFFER_DESC bbd{};
-	bbd.ByteWidth           = kMaxBoneFloat4s * 16u;
+	bbd.ByteWidth           = m_vramBudget.maxBoneFloat4s * 16u;
 	bbd.Usage               = m_updateUploads ? D3D11_USAGE_DEFAULT : D3D11_USAGE_DYNAMIC;
 	bbd.BindFlags           = D3D11_BIND_SHADER_RESOURCE;
 	bbd.CPUAccessFlags      = m_updateUploads ? 0u : D3D11_CPU_ACCESS_WRITE;
@@ -70,7 +70,7 @@ bool RetainedGpuRenderer::InitSkinnedAndIm3DResources()
 	D3D11_SHADER_RESOURCE_VIEW_DESC bsrv{};
 	bsrv.Format             = DXGI_FORMAT_UNKNOWN;
 	bsrv.ViewDimension      = D3D11_SRV_DIMENSION_BUFFER;
-	bsrv.Buffer.NumElements = kMaxBoneFloat4s;
+	bsrv.Buffer.NumElements = m_vramBudget.maxBoneFloat4s;
 	for (uint32_t s = 0; s < m_ringCount; ++s) {
 		if (!CreateRingSlot(bbd, &bsrv, s, m_boneBuf, m_boneSrv)) return false;
 	}
@@ -256,13 +256,13 @@ void RetainedGpuRenderer::StageCopyToDefaultBuf(ID3D11Buffer *dst, uint32_t dstO
 
 void RetainedGpuRenderer::UploadSkinnedVerts(uint32_t baseVert, const CanonicalSkinnedVertex *verts, uint32_t vertCount)
 {
-	if (!m_skinVb || !m_ctx || !verts || vertCount == 0 || baseVert + vertCount > kSkinVbMaxVerts) return;
+	if (!m_skinVb || !m_ctx || !verts || vertCount == 0 || baseVert + vertCount > m_vramBudget.skinVbVerts) return;
 	StageCopyToDefaultBuf(m_skinVb, baseVert * sizeof(CanonicalSkinnedVertex), verts, vertCount * static_cast<uint32_t>(sizeof(CanonicalSkinnedVertex)));
 }
 
 void RetainedGpuRenderer::UploadSkinnedIndices(uint32_t startIdx, const uint32_t *indices, uint32_t indexCount)
 {
-	if (!m_skinIb || !m_ctx || !indices || indexCount == 0 || startIdx + indexCount > kSkinIbMaxIndices) return;
+	if (!m_skinIb || !m_ctx || !indices || indexCount == 0 || startIdx + indexCount > m_vramBudget.skinIbIndices) return;
 	StageCopyToDefaultBuf(m_skinIb, startIdx * sizeof(uint32_t), indices, indexCount * static_cast<uint32_t>(sizeof(uint32_t)));
 }
 
@@ -404,6 +404,7 @@ void RetainedGpuRenderer::DrawSkinnedRuns(const RetainedFrameEnv &env, const std
 			} else {
 				D3D11_MAPPED_SUBRESOURCE dms{};
 				if (SUCCEEDED(m_ctx->Map(m_localPedDrawBuf, 0, D3D11_MAP_WRITE_DISCARD, 0, &dms))) {
+					m_clLocalPedDrawsDirty = true;
 					if (dms.pData) memcpy(dms.pData, &ld, sizeof(ld));
 					m_ctx->Unmap(m_localPedDrawBuf, 0);
 					ID3D11ShaderResourceView *locSrvs[2] = { m_localPedDrawSrv, m_localPedBoneSrv };
@@ -467,14 +468,14 @@ void RetainedGpuRenderer::ExecuteSkinnedBatch(const RetainedFrameEnv &env, const
 
 	const uint32_t nItems = (std::min)(count, kMaxDrawsPerBatch);
 	if (m_traceSkin) m_skinTrace.rejected += count - nItems;
-	const uint32_t nF4    = (std::min)(float4Count, kMaxBoneFloat4s);
+	const uint32_t nF4    = (std::min)(float4Count, m_vramBudget.maxBoneFloat4s);
 	const bool canCache   = !isReplay && m_frameCacheValid;
 
 	// Sub-allocate bone float4s aligned to 3 float4s (1 bone) + GpuDrawItem span.
 	uint32_t boneF4Base = 0;
 	uint32_t drawBase   = 0;
 	const uint32_t alignedBoneCursor = ((m_frameBoneCursor + 2u) / 3u) * 3u;
-	if ((!isReplay || m_sharedRing) && alignedBoneCursor + nF4 <= kMaxBoneFloat4s && m_frameDrawCursor + nItems <= FrameMaxDraws()) {
+	if ((!isReplay || m_sharedRing) && alignedBoneCursor + nF4 <= m_vramBudget.maxBoneFloat4s && m_frameDrawCursor + nItems <= FrameMaxDraws()) {
 		boneF4Base = alignedBoneCursor;
 		drawBase   = m_frameDrawCursor;
 		m_frameBoneCursor = alignedBoneCursor + nF4;

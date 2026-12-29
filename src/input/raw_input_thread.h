@@ -17,6 +17,12 @@ public:
 	bool Start(HWND gameHwnd);
 	void Stop();
 	void SetGameHwnd(HWND gameHwnd) { m_gameHwnd.store(gameHwnd, std::memory_order_release); }
+	void SetAppActive(bool active)
+	{
+		m_appActive.store(active, std::memory_order_release);
+		m_lastGateMs.store(0u, std::memory_order_relaxed);
+		if (!active) m_cachedGateOk.store(false, std::memory_order_release);
+	}
 	void SetD3DCursorChecker(CursorVisFn fn) { m_d3dCursorFn.store(fn, std::memory_order_release); }
 	void ResetAbsoluteInput() { m_absValid.store(false, std::memory_order_relaxed); }
 
@@ -49,6 +55,7 @@ private:
 	~RawInputThread() { Stop(); }
 
 	std::atomic<HWND>        m_gameHwnd{ nullptr };
+	std::atomic<bool>        m_appActive{ true }; // [Atomic: Main->Sim/RawInput] authoritative WM_ACTIVATEAPP state
 	std::atomic<CursorVisFn> m_d3dCursorFn{ nullptr };
 	std::atomic<bool>        m_running{ false }; // [Atomic: Sim->RawInput/Render] acquire pairs with m_gameHwnd/m_qpcFreq init
 

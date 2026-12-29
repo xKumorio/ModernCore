@@ -6,6 +6,7 @@
 #include "core/config.h"
 #include "core/debug_session.h"
 #include "core/gta_addrs.h"
+#include "core/patch.h"
 #include "core/util_inline.h"
 #include "input/camera_1000hz.h"
 #include "sim/subtick_engine.h"
@@ -29,7 +30,6 @@ bool MatchLocalPedPointInternal(const float (*capBonePos)[3], uint32_t boneCount
                                 const float worldPos[3], bool hasPrev, const float prevWorld[3], uint8_t &outBoneIdx);
 namespace {
 
-constexpr uintptr_t kPlayerInFocusAddr   = 0x00B7CD74u;
 constexpr uintptr_t kPlayersArrayPedAddr = 0x00B7CD98u;
 constexpr int32_t   kBoneTagRightHand    = 24;
 using RwFrameGetLtmFn = rw::RwMatrix *(__cdecl *)(rw::RwFrame *);
@@ -54,22 +54,24 @@ struct SkeletonReg {
 };
 
 struct MotionReg {
-	uint32_t frameSeq = 0, attachCount = 0, vehCount = 0;
-	const rw::RwFrame *vehRoot = nullptr;
-	bool hasCapVeh = false; RigidPose capVeh{};
-	uint32_t attachIds[kMaxLocalMotionSlots]{}, vehIds[kMaxLocalMotionSlots]{};
+	uint32_t frameSeq = 0, attachCount = 0, vehCount = 0, trailerCount = 0;
+	const rw::RwFrame *vehRoot = nullptr, *trailerRoot = nullptr, *lastLiveTrailerRoot = nullptr;
+	bool hasCapVeh = false, hasCapTrailer = false; RigidPose capVeh{}, capTrailer{};
+	uint32_t attachIds[kMaxLocalMotionSlots]{}, vehIds[kMaxLocalMotionSlots]{}, trailerIds[kMaxLocalTrailerSlots]{};
 	uint8_t attachBone[kMaxLocalMotionSlots]{};
+	bool attachHasCapBone[kMaxLocalMotionSlots]{};
+	RigidPose attachCapBone[kMaxLocalMotionSlots]{};
 };
 
 struct FrameAnchor {
-	uint32_t frameSeq = 0, attachBoneCount = 0, attachCount = 0, vehCount = 0; int64_t capQpc = 0;
-	bool hasAttach = false, hasVeh = false, hasPed = false;
+	uint32_t frameSeq = 0, attachBoneCount = 0, attachCount = 0, vehCount = 0, trailerCount = 0; int64_t capQpc = 0;
+	bool hasAttach = false, hasVeh = false, hasTrailer = false, hasPed = false;
 	uint8_t pedBoneCount = 0;
 	uint8_t attachBoneIdx[kMaxLocalAttachBones]{};
 	RigidPose capAttachBone[kMaxLocalAttachBones]{};
-	uint32_t attachIds[kMaxLocalMotionSlots]{}, vehIds[kMaxLocalMotionSlots]{};
+	uint32_t attachIds[kMaxLocalMotionSlots]{}, vehIds[kMaxLocalMotionSlots]{}, trailerIds[kMaxLocalTrailerSlots]{};
 	uint8_t attachGroup[kMaxLocalMotionSlots]{};
-	RigidPose capVeh{};
+	RigidPose capVeh{}, capTrailer{};
 	float capPedBonePos[kMaxLocalLiveBones][3]{};
 };
 
@@ -78,16 +80,16 @@ constexpr uint32_t kAnchorSlots = 8u;
 struct LiveSnapshot {
 	uint32_t boneCount = 0; int32_t rHandIdx = -1;
 	int64_t publishQpc = 0, periodQpc = 0, vehPublishQpc = 0, vehPeriodQpc = 0;
-	bool hasPrev = false, hasWeap = false, hasVeh = false, hasPrevVeh = false, isRootOnly = false;
+	bool hasPrev = false, hasWeap = false, hasVeh = false, hasPrevVeh = false, hasTrailer = false, hasPrevTrailer = false, isRootOnly = false;
 	float pedMaxD2 = 16.0f, vehMaxD2 = 16.0f;
 	rw::RwMatrix invBind[kMaxLocalLiveBones]{};
 	RigidPose prevNode[kMaxLocalLiveBones]{}, currNode[kMaxLocalLiveBones]{};
-	RigidPose prevVeh{}, currVeh{};
+	RigidPose prevVeh{}, currVeh{}, prevTrailer{}, currTrailer{};
 	FrameAnchor anchors[kAnchorSlots]{};
 };
 
 SkeletonReg g_reg{}; MotionReg g_mreg{};
-bool g_preSyncedPed = false, g_preSyncedVeh = false, g_preSyncedPedArticPending = false, g_preRenderRejected = false;
+bool g_preSyncedPed = false, g_preSyncedVeh = false, g_preSyncedPedArticPending = false, g_pendingArticValid = false, g_preRenderRejected = false;
 int64_t g_emaPedDtQpc = 0, g_emaVehDtQpc = 0;
 std::atomic<int64_t>  g_qpcFreq{ 0 }; // [Atomic: Any->Any] initialized once via QueryPerformanceFrequency
 std::atomic<uint32_t> g_seq{ 0u }; std::atomic<bool> g_active{ false };
@@ -262,6 +264,7 @@ inline void MatrixToRigidPose(const rw::RwMatrix &m, RigidPose &out) { MatrixToQ
 inline void RigidPoseToMatrix(const RigidPose &p, rw::RwMatrix &m) { RigidPoseToMatrixInternal(p.pos, p.quat, p.scale, p.flipped, m); }
 inline float MapSmoothAlphaPose(float rawA)
 {
+	if (!g_cfg.cameraPoseDelay) return 1.0f;
 	if (rawA <= 0.0f) return 0.0f;
 	return (rawA <= 1.0f) ? rawA : 1.0f;
 }
@@ -304,7 +307,7 @@ inline void StoreBoneTransposed3x4(const rw::RwMatrix &m, float *dst)
 
 inline const void *GetLocalPedClump()
 {
-	const uint8_t idx = *reinterpret_cast<const uint8_t *>(kPlayerInFocusAddr);
+	const uint8_t idx = *reinterpret_cast<const uint8_t *>(gta::kPlayerInFocus);
 	if (idx >= 2u) return nullptr;
 	const uint8_t *ped = *reinterpret_cast<const uint8_t *const *>(kPlayersArrayPedAddr + static_cast<size_t>(idx) * 0x190u);
 	return ped ? *reinterpret_cast<const void *const *>(ped + 0x18u) : nullptr;
@@ -318,18 +321,42 @@ inline const rw::RwFrame *GetLocalPedRootFrame()
 	return (fr->root && reinterpret_cast<uintptr_t>(fr->root) >= 0x10000u) ? fr->root : fr;
 }
 
-inline const rw::RwFrame *GetLocalVehRootFrame()
+inline const rw::RwFrame *GetLocalVehAndTrailerRoots(const rw::RwFrame **outTrailerRoot = nullptr)
 {
-	const uint8_t idx = *reinterpret_cast<const uint8_t *>(kPlayerInFocusAddr);
+	if (outTrailerRoot) *outTrailerRoot = nullptr;
+	const uint8_t idx = *reinterpret_cast<const uint8_t *>(gta::kPlayerInFocus);
 	if (idx >= 2u) return nullptr;
 	const uint8_t *ped = *reinterpret_cast<const uint8_t *const *>(kPlayersArrayPedAddr + static_cast<size_t>(idx) * 0x190u);
 	if (!ped) return nullptr;
 	const uint8_t *veh = static_cast<const uint8_t *>(ResolveLocalOrSurfVehicle(ped, nullptr));
 	if (!veh || reinterpret_cast<uintptr_t>(veh) < 0x10000u) return nullptr;
-	const auto *rwObj = *reinterpret_cast<const rw::RwObject *const *>(veh + 0x18u);
-	if (!rwObj || reinterpret_cast<uintptr_t>(rwObj) < 0x10000u || !rwObj->parent || reinterpret_cast<uintptr_t>(rwObj->parent) < 0x10000u) return nullptr;
-	const auto *fr = static_cast<const rw::RwFrame *>(rwObj->parent);
-	return (fr->root && reinterpret_cast<uintptr_t>(fr->root) >= 0x10000u) ? fr->root : fr;
+	auto rootOf = [](const uint8_t *e) -> const rw::RwFrame * {
+		const auto *rwObj = *reinterpret_cast<const rw::RwObject *const *>(e + 0x18u);
+		if (!rwObj || reinterpret_cast<uintptr_t>(rwObj) < 0x10000u || !rwObj->parent || reinterpret_cast<uintptr_t>(rwObj->parent) < 0x10000u) return nullptr;
+		const auto *fr = static_cast<const rw::RwFrame *>(rwObj->parent);
+		return (fr->root && reinterpret_cast<uintptr_t>(fr->root) >= 0x10000u) ? fr->root : fr;
+	};
+	const rw::RwFrame *vehRoot = rootOf(veh);
+	if (outTrailerRoot && vehRoot) {
+		if (const auto *linked = static_cast<const uint8_t *>(ResolveLinkedTrailerVehicle(veh))) {
+			const rw::RwFrame *tr = rootOf(linked);
+			if (tr && tr != vehRoot) *outTrailerRoot = tr;
+		}
+	}
+	return vehRoot;
+}
+
+inline const rw::RwFrame *GetLocalVehRootFrame() { return GetLocalVehAndTrailerRoots(nullptr); }
+
+inline bool IsFiniteRigidPose(const RigidPose &p, bool requireNonZeroScale) noexcept
+{
+	if (!isfinite(p.pos[0]) || !isfinite(p.pos[1]) || !isfinite(p.pos[2]) ||
+	    !isfinite(p.quat[0]) || !isfinite(p.quat[1]) || !isfinite(p.quat[2]) || !isfinite(p.quat[3]) ||
+	    !isfinite(p.scale[0]) || !isfinite(p.scale[1]) || !isfinite(p.scale[2]))
+		return false;
+	if (p.scale[0] >= 1e3f || p.scale[1] >= 1e3f || p.scale[2] >= 1e3f)
+		return false;
+	return !requireNonZeroScale || (p.scale[0] > 1e-3f && p.scale[1] > 1e-3f && p.scale[2] > 1e-3f);
 }
 
 bool SampleHierarchyWorldPoses(const SkeletonReg &reg, RigidPose *outNodes)
@@ -342,6 +369,9 @@ bool SampleHierarchyWorldPoses(const SkeletonReg &reg, RigidPose *outNodes)
 			? &reg.atomicFrame->ltm : fnGetLtm(const_cast<rw::RwFrame *>(reg.atomicFrame));
 		if (!ltm) return false;
 		atomicLtm = *ltm;
+		RigidPose atomicPose{};
+		MatrixToRigidPose(atomicLtm, atomicPose);
+		if (!IsFiniteRigidPose(atomicPose, true)) return false;
 	}
 	if (reg.noMats) {
 		if (!reg.hier->pNodeInfo) return false;
@@ -349,6 +379,7 @@ bool SampleHierarchyWorldPoses(const SkeletonReg &reg, RigidPose *outNodes)
 			const rw::RwFrame *nf = reg.hier->pNodeInfo[b].pFrame;
 			const rw::RwMatrix *ltm = nf ? fnGetLtm(const_cast<rw::RwFrame *>(nf)) : &atomicLtm;
 			MatrixToRigidPose(ltm ? *ltm : atomicLtm, outNodes[b]);
+			if (!IsFiniteRigidPose(outNodes[b], b == 0u)) return false;
 		}
 		return true;
 	}
@@ -362,6 +393,7 @@ bool SampleHierarchyWorldPoses(const SkeletonReg &reg, RigidPose *outNodes)
 		else
 			nodeWorld = mats[b];
 		MatrixToRigidPose(nodeWorld, outNodes[b]);
+		if (!IsFiniteRigidPose(outNodes[b], b == 0u)) return false;
 	}
 	return true;
 }
@@ -374,7 +406,7 @@ bool SampleFramePose(const rw::RwFrame *fr, RigidPose &out)
 		? &fr->ltm : fnGetLtm(const_cast<rw::RwFrame *>(fr));
 	if (!ltm) return false;
 	MatrixToRigidPose(*ltm, out);
-	return true;
+	return IsFiniteRigidPose(out, true);
 }
 
 inline void ResolvePrePubTime(int64_t &outPubQpc, int64_t &outPerQpc)
@@ -467,7 +499,8 @@ void AdvancePedSnapLocked(const RigidPose *nodes, uint32_t nBones, int64_t nowQp
 	MatchOccupantTravelLimit();
 }
 
-void AdvanceVehSnapLocked(const RigidPose &veh, int64_t nowQpc, int64_t perQpc, bool lockToCamPeriod = false, bool forceSnap = false)
+void AdvanceVehSnapLocked(const RigidPose &veh, int64_t nowQpc, int64_t perQpc, bool lockToCamPeriod = false,
+                          bool forceSnap = false, const RigidPose *trailer = nullptr, const rw::RwFrame *trailerRoot = nullptr)
 {
 	const int64_t qpcFreq = GetQpcFreq();
 	const int64_t dtQpc = (g_snap.vehPublishQpc > 0) ? (nowQpc - g_snap.vehPublishQpc) : 0;
@@ -488,6 +521,20 @@ void AdvanceVehSnapLocked(const RigidPose &veh, int64_t nowQpc, int64_t perQpc, 
 		: ((perQpc > 0 && g_emaVehDtQpc <= (basePer * 5LL) / 4LL) ? basePer : (std::max)(basePer, g_emaVehDtQpc));
 	g_snap.vehPeriodQpc = (std::min)((qpcFreq * (lockToCamPeriod ? 250LL : 35LL)) / 1000LL, effPer);
 	g_snap.vehMaxD2     = cont ? PoseMaxDistSqInternal((std::max)(dtQpc, g_snap.vehPeriodQpc), qpcFreq, 12.0f) : 144.0f;
+	if (trailer && trailerRoot) {
+		const bool sameTr = (g_mreg.lastLiveTrailerRoot == trailerRoot);
+		const bool trCont = cont && sameTr && g_snap.hasTrailer;
+		if (trCont && g_snap.hasPrevTrailer) InterpRigidPose(g_snap.prevTrailer, g_snap.currTrailer, prevT, g_snap.prevTrailer, g_snap.vehMaxD2);
+		else g_snap.prevTrailer = trCont ? g_snap.currTrailer : *trailer;
+		g_snap.hasPrevTrailer = trCont;
+		g_snap.currTrailer = *trailer;
+		g_snap.hasTrailer = true;
+		g_mreg.lastLiveTrailerRoot = trailerRoot;
+	} else {
+		g_snap.hasTrailer = false;
+		g_snap.hasPrevTrailer = false;
+		g_mreg.lastLiveTrailerRoot = nullptr;
+	}
 	MatchOccupantTravelLimit();
 }
 
@@ -531,7 +578,7 @@ bool RegisterLocalPedSkeleton(const void *clump, const rw::RpHAnimHierarchy *hie
 			}
 		} __except (EXCEPTION_EXECUTE_HANDLER) { g_reg.rHandIdx = -1; }
 		g_active.store(false, std::memory_order_relaxed);
-		g_reg.hasCapBones = false; g_reg.hasCapPedRoot = false; g_reg.hasLastRoot = false; g_reg.hasPrevCapRoot = false; g_preSyncedPedArticPending = false;
+		g_reg.hasCapBones = false; g_reg.hasCapPedRoot = false; g_reg.hasLastRoot = false; g_reg.hasPrevCapRoot = false; g_preSyncedPedArticPending = false; g_pendingArticValid = false;
 	}
 	const bool wantPrePub = !changed && !g_preSyncedPed && !g_preRenderRejected && mc::sim::IsSubtickEngineActive() && !IsLocalLivePosePendingExit() && g_active.load(std::memory_order_relaxed);
 	const bool wantArtic  = !changed && g_preSyncedPedArticPending && g_snap.boneCount == boneCount;
@@ -539,22 +586,31 @@ bool RegisterLocalPedSkeleton(const void *clump, const rw::RpHAnimHierarchy *hie
 	RigidPose rootPose{};
 	bool sampledNodes = false, sampledRoot = false;
 	if (!g_reg.hasCapBones || wantPrePub || wantArtic) {
-		__try {
-			sampledNodes = SampleHierarchyWorldPoses(g_reg, nodes);
-			if (sampledNodes) sampledRoot = SampleFramePose(GetLocalPedRootFrame(), rootPose);
-		} __except (EXCEPTION_EXECUTE_HANDLER) { sampledNodes = false; sampledRoot = false; }
+		__try { sampledNodes = SampleHierarchyWorldPoses(g_reg, nodes); }
+		__except (EXCEPTION_EXECUTE_HANDLER) { sampledNodes = false; }
+		if (sampledNodes) {
+			__try { sampledRoot = SampleFramePose(GetLocalPedRootFrame(), rootPose); }
+			__except (EXCEPTION_EXECUTE_HANDLER) { sampledRoot = false; }
+		}
 	}
 	if (sampledNodes) {
 		memcpy(g_reg.capBones, nodes, boneCount * sizeof(RigidPose)); g_reg.hasCapBones = true;
 		if (sampledRoot) { g_reg.lastRoot = rootPose; g_reg.hasLastRoot = true; }
+		if (frameId != 0u) {
+			LocalBonePose liveBones[kMaxLocalLiveBones]{};
+			for (uint32_t i = 0; i < boneCount; ++i) {
+				memcpy(liveBones[i].pos, nodes[i].pos, 12u);
+				memcpy(liveBones[i].quat, nodes[i].quat, 16u);
+			}
+			MotionTracker::Instance().RefreshLocalPedBones(frameId, liveBones, boneCount, g_reg.rHandIdx);
+		}
 		if (wantArtic) {
-			// Preserve prevNode, publishQpc, and periodQpc from PublishLocalPedRootPreRender so the root trajectory
-			// stays 100% C0-continuous (advancing prevNode without shifting publishQpc teleported the ped forward by
-			// aT*(1-aT)*(B-A) every origIdle frame). Only refresh currNode's articulated bone poses and invBind.
-			const uint32_t s = SeqlockWriteBegin();
-			memcpy(g_snap.currNode, nodes, boneCount * sizeof(RigidPose));
-			memcpy(g_snap.invBind, g_reg.invBind, boneCount * sizeof(rw::RwMatrix));
-			SeqlockWriteEnd(s);
+			// Do not overwrite g_snap.currNode in-place mid-interval: CPed::Render runs 4-6 ms after
+			// GuardPreRenderWater (alpha ~0.7-0.9), so replacing currNode teleports the displayed pose
+			// instantaneously by alpha * (nodes - currNode) on every origIdle frame at SimHz < PedTick (#429).
+			// Retain the articulated capture in g_reg.capBones so the next subtick PublishLocalLivePose
+			// (or next PreRender via g_pendingArticValid if no subtick runs) advances with exact C0 continuity.
+			g_pendingArticValid = true;
 			g_preSyncedPedArticPending = false;
 		} else if (wantPrePub) {
 			int64_t pubQpc = 0, perQpc = 0; ResolvePrePubTime(pubQpc, perQpc);
@@ -567,18 +623,24 @@ bool RegisterLocalPedSkeleton(const void *clump, const rw::RpHAnimHierarchy *hie
 	return true;
 }
 
-void BeginLocalLiveMotionFrame(const rw::RwFrame *localVehRoot)
+void BeginLocalLiveMotionFrame(const rw::RwFrame *localVehRoot, const rw::RwFrame *localTrailerRoot)
 {
 	if (g_reg.hasCapBones && g_reg.boneCount > 0u) { memcpy(g_reg.prevCapRootPos, g_reg.capBones[0].pos, 12u); g_reg.hasPrevCapRoot = true; }
 	else if (g_reg.hasCapPedRoot) { memcpy(g_reg.prevCapRootPos, g_reg.capPedRoot.pos, 12u); g_reg.hasPrevCapRoot = true; }
 	else g_reg.hasPrevCapRoot = false;
-	g_mreg.vehRoot = localVehRoot; g_mreg.attachCount = 0; g_mreg.vehCount = 0; g_mreg.hasCapVeh = false; g_reg.hasCapBones = false; g_reg.hasCapPedRoot = false;
+	g_mreg.vehRoot = localVehRoot; g_mreg.trailerRoot = localTrailerRoot;
+	g_mreg.attachCount = 0; g_mreg.vehCount = 0; g_mreg.trailerCount = 0;
+	g_mreg.hasCapVeh = false; g_mreg.hasCapTrailer = false; g_reg.hasCapBones = false; g_reg.hasCapPedRoot = false;
 	RefreshLocalVehOccupants(localVehRoot);
 	if (localVehRoot) { __try { g_mreg.hasCapVeh = SampleFramePose(localVehRoot, g_mreg.capVeh); } __except (EXCEPTION_EXECUTE_HANDLER) { g_mreg.hasCapVeh = false; } }
-	if (!g_preSyncedVeh && !g_preRenderRejected && g_mreg.hasCapVeh && mc::sim::IsSubtickEngineActive() && !IsLocalLivePosePendingExit() && g_active.load(std::memory_order_relaxed)) {
+	if (localTrailerRoot) { __try { g_mreg.hasCapTrailer = SampleFramePose(localTrailerRoot, g_mreg.capTrailer); } __except (EXCEPTION_EXECUTE_HANDLER) { g_mreg.hasCapTrailer = false; } }
+	if (!g_preSyncedVeh && !g_preRenderRejected && g_mreg.hasCapVeh && mc::sim::IsSubtickEngineActive() &&
+	    !IsLocalLivePosePendingExit() && g_active.load(std::memory_order_relaxed) &&
+	    mc::input::Camera1000Hz::Instance().LastSubAcceptedPublishQpc() > 0) {
 		int64_t pubQpc = 0, perQpc = 0; ResolvePrePubTime(pubQpc, perQpc);
 		const uint32_t s = SeqlockWriteBegin();
-		AdvanceVehSnapLocked(g_mreg.capVeh, pubQpc, perQpc, perQpc > 0);
+		AdvanceVehSnapLocked(g_mreg.capVeh, pubQpc, perQpc, perQpc > 0, false,
+		                     g_mreg.hasCapTrailer ? &g_mreg.capTrailer : nullptr, g_mreg.trailerRoot);
 		SeqlockWriteEnd(s);
 		g_preSyncedVeh = true;
 	}
@@ -588,7 +650,8 @@ void BeginLocalLiveMotionFrame(const rw::RwFrame *localVehRoot)
 		if (g_reg.hasCapPedRoot) {
 			g_reg.lastRoot = g_reg.capPedRoot; g_reg.hasLastRoot = true;
 			if (!g_preSyncedPed && !g_preRenderRejected && mc::sim::IsSubtickEngineActive() &&
-			    !IsLocalLivePosePendingExit() && g_active.load(std::memory_order_relaxed)) {
+			    !IsLocalLivePosePendingExit() && g_active.load(std::memory_order_relaxed) &&
+			    mc::input::Camera1000Hz::Instance().LastSubAcceptedPublishQpc() > 0) {
 				int64_t pubQpc = 0, perQpc = 0; ResolvePrePubTime(pubQpc, perQpc);
 				const uint32_t s = SeqlockWriteBegin();
 				AdvancePedSnapLocked(&g_reg.capPedRoot, 1u, pubQpc, perQpc, perQpc > 0, false, true);
@@ -603,24 +666,39 @@ bool SampleLocalPedBonesForFrame(LocalBonePose *outBones, uint32_t &outCount, in
 {
 	outCount = 0u; outRHandIdx = g_reg.rHandIdx;
 	if (!outBones || !g_reg.clump || !g_reg.hier || g_reg.boneCount == 0u || g_reg.boneCount > kMaxLocalLiveBones) return false;
+	// Sample into a scratch buffer without setting g_reg.hasCapBones: BeginFrameIfNeeded runs before CPed::Render
+	// updates RpHAnimHierarchy, so RegisterLocalPedSkeleton must still capture fresh post-CPed::Render bones (#429).
+	RigidPose tmpNodes[kMaxLocalLiveBones]{};
 	bool ok = false;
-	__try { if (GetLocalPedClump() == g_reg.clump) ok = SampleHierarchyWorldPoses(g_reg, g_reg.capBones); }
+	__try { if (GetLocalPedClump() == g_reg.clump) ok = SampleHierarchyWorldPoses(g_reg, tmpNodes); }
 	__except (EXCEPTION_EXECUTE_HANDLER) { ok = false; }
 	if (!ok) return false;
-	g_reg.hasCapBones = true; outCount = g_reg.boneCount;
+	outCount = g_reg.boneCount;
 	for (uint32_t i = 0; i < g_reg.boneCount; ++i) {
-		memcpy(outBones[i].pos, g_reg.capBones[i].pos, 12u); memcpy(outBones[i].quat, g_reg.capBones[i].quat, 16u);
+		memcpy(outBones[i].pos, tmpNodes[i].pos, 12u); memcpy(outBones[i].quat, tmpNodes[i].quat, 16u);
 	}
 	return true;
 }
 
-void RecordLocalAttachMotionId(uint32_t motionId, uint32_t boneIdx)
+void RecordLocalAttachMotionId(uint32_t motionId, uint32_t boneIdx, const LocalBonePose *matchedBone)
 {
 	if (motionId == 0u || boneIdx >= kMaxLocalLiveBones || g_mreg.attachCount >= kMaxLocalMotionSlots) return;
 	for (uint32_t i = 0; i < g_mreg.attachCount; ++i)
 		if (g_mreg.attachIds[i] == motionId) return;
-	g_mreg.attachIds[g_mreg.attachCount] = motionId;
-	g_mreg.attachBone[g_mreg.attachCount++] = static_cast<uint8_t>(boneIdx);
+	const uint32_t slot = g_mreg.attachCount++;
+	g_mreg.attachIds[slot] = motionId;
+	g_mreg.attachBone[slot] = static_cast<uint8_t>(boneIdx);
+	if (matchedBone) {
+		RigidPose bp{};
+		memcpy(bp.pos, matchedBone->pos, 12u);
+		memcpy(bp.quat, matchedBone->quat, 16u);
+		bp.scale[0] = bp.scale[1] = bp.scale[2] = 1.0f;
+		bp.flipped = false;
+		g_mreg.attachCapBone[slot] = bp;
+		g_mreg.attachHasCapBone[slot] = true;
+	} else {
+		g_mreg.attachHasCapBone[slot] = false;
+	}
 }
 
 void RecordLocalWeaponMotionId(uint32_t motionId)
@@ -634,6 +712,14 @@ void RecordLocalVehicleMotionId(uint32_t motionId)
 	for (uint32_t i = 0; i < g_mreg.vehCount; ++i)
 		if (g_mreg.vehIds[i] == motionId) return;
 	g_mreg.vehIds[g_mreg.vehCount++] = motionId;
+}
+
+void RecordLocalTrailerMotionId(uint32_t motionId)
+{
+	if (motionId == 0u || g_mreg.trailerCount >= kMaxLocalTrailerSlots) return;
+	for (uint32_t i = 0; i < g_mreg.trailerCount; ++i)
+		if (g_mreg.trailerIds[i] == motionId) return;
+	g_mreg.trailerIds[g_mreg.trailerCount++] = motionId;
 }
 
 bool IsLocalVehicleMotionId(uint32_t motionId)
@@ -673,12 +759,16 @@ void SyncLocalLivePoseFrameSeq(uint32_t frameSeq, int64_t overridePubQpc, int64_
 	const int64_t nowQpc = (overridePubQpc > 0) ? overridePubQpc : QpcNow();
 	const uint32_t s = SeqlockWriteBegin();
 	FrameAnchor &anc = g_snap.anchors[frameSeq & (kAnchorSlots - 1u)];
-	anc.frameSeq = frameSeq; anc.capQpc = nowQpc; anc.hasAttach = false; anc.attachBoneCount = 0u; anc.attachCount = 0u; anc.hasVeh = false; anc.vehCount = 0u; anc.hasPed = false; anc.pedBoneCount = 0u;
+	anc.frameSeq = frameSeq; anc.capQpc = nowQpc; anc.hasAttach = false; anc.attachBoneCount = 0u; anc.attachCount = 0u; anc.hasVeh = false; anc.vehCount = 0u; anc.hasTrailer = false; anc.trailerCount = 0u; anc.hasPed = false; anc.pedBoneCount = 0u;
 	if (subAct && !prePed && hasCurNodes) {
 		if (hasSkinReg)
 			AdvancePedSnapLocked(curNodes, g_reg.boneCount, nowQpc, overridePeriodQpc, overridePubQpc > 0 && overridePeriodQpc > 0, forceSnap, false);
 		else
 			AdvancePedSnapLocked(curNodes, 1u, nowQpc, overridePeriodQpc, overridePubQpc > 0 && overridePeriodQpc > 0, forceSnap, true);
+	}
+	if (!g_reg.hasCapBones && hasSkinReg) {
+		__try { if (GetLocalPedClump() == g_reg.clump) g_reg.hasCapBones = SampleHierarchyWorldPoses(g_reg, g_reg.capBones); }
+		__except (EXCEPTION_EXECUTE_HANDLER) { g_reg.hasCapBones = false; }
 	}
 	const bool hasCapSkin = g_reg.hasCapBones && g_reg.boneCount > 0u && g_reg.boneCount <= kMaxLocalLiveBones;
 	const bool hasCapRoot = !hasCapSkin && g_reg.hasCapPedRoot;
@@ -698,11 +788,20 @@ void SyncLocalLivePoseFrameSeq(uint32_t frameSeq, int64_t overridePubQpc, int64_
 		for (uint32_t i = 0; i < g_mreg.attachCount; ++i) {
 			const uint8_t b = g_mreg.attachBone[i];
 			if (b >= capBoneCnt) continue;
+			const RigidPose &capPose = g_mreg.attachHasCapBone[i] ? g_mreg.attachCapBone[i] : capBonesPtr[b];
 			uint32_t gIdx = anc.attachBoneCount;
-			for (uint32_t g = 0; g < anc.attachBoneCount; ++g) if (anc.attachBoneIdx[g] == b) { gIdx = g; break; }
+			for (uint32_t g = 0; g < anc.attachBoneCount; ++g) {
+				if (anc.attachBoneIdx[g] != b) continue;
+				const float dx = capPose.pos[0] - anc.capAttachBone[g].pos[0];
+				const float dy = capPose.pos[1] - anc.capAttachBone[g].pos[1];
+				const float dz = capPose.pos[2] - anc.capAttachBone[g].pos[2];
+				const float qd = fabsf(capPose.quat[0] * anc.capAttachBone[g].quat[0] + capPose.quat[1] * anc.capAttachBone[g].quat[1] +
+				                       capPose.quat[2] * anc.capAttachBone[g].quat[2] + capPose.quat[3] * anc.capAttachBone[g].quat[3]);
+				if (dx * dx + dy * dy + dz * dz <= 1e-4f && qd >= 0.9999f) { gIdx = g; break; }
+			}
 			if (gIdx == anc.attachBoneCount) {
 				if (anc.attachBoneCount >= kMaxLocalAttachBones) continue;
-				anc.attachBoneIdx[gIdx] = b; anc.capAttachBone[gIdx] = capBonesPtr[b]; ++anc.attachBoneCount;
+				anc.attachBoneIdx[gIdx] = b; anc.capAttachBone[gIdx] = capPose; ++anc.attachBoneCount;
 			}
 			anc.attachIds[anc.attachCount] = g_mreg.attachIds[i]; anc.attachGroup[anc.attachCount++] = static_cast<uint8_t>(gIdx);
 		}
@@ -713,10 +812,17 @@ void SyncLocalLivePoseFrameSeq(uint32_t frameSeq, int64_t overridePubQpc, int64_
 		anc.capVeh = g_mreg.capVeh; anc.vehCount = g_mreg.vehCount;
 		memcpy(anc.vehIds, g_mreg.vehIds, g_mreg.vehCount * sizeof(uint32_t));
 		anc.hasVeh = true;
+		const bool hasTr = g_mreg.hasCapTrailer && g_mreg.trailerRoot && g_mreg.trailerCount > 0u;
+		if (hasTr) {
+			anc.capTrailer = g_mreg.capTrailer; anc.trailerCount = g_mreg.trailerCount;
+			memcpy(anc.trailerIds, g_mreg.trailerIds, g_mreg.trailerCount * sizeof(uint32_t));
+			anc.hasTrailer = true;
+		}
 		if ((subAct && (!preVeh || forceSnap)) || seedDormant)
-			AdvanceVehSnapLocked(g_mreg.capVeh, nowQpc, overridePeriodQpc, overridePubQpc > 0 && overridePeriodQpc > 0, forceSnap);
+			AdvanceVehSnapLocked(g_mreg.capVeh, nowQpc, overridePeriodQpc, overridePubQpc > 0 && overridePeriodQpc > 0, forceSnap,
+			                     hasTr ? &g_mreg.capTrailer : nullptr, hasTr ? g_mreg.trailerRoot : nullptr);
 		AtomicMaxU32(g_stVehSlotsMax, g_mreg.vehCount);
-	} else { g_snap.hasVeh = false; }
+	} else { g_snap.hasVeh = false; g_snap.hasTrailer = false; g_snap.hasPrevTrailer = false; g_mreg.lastLiveTrailerRoot = nullptr; }
 	SeqlockWriteEnd(s);
 	if (subAct) g_stOrigSyncs.fetch_add(1u, std::memory_order_relaxed);
 }
@@ -724,16 +830,16 @@ void SyncLocalLivePoseFrameSeq(uint32_t frameSeq, int64_t overridePubQpc, int64_
 void PublishLocalLivePose(int64_t periodQpc, bool isSubtick, int64_t overridePubQpc, bool isPreRender, bool forceSnap)
 {
 	const int64_t qpcFreq = GetQpcFreq();
-	g_preSyncedPed = false; g_preSyncedVeh = false; g_preSyncedPedArticPending = false; g_preRenderRejected = false;
+	g_preSyncedPed = false; g_preSyncedVeh = false; g_preSyncedPedArticPending = false; g_pendingArticValid = false; g_preRenderRejected = false;
 	if (!mc::sim::IsSubtickEngineActive()) {
 		g_active.store(false, std::memory_order_release);
 		return;
 	}
 	const bool hasSkinReg = HasSkinSkeletonReg();
 	RigidPose tmpNodes[kMaxLocalLiveBones]{};
-	RigidPose tmpVeh{}, tmpRoot{};
+	RigidPose tmpVeh{}, tmpTrailer{}, tmpRoot{};
 	const uint32_t nBones = hasSkinReg ? g_reg.boneCount : 1u;
-	bool      okPed  = false, okVeh = false, okRoot = false;
+	bool      okPed  = false, okVeh = false, okTrailer = false, okRoot = false;
 	__try {
 		if (hasSkinReg) {
 			if (GetLocalPedClump() == g_reg.clump) {
@@ -748,8 +854,17 @@ void PublishLocalLivePose(int64_t periodQpc, bool isSubtick, int64_t overridePub
 		okPed = false; okRoot = false;
 	}
 	if (g_mreg.hasCapVeh && g_mreg.vehRoot && g_mreg.vehCount > 0u) {
-		__try { okVeh = SampleFramePose(g_mreg.vehRoot, tmpVeh); }
-		__except (EXCEPTION_EXECUTE_HANDLER) { okVeh = false; }
+		__try {
+			const bool gta = mc::IsGta10US();
+			const rw::RwFrame *liveTr = nullptr;
+			const rw::RwFrame *liveV = gta ? GetLocalVehAndTrailerRoots(&liveTr) : g_mreg.vehRoot;
+			if (!gta || liveV == g_mreg.vehRoot) {
+				okVeh = SampleFramePose(g_mreg.vehRoot, tmpVeh);
+				if (okVeh && g_mreg.hasCapTrailer && g_mreg.trailerRoot && g_mreg.trailerCount > 0u &&
+				    (!gta || liveTr == g_mreg.trailerRoot))
+					okTrailer = SampleFramePose(g_mreg.trailerRoot, tmpTrailer);
+			}
+		} __except (EXCEPTION_EXECUTE_HANDLER) { okVeh = false; okTrailer = false; }
 	}
 	if (!okPed && !okVeh) return;
 	if (okRoot) { g_reg.lastRoot = tmpRoot; g_reg.hasLastRoot = true; }
@@ -760,10 +875,9 @@ void PublishLocalLivePose(int64_t periodQpc, bool isSubtick, int64_t overridePub
 	const uint32_t s = SeqlockWriteBegin();
 	if (okPed) {
 		AdvancePedSnapLocked(tmpNodes, nBones, nowQpc, usePer, camLocked, forceSnap, !hasSkinReg);
-		g_snap.hasWeap = ((hasSkinReg ? g_reg.hasCapBones : g_reg.hasCapPedRoot) && g_mreg.attachCount > 0u);
 	}
-	if (okVeh) AdvanceVehSnapLocked(tmpVeh, nowQpc, usePer, camLocked, forceSnap);
-	else g_snap.hasVeh = false;
+	if (okVeh) AdvanceVehSnapLocked(tmpVeh, nowQpc, usePer, camLocked, forceSnap, okTrailer ? &tmpTrailer : nullptr, okTrailer ? g_mreg.trailerRoot : nullptr);
+	else { g_snap.hasVeh = false; g_snap.hasTrailer = false; g_snap.hasPrevTrailer = false; g_mreg.lastLiveTrailerRoot = nullptr; }
 	SeqlockWriteEnd(s);
 	if (isPreRender) { g_preSyncedPed = okPed; g_preSyncedVeh = okVeh; }
 
@@ -780,13 +894,18 @@ void PublishLocalVehPosePreRender(int64_t periodQpc, int64_t pubQpc, bool forceS
 	if (periodQpc <= 0 || pubQpc <= 0 || !mc::sim::IsSubtickEngineActive() || IsLocalLivePosePendingExit() ||
 	    !g_active.load(std::memory_order_relaxed) || !g_mreg.hasCapVeh || !g_mreg.vehRoot || g_mreg.vehCount == 0u)
 		return;
-	RigidPose tmpVeh{}; bool okVeh = false;
+	RigidPose tmpVeh{}, tmpTrailer{}; bool okVeh = false, okTrailer = false;
 	__try {
-		if (GetLocalVehRootFrame() == g_mreg.vehRoot) okVeh = SampleFramePose(g_mreg.vehRoot, tmpVeh);
-	} __except (EXCEPTION_EXECUTE_HANDLER) { okVeh = false; }
+		const rw::RwFrame *liveTr = nullptr;
+		if (GetLocalVehAndTrailerRoots(&liveTr) == g_mreg.vehRoot) {
+			okVeh = SampleFramePose(g_mreg.vehRoot, tmpVeh);
+			if (okVeh && g_mreg.hasCapTrailer && g_mreg.trailerRoot && g_mreg.trailerCount > 0u && liveTr == g_mreg.trailerRoot)
+				okTrailer = SampleFramePose(g_mreg.trailerRoot, tmpTrailer);
+		}
+	} __except (EXCEPTION_EXECUTE_HANDLER) { okVeh = false; okTrailer = false; }
 	if (!okVeh) return;
 	const uint32_t s = SeqlockWriteBegin();
-	AdvanceVehSnapLocked(tmpVeh, pubQpc, periodQpc, true, forceSnap);
+	AdvanceVehSnapLocked(tmpVeh, pubQpc, periodQpc, true, forceSnap, okTrailer ? &tmpTrailer : nullptr, okTrailer ? g_mreg.trailerRoot : nullptr);
 	SeqlockWriteEnd(s);
 	g_preSyncedVeh = true;
 }
@@ -818,17 +937,19 @@ void PublishLocalPedRootPreRender(int64_t periodQpc, int64_t pubQpc, bool forceS
 		g_reg.lastRoot = newRoot; g_preSyncedPed = true;
 		return;
 	}
+	const uint32_t nBones = g_reg.boneCount;
+	const RigidPose *baseNodes = (g_pendingArticValid && g_reg.hasCapBones && g_reg.boneCount == nBones)
+		? g_reg.capBones : g_snap.currNode;
 	float dQ[4]{}; QuatMulConjB(newRoot.quat, g_reg.lastRoot.quat, dQ);
 	RigidPose tmpNodes[kMaxLocalLiveBones]{};
-	const uint32_t nBones = g_reg.boneCount;
 	for (uint32_t b = 0; b < nBones; ++b) {
-		tmpNodes[b] = g_snap.currNode[b];
+		tmpNodes[b] = baseNodes[b];
 		TransformPoseByRootDeltaInternal(g_reg.lastRoot.pos, newRoot.pos, dQ, tmpNodes[b].pos, tmpNodes[b].quat);
 	}
 	const uint32_t s = SeqlockWriteBegin();
 	AdvancePedSnapLocked(tmpNodes, nBones, pubQpc, periodQpc, true, forceSnap, false);
 	SeqlockWriteEnd(s);
-	g_reg.lastRoot = newRoot; g_preSyncedPed = true; g_preSyncedPedArticPending = true;
+	g_reg.lastRoot = newRoot; g_preSyncedPed = true; g_preSyncedPedArticPending = true; g_pendingArticValid = false;
 }
 
 void DeactivateLocalLivePose()
@@ -836,10 +957,10 @@ void DeactivateLocalLivePose()
 	g_exitFrameSeq.store(0u, std::memory_order_release);
 	g_active.store(false, std::memory_order_release);
 	g_rtTrackGen.fetch_add(1u, std::memory_order_release);
-	g_preSyncedPed = false; g_preSyncedVeh = false; g_preSyncedPedArticPending = false; g_preRenderRejected = false; g_emaPedDtQpc = 0; g_emaVehDtQpc = 0;
+	g_preSyncedPed = false; g_preSyncedVeh = false; g_preSyncedPedArticPending = false; g_pendingArticValid = false; g_preRenderRejected = false; g_emaPedDtQpc = 0; g_emaVehDtQpc = 0;
 	const uint32_t s = SeqlockWriteBegin();
 	g_snap.publishQpc = 0; g_snap.vehPublishQpc = 0; g_snap.vehPeriodQpc = 0;
-	g_snap.hasPrev = false; g_snap.hasPrevVeh = false; g_snap.pedMaxD2 = 16.0f; g_snap.vehMaxD2 = 16.0f;
+	g_snap.hasPrev = false; g_snap.hasPrevVeh = false; g_snap.hasPrevTrailer = false; g_snap.pedMaxD2 = 16.0f; g_snap.vehMaxD2 = 16.0f;
 	SeqlockWriteEnd(s);
 }
 
@@ -898,12 +1019,22 @@ void HandoffLocalLivePoseOnExit(int64_t evalQpc, uint32_t exitFrameSeq)
 			QuatMulConjB(disp.quat, g_mreg.capVeh.quat, bq);
 			for (uint32_t i = 0; i < g_mreg.vehCount; ++i)
 				mt.OverrideDeltaForExitHandoff(g_mreg.vehIds[i], negD, bq);
+			if (g_mreg.hasCapTrailer && g_mreg.trailerCount > 0u && g_snap.hasTrailer) {
+				RigidPose trDisp{};
+				if (g_snap.hasPrevTrailer) InterpRigidPose(g_snap.prevTrailer, g_snap.currTrailer, alpha, trDisp, g_snap.vehMaxD2);
+				else trDisp = g_snap.currTrailer;
+				const float trNegD[3] = { trDisp.pos[0] - g_mreg.capTrailer.pos[0], trDisp.pos[1] - g_mreg.capTrailer.pos[1], trDisp.pos[2] - g_mreg.capTrailer.pos[2] };
+				float trBq[4]{};
+				QuatMulConjB(trDisp.quat, g_mreg.capTrailer.quat, trBq);
+				for (uint32_t i = 0; i < g_mreg.trailerCount; ++i)
+					mt.OverrideDeltaForExitHandoff(g_mreg.trailerIds[i], trNegD, trBq);
+			}
 		}
 		const bool hasCapSkin = g_reg.hasCapBones && g_reg.boneCount > 0u;
 		const bool hasCapRoot = !hasCapSkin && g_reg.hasCapPedRoot;
 		const uint32_t capCnt = hasCapSkin ? g_reg.boneCount : (hasCapRoot ? 1u : 0u);
 		const RigidPose *capPtr = hasCapSkin ? g_reg.capBones : (hasCapRoot ? &g_reg.capPedRoot : nullptr);
-		if (capPtr && capCnt > 0u && g_mreg.attachCount > 0u && g_snap.hasWeap &&
+		if (capPtr && capCnt > 0u && g_mreg.attachCount > 0u && g_snap.boneCount > 0u &&
 		    g_snap.periodQpc > 0 && g_snap.publishQpc > 0 && (nowQpc - g_snap.publishQpc) < (qpcFreq / 5LL)) {
 			const float alpha = MapSmoothAlphaPose(static_cast<float>(static_cast<double>(nowQpc - g_snap.publishQpc) / static_cast<double>(g_snap.periodQpc)));
 			for (uint32_t i = 0; i < g_mreg.attachCount; ++i) {
@@ -912,8 +1043,9 @@ void HandoffLocalLivePoseOnExit(int64_t evalQpc, uint32_t exitFrameSeq)
 				RigidPose disp{};
 				if (g_snap.hasPrev) InterpRigidPose(g_snap.prevNode[bi], g_snap.currNode[bi], alpha, disp);
 				else disp = g_snap.currNode[bi];
-				const float negD[3] = { disp.pos[0] - capPtr[bi].pos[0], disp.pos[1] - capPtr[bi].pos[1], disp.pos[2] - capPtr[bi].pos[2] };
-				float bq[4]{}; QuatMulConjB(disp.quat, capPtr[bi].quat, bq);
+				const RigidPose &cap = g_mreg.attachHasCapBone[i] ? g_mreg.attachCapBone[i] : capPtr[bi];
+				const float negD[3] = { disp.pos[0] - cap.pos[0], disp.pos[1] - cap.pos[1], disp.pos[2] - cap.pos[2] };
+				float bq[4]{}; QuatMulConjB(disp.quat, cap.quat, bq);
 				mt.OverrideDeltaForExitHandoff(g_mreg.attachIds[i], negD, bq);
 			}
 		}
@@ -921,7 +1053,7 @@ void HandoffLocalLivePoseOnExit(int64_t evalQpc, uint32_t exitFrameSeq)
 	if (exitFrameSeq != 0u && g_active.load(std::memory_order_acquire)) {
 		// Defer deactivation until RenderThread advances to exitFrameSeq so Replay frames of the preceding
 		// frameSeq never snap vehicle/ped backwards before SubmitSlot publishes the handoff frame.
-		g_preSyncedPed = false; g_preSyncedVeh = false; g_preSyncedPedArticPending = false; g_preRenderRejected = false;
+		g_preSyncedPed = false; g_preSyncedVeh = false; g_preSyncedPedArticPending = false; g_pendingArticValid = false; g_preRenderRejected = false;
 		g_exitFrameSeq.store(exitFrameSeq, std::memory_order_release);
 		return;
 	}
@@ -933,13 +1065,13 @@ void ResetLocalLivePose()
 	g_exitFrameSeq.store(0u, std::memory_order_release);
 	g_active.store(false, std::memory_order_relaxed);
 	g_rtTrackGen.fetch_add(1u, std::memory_order_release);
-	g_preSyncedPed = false; g_preSyncedVeh = false; g_preSyncedPedArticPending = false; g_preRenderRejected = false;
+	g_preSyncedPed = false; g_preSyncedVeh = false; g_preSyncedPedArticPending = false; g_pendingArticValid = false; g_preRenderRejected = false;
 	g_reg.clump = nullptr; g_reg.hier = nullptr; g_reg.boneCount = 0; g_reg.hasCapBones = false; g_reg.hasCapPedRoot = false; g_reg.hasLastRoot = false; g_reg.hasPrevCapRoot = false;
-	g_mreg.vehRoot = nullptr; g_mreg.hasCapVeh = false; g_mreg.attachCount = 0; g_mreg.vehCount = 0;
+	g_mreg.vehRoot = nullptr; g_mreg.trailerRoot = nullptr; g_mreg.lastLiveTrailerRoot = nullptr; g_mreg.hasCapVeh = false; g_mreg.hasCapTrailer = false; g_mreg.attachCount = 0; g_mreg.vehCount = 0; g_mreg.trailerCount = 0;
 	RefreshLocalVehOccupants(nullptr);
 	const uint32_t s = SeqlockWriteBegin();
-	g_snap.boneCount = 0; g_snap.publishQpc = 0; g_snap.vehPublishQpc = 0; g_snap.hasPrev = false; g_snap.hasWeap = false; g_snap.hasVeh = false; g_snap.isRootOnly = false;
-	for (auto &a : g_snap.anchors) { a.frameSeq = 0; a.hasAttach = false; a.hasVeh = false; a.hasPed = false; a.pedBoneCount = 0u; }
+	g_snap.boneCount = 0; g_snap.publishQpc = 0; g_snap.vehPublishQpc = 0; g_snap.hasPrev = false; g_snap.hasWeap = false; g_snap.hasVeh = false; g_snap.hasTrailer = false; g_snap.hasPrevTrailer = false; g_snap.isRootOnly = false;
+	for (auto &a : g_snap.anchors) { a.frameSeq = 0; a.hasAttach = false; a.hasVeh = false; a.hasTrailer = false; a.hasPed = false; a.pedBoneCount = 0u; }
 	SeqlockWriteEnd(s);
 }
 
@@ -1100,8 +1232,8 @@ bool ReadLocalAttachLiveDeltas(uint32_t frameSeq, LiveAttachBatch &outBatch, int
 	if (!LatchRtSnap(nowQpc)) return false;
 	const FrameAnchor &anc = g_rtSnap.anchors[frameSeq & (kAnchorSlots - 1u)];
 	if (anc.frameSeq != frameSeq) { if (g_rtSnap.hasWeap) g_stWeapSeqMiss.fetch_add(1u, std::memory_order_relaxed); return false; }
-	if (!g_rtSnap.hasWeap || !anc.hasAttach || anc.attachBoneCount == 0u || anc.attachBoneCount > kMaxLocalAttachBones ||
-	    anc.attachCount == 0u || anc.attachCount > kMaxLocalMotionSlots) return false;
+	if (!anc.hasAttach || anc.attachBoneCount == 0u || anc.attachBoneCount > kMaxLocalAttachBones ||
+	    anc.attachCount == 0u || anc.attachCount > kMaxLocalMotionSlots || g_rtSnap.boneCount == 0u) return false;
 	const int64_t pubQpc = g_rtSnap.publishQpc, perQpc = g_rtSnap.periodQpc;
 	if (!RtPoseUsable(nowQpc, pubQpc)) return false;
 	const float alpha = (!mc::input::Camera1000Hz::Instance().LastRtSnapped() && g_rtSnap.hasPrev && perQpc > 0)
@@ -1191,6 +1323,32 @@ bool EvalRtVehDelta(uint32_t frameSeq, LiveRigidDelta &outDelta, int64_t nowQpc,
 
 bool ReadLocalVehicleLiveDelta(uint32_t frameSeq, uint32_t *outIds, uint32_t &outCount, LiveRigidDelta &outDelta, int64_t nowQpc) { return outIds && EvalRtVehDelta(frameSeq, outDelta, nowQpc, outIds, &outCount); }
 bool ReadLocalVehicleLiveDeltaOnly(uint32_t frameSeq, LiveRigidDelta &outDelta, int64_t nowQpc) { return EvalRtVehDelta(frameSeq, outDelta, nowQpc, nullptr, nullptr); }
+
+bool ReadLocalTrailerLiveDelta(uint32_t frameSeq, uint32_t *outIds, uint32_t &outCount, LiveRigidDelta &outDelta, int64_t nowQpc)
+{
+	outCount = 0u;
+	if (!outIds || frameSeq == 0u || !HasLocalLivePose() || !IsFrameSeqLiveAllowed(frameSeq)) return false;
+	EnsureQpcFreq();
+	if (!LatchRtSnap(nowQpc) || !g_rtSnap.hasTrailer) return false;
+	const FrameAnchor &anc = g_rtSnap.anchors[frameSeq & (kAnchorSlots - 1u)];
+	if (anc.frameSeq != frameSeq || !anc.hasTrailer || anc.trailerCount == 0u || anc.trailerCount > kMaxLocalTrailerSlots) return false;
+	const int64_t pubQpc = g_rtSnap.vehPublishQpc, perQpc = (g_rtSnap.vehPeriodQpc > 0) ? g_rtSnap.vehPeriodQpc : g_rtSnap.periodQpc;
+	if (!RtPoseUsable(nowQpc, pubQpc) || mc::input::Camera1000Hz::Instance().LastRtSnapFallback()) return false;
+	const bool snapped = mc::input::Camera1000Hz::Instance().LastRtSnapped();
+	const float alpha = (!snapped && g_rtSnap.hasPrevTrailer && perQpc > 0)
+		? MapSmoothAlphaPose(static_cast<float>(static_cast<double>(nowQpc - pubQpc) / static_cast<double>(perQpc))) : 1.0f;
+	RigidPose live{};
+	if (g_rtSnap.hasPrevTrailer && fabsf(alpha - 1.0f) > 1e-4f)
+		InterpRigidPose(g_rtSnap.prevTrailer, g_rtSnap.currTrailer, alpha, live, g_rtSnap.vehMaxD2);
+	else
+		live = g_rtSnap.currTrailer;
+	memcpy(outIds, anc.trailerIds, anc.trailerCount * sizeof(uint32_t));
+	outCount = anc.trailerCount;
+	outDelta.pivot[0] = anc.capTrailer.pos[0]; outDelta.pivot[1] = anc.capTrailer.pos[1]; outDelta.pivot[2] = anc.capTrailer.pos[2];
+	outDelta.deltaPos[0] = live.pos[0] - anc.capTrailer.pos[0]; outDelta.deltaPos[1] = live.pos[1] - anc.capTrailer.pos[1]; outDelta.deltaPos[2] = live.pos[2] - anc.capTrailer.pos[2];
+	QuatMulConjB(live.quat, anc.capTrailer.quat, outDelta.deltaQuat);
+	return true;
+}
 
 bool MatchLocalPedSimPoint(const float worldPos[3], bool hasPrev, const float prevWorld[3], uint8_t &outBoneIdx)
 {

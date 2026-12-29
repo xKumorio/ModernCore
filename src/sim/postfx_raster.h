@@ -31,6 +31,15 @@ PostFxRasterResult ApplyPostFxRaster(PostFxRasterAction action, int cameraW, int
 	return size.w >= cameraW && size.h >= cameraH ? PostFxRasterResult::kRebuilt : PostFxRasterResult::kFailed;
 }
 
+// True when a StretchRect from the main backbuffer targets a smaller surface using a destination
+// rectangle larger than that surface (e.g. GTA CPostEffects::pRasterFrontBuffer stuck at 2x2 while
+// copying a 1366x768 frame, which drops ColourFilter brightness and leaves the 3D scene dark, #351).
+inline bool IsUndersizedMainCopyStretch(uint32_t dstW, uint32_t dstH, int32_t reqDstW, int32_t reqDstH) noexcept
+{
+	return dstW > 0u && dstH > 0u &&
+	       (reqDstW > static_cast<int32_t>(dstW) || reqDstH > static_cast<int32_t>(dstH));
+}
+
 bool SyncPostFxRaster(uint32_t backW, uint32_t backH);
 
 } // namespace mc::sim

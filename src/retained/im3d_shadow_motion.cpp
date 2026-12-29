@@ -29,13 +29,14 @@ struct ShadowMotionBox {
 	uint32_t motionId;
 };
 
-constexpr uint32_t kMaxVehMotionPos = 128u;
+constexpr uint32_t kMaxVehMotionPos = 256u;
 constexpr uint32_t kMaxShadowBoxes  = 256u;
 
 VehMotionPos    g_vehPos[kMaxVehMotionPos]{};
-uint32_t        g_vehPosCount = 0u;
+uint32_t        g_vehPosCount   = 0u;
+uint64_t        g_vehPosFrameId = UINT64_MAX;
 VehMotionPos    g_pedPos[kMaxVehMotionPos]{};
-uint32_t        g_pedPosCount = 0u;
+uint32_t        g_pedPosCount   = 0u;
 
 ShadowMotionBox g_boxes[kMaxShadowBoxes]{};
 uint32_t        g_boxCount = 0u;
@@ -44,18 +45,28 @@ bool ReadEntityPosSeh(const void *veh, float &ox, float &oy, float &oz)
 {
 	__try {
 		const auto *e = static_cast<const uint8_t *>(veh);
+		// Prefer CVehicle::m_matrix->pos (+0x14 -> +0x30) when valid: matches Evolve VEHICLENEON's exact [edi+0x14] matrix
+		// without stale RwFrame LTM lag. Fall back to RwFrameGetLtm(root) when m_matrix is absent.
+		const auto *mat = *reinterpret_cast<const uint8_t *const *>(e + 0x14u);
+		if (mat && reinterpret_cast<uintptr_t>(mat) >= 0x10000u) {
+			const float *p = reinterpret_cast<const float *>(mat + 0x30u);
+			ox = p[0]; oy = p[1]; oz = p[2];
+			if (isfinite(ox) && isfinite(oy) && isfinite(oz)) return true;
+		}
 		const auto *rwObj = *reinterpret_cast<const rw::RwObject *const *>(e + 0x18u);
 		if (rwObj && reinterpret_cast<uintptr_t>(rwObj) >= 0x10000u &&
 		    rwObj->parent && reinterpret_cast<uintptr_t>(rwObj->parent) >= 0x10000u) {
 			const auto *fr = static_cast<const rw::RwFrame *>(rwObj->parent);
 			const auto *root = (fr->root && reinterpret_cast<uintptr_t>(fr->root) >= 0x10000u) ? fr->root : fr;
-			ox = root->ltm.pos.x; oy = root->ltm.pos.y; oz = root->ltm.pos.z;
-			return isfinite(ox) && isfinite(oy) && isfinite(oz);
+			const rw::RwMatrix *ltm = rw::IsFrameLtmClean(root)
+				? &root->ltm
+				: reinterpret_cast<rw::RwMatrix *(__cdecl *)(rw::RwFrame *)>(mc::gta::kRwFrameGetLtm)(const_cast<rw::RwFrame *>(root));
+			if (ltm) {
+				ox = ltm->pos.x; oy = ltm->pos.y; oz = ltm->pos.z;
+				return isfinite(ox) && isfinite(oy) && isfinite(oz);
+			}
 		}
-		const auto *mat = *reinterpret_cast<const uint8_t *const *>(e + 0x14u);
-		const float *p = (mat && reinterpret_cast<uintptr_t>(mat) >= 0x10000u)
-			? reinterpret_cast<const float *>(mat + 0x30u)
-			: reinterpret_cast<const float *>(e + 0x04u);
+		const float *p = reinterpret_cast<const float *>(e + 0x04u);
 		ox = p[0]; oy = p[1]; oz = p[2];
 		return isfinite(ox) && isfinite(oy) && isfinite(oz);
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -103,12 +114,123 @@ uint32_t MatchBoxByObb(float px, float py)
 
 } // namespace
 
-void RecordRenderedVehicleMotion(const void *veh, uint32_t motionId)
+void RecordRenderedVehiclePos(float x, float y, float z, uint32_t motionId, uint64_t frameId)
 {
-	if (!veh || motionId == 0u || g_vehPosCount >= kMaxVehMotionPos) return;
-	float x = 0.0f, y = 0.0f, z = 0.0f;
-	if (!ReadEntityPosSeh(veh, x, y, z)) return;
+	if (frameId != 0ull && frameId != g_vehPosFrameId) {
+		g_vehPosFrameId = frameId;
+		g_vehPosCount   = 0u;
+	}
+	if (motionId == 0u || !isfinite(x) || !isfinite(y) || !isfinite(z)) return;
+	for (uint32_t i = 0u; i < g_vehPosCount; ++i) {
+		if (g_vehPos[i].motionId == motionId) {
+			g_vehPos[i].x = x; g_vehPos[i].y = y; g_vehPos[i].z = z;
+			return;
+		}
+	}
+	if (g_vehPosCount >= kMaxVehMotionPos) return;
 	g_vehPos[g_vehPosCount++] = { x, y, z, motionId };
+}
+
+bool RecordRenderedVehicleMotion(const void *veh, uint32_t motionId, uint64_t frameId, float *outPos)
+{
+	if (frameId != 0ull && frameId != g_vehPosFrameId) {
+		g_vehPosFrameId = frameId;
+		g_vehPosCount   = 0u;
+	}
+	if (!veh) return false;
+	float x = 0.0f, y = 0.0f, z = 0.0f;
+	if (!ReadEntityPosSeh(veh, x, y, z)) return false;
+	if (outPos) { outPos[0] = x; outPos[1] = y; outPos[2] = z; }
+	RecordRenderedVehiclePos(x, y, z, motionId, frameId);
+	return true;
+}
+
+bool ExtractCustomVsClipOriginWorld(const float *vsConstF, const D3DMATRIX &view, const D3DMATRIX &proj,
+                                    bool colMajor, float outWorld[3])
+{
+	if (!vsConstF || !outWorld) return false;
+	static D3DMATRIX s_cView{}, s_cProj{};
+	static double    s_cInvVP[4][4]{};
+	static bool      s_cValid = false, s_cInvOk = false;
+	const bool hit = s_cValid &&
+	                 memcmp(&s_cView, &view, sizeof(D3DMATRIX)) == 0 &&
+	                 memcmp(&s_cProj, &proj, sizeof(D3DMATRIX)) == 0;
+	if (!hit) {
+		double aug[4][8]{};
+		const float *fv = &view._11, *fp = &proj._11;
+		for (int r = 0; r < 4; ++r) {
+			aug[r][4 + r] = 1.0;
+			for (int c = 0; c < 4; ++c)
+				for (int k = 0; k < 4; ++k)
+					aug[r][c] += static_cast<double>(fv[r * 4 + k]) * static_cast<double>(fp[k * 4 + c]);
+		}
+		bool ok = true;
+		for (int i = 0; i < 4; ++i) {
+			int piv = i; double best = fabs(aug[i][i]);
+			for (int r = i + 1; r < 4; ++r) if (fabs(aug[r][i]) > best) { best = fabs(aug[r][i]); piv = r; }
+			if (best < 1e-12) { ok = false; break; }
+			if (piv != i) for (int c = 0; c < 8; ++c) std::swap(aug[i][c], aug[piv][c]);
+			const double d = 1.0 / aug[i][i];
+			for (int c = 0; c < 8; ++c) aug[i][c] *= d;
+			for (int r = 0; r < 4; ++r) if (r != i) {
+				const double f = aug[r][i];
+				for (int c = 0; c < 8; ++c) aug[r][c] -= f * aug[i][c];
+			}
+		}
+		s_cView = view; s_cProj = proj; s_cValid = true; s_cInvOk = ok;
+		if (ok) for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) s_cInvVP[r][c] = aug[r][4 + c];
+	}
+	if (!s_cInvOk) return false;
+	const double clip[4] = {
+		colMajor ? static_cast<double>(vsConstF[3])  : static_cast<double>(vsConstF[12]),
+		colMajor ? static_cast<double>(vsConstF[7])  : static_cast<double>(vsConstF[13]),
+		colMajor ? static_cast<double>(vsConstF[11]) : static_cast<double>(vsConstF[14]),
+		static_cast<double>(vsConstF[15])
+	};
+	if (!isfinite(clip[0]) || !isfinite(clip[1]) || !isfinite(clip[2]) || !isfinite(clip[3])) return false;
+	if (fabs(clip[0]) + fabs(clip[1]) + fabs(clip[2]) + fabs(clip[3]) < 1e-4) return false;
+	double w[4]{};
+	for (int c = 0; c < 4; ++c)
+		for (int k = 0; k < 4; ++k)
+			w[c] += clip[k] * s_cInvVP[k][c];
+	if (!isfinite(w[3]) || fabs(w[3]) < 1e-4) return false;
+	const double invW = 1.0 / w[3];
+	const float wx = static_cast<float>(w[0] * invW);
+	const float wy = static_cast<float>(w[1] * invW);
+	const float wz = static_cast<float>(w[2] * invW);
+	if (!isfinite(wx) || !isfinite(wy) || !isfinite(wz)) return false;
+	outWorld[0] = wx; outWorld[1] = wy; outWorld[2] = wz;
+	return true;
+}
+
+uint32_t ResolveCustomVsVehicleMotionId(const float *vsConstF, const D3DMATRIX &view, const D3DMATRIX &proj,
+                                        uint64_t frameId)
+{
+	if (!vsConstF || g_vehPosCount == 0u || !IsSubTickInterpActive()) return 0u;
+	if (frameId != 0ull && g_vehPosFrameId != frameId) return 0u;
+	auto matchPos = [](const float p[3]) -> uint32_t {
+		uint32_t bestMid = 0u;
+		float    bestD2  = 1.0f; // <= 1.0m match (Evolve VEHICLENEON is <1mm; camera-biased VEHICLETINT/parts <=0.5m)
+		for (uint32_t i = 0u; i < g_vehPosCount; ++i) {
+			const float dx = p[0] - g_vehPos[i].x;
+			const float dy = p[1] - g_vehPos[i].y;
+			const float dz = p[2] - g_vehPos[i].z;
+			const float d2 = dx * dx + dy * dy + dz * dz;
+			if (d2 <= bestD2) {
+				bestD2  = d2;
+				bestMid = g_vehPos[i].motionId;
+			}
+		}
+		return bestMid;
+	};
+	float wp[3]{};
+	if (ExtractCustomVsClipOriginWorld(vsConstF, view, proj, true, wp)) {
+		if (const uint32_t mid = matchPos(wp)) return mid;
+	}
+	if (ExtractCustomVsClipOriginWorld(vsConstF, view, proj, false, wp)) {
+		if (const uint32_t mid = matchPos(wp)) return mid;
+	}
+	return 0u;
 }
 
 void RecordRenderedPedMotion(const float pos[3], uint32_t motionId)
@@ -213,8 +335,9 @@ void BuildStoredShadowMotionBoxes(const uint32_t *slotMotionIds, uint32_t slotCa
 
 void ClearStoredShadowMotionBoxes()
 {
+	// Keep g_vehPos[] alive until the next frame's first hkCVehicleRender so external post-RenderStoredShadows
+	// hooks (e.g. Evolve VEHICLENEON / dynamic headlights) can still attribute moving-vehicle motionId!
 	g_boxCount    = 0u;
-	g_vehPosCount = 0u;
 	g_pedPosCount = 0u;
 }
 

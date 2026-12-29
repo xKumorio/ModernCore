@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "overlay_renderer_internal.h"
+#include "../core/version.h"
 #include "../core/config.h"
 #include "../core/math_consts.h"
 
@@ -351,11 +352,11 @@ void NativeUiRenderer::RenderDrawer(UINT sw, UINT sh, const TelemetrySnapshot &t
 	PushRect(px, 0.0f, pw, ph, ScaleAlpha(kColPanelBg, alpha));
 	PushRect(px, 0.0f, 1.0f, ph, ScaleAlpha(kColPanelEdge, alpha));
 
-	// ---------------- Header: clean "ModernCore 1.4 beta"
+	// ---------------- Header: clean MC_VERSION_TITLE
 	{
 		const float hdrH = lo.headerRect.h;
 		const float titleY = CenteredTextY(3, 0.0f, hdrH);
-		PushText(3, px + padX, titleY, "ModernCore 1.4 beta", ScaleAlpha(kColTextPrimary, alpha));
+		PushText(3, px + padX, titleY, MC_VERSION_TITLE, ScaleAlpha(kColTextPrimary, alpha));
 	}
 
 	// ---------------- Settings Rows (clean whitespace rhythm, zero horizontal separator clutter)

@@ -46,6 +46,10 @@ public:
 	void HandoffLocalPedExitCarry(mc::gfx::ProxyD3D11Device9 *dev, const LiveRigidDelta *deltas = nullptr, uint32_t count = 0u);
 	void EvictGeometry(const rw::RpGeometry *geom);
 	void ClearCache();
+	void SetCapacity(uint32_t maxVerts, uint32_t maxIndices, uint32_t maxBoneFloat4s);
+	uint32_t MaxVerts() const { return m_maxVerts; }
+	uint32_t MaxIndices() const { return m_maxIndices; }
+	uint32_t MaxBoneFloat4s() const { return m_maxBoneFloat4s; }
 	void ResetFrame();
 
 	bool HasPending() const { return !m_draws.empty(); }
@@ -137,6 +141,9 @@ private:
 	std::vector<Span>                                                  m_ibFree;
 	std::vector<DeferredSpan>                                          m_vbDeferred;
 	std::vector<DeferredSpan>                                          m_ibDeferred;
+	uint32_t                                                           m_maxVerts       = mc::gfx::RetainedGpuRenderer::kSkinVbMaxVerts;
+	uint32_t                                                           m_maxIndices     = mc::gfx::RetainedGpuRenderer::kSkinIbMaxIndices;
+	uint32_t                                                           m_maxBoneFloat4s = mc::gfx::RetainedGpuRenderer::kMaxBoneFloat4s;
 	uint64_t                                                           m_lastFid = 0u;
 	std::unordered_map<const rw::RpGeometry *, CachedSkinnedGeometry>  m_cache;
 	GeomFastSlot                                                       m_geomFast[64]{};

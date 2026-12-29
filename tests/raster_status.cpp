@@ -78,6 +78,18 @@ int main()
 		ScanlineReader none(kFake);
 		Check(Is(none, D3DERR_INVALIDCALL, TRUE, 0u), "an output without the query is refused");
 	}
+	{
+		// Compile-time constant table: must never depend on TLS _Init_thread_epoch (#510924).
+		constexpr ScanlineApi kSys = mc::gfx::detail::kSystemScanlineApi;
+		Check(kSys.open != nullptr && kSys.read != nullptr && kSys.close != nullptr,
+		      "system scanline API table is compile-time initialized with non-null entries");
+		Check(&SystemScanlineApi() == &mc::gfx::detail::kSystemScanlineApi,
+		      "SystemScanlineApi returns the static constexpr table directly");
+		const ScanlineApi nullApi{ nullptr, nullptr, nullptr };
+		ScanlineReader empty(nullApi);
+		Check(Is(empty, D3DERR_INVALIDCALL, TRUE, 0u),
+		      "a null callback table fails cleanly without calling address 0");
+	}
 
 	// The real device: the caps bit must say what GetRasterStatus does on this machine.
 	auto *dev = new ProxyD3D11Device9(nullptr, nullptr, {}, 0, D3DDEVTYPE_HAL, 0);

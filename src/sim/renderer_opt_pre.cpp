@@ -57,6 +57,9 @@ struct PreRenderList {
 };
 PreRenderList g_preLists[4]{}; // [SimThread]
 InsertSortedFn g_fnInsertSorted  = nullptr;
+const volatile uint8_t  *g_insertSkipFlag   = nullptr; // Verified external bool skip flag (e.g. arizona.asi+0x1CDF0)
+const volatile uint32_t *g_insertOrigSlot   = nullptr; // External wrapper's original target slot (detects post-boot chains)
+uint8_t                  g_insertTargetB0   = 0x83u;   // First byte at 0x00734570 at install time (detects late hooks)
 
 inline int32_t Rel32(const void *from, const void *to)
 {
@@ -188,8 +191,9 @@ void __cdecl FastPreRenderAll()
 
 bool __cdecl HkInsertEntityIntoSortedListFast(uint8_t *ent, float dist)
 {
-	// Forward CObjects ((m_nType & 7) == 4) to 0x734570 so third-party CObject hooks run identically.
-	if (!ent || ((ent[0x36] & 7u) == 4u) || !g_fnInsertSorted)
+	// Forward CObjects ((m_nType & 7) == 4), or any late-hooked 0x734570, so third-party hooks run identically (#339).
+	if (!ent || ((ent[0x36] & 7u) == 4u) || !g_fnInsertSorted ||
+	    *reinterpret_cast<const volatile uint8_t *>(0x00734570u) != g_insertTargetB0)
 		return reinterpret_cast<InsertEntOrigFn>(0x00734570u)(ent, dist);
 
 	const int32_t id = g_unsignedIdPre
@@ -208,6 +212,18 @@ bool __cdecl HkInsertEntityIntoSortedListFast(uint8_t *ent, float dist)
 		? reinterpret_cast<void *>(0x00C88178u)
 		: reinterpret_cast<void *>(0x00C88120u);
 	return g_fnInsertSorted(list, nullptr, &item) != nullptr;
+}
+
+bool __cdecl HkInsertEntityIntoSortedListGuarded(uint8_t *ent, float dist)
+{
+	if (g_insertSkipFlag && *g_insertSkipFlag != 0u)
+		return false;
+	if (g_insertOrigSlot) {
+		const uint32_t curTarget = *g_insertOrigSlot;
+		if (curTarget != 0x00734570u && curTarget >= 0x10000u)
+			return reinterpret_cast<InsertEntOrigFn>(static_cast<uintptr_t>(curTarget))(ent, dist);
+	}
+	return HkInsertEntityIntoSortedListFast(ent, dist);
 }
 
 } // namespace
@@ -246,38 +262,85 @@ int InstallRendererPreAndInsertOpt(uintptr_t modelInfoPtrs, bool unsignedId, voi
 	}
 
 	// 2. Patch the 4 GTA call sites to CVisibilityPlugins::InsertEntityIntoSortedList (0x734570)
-	//    so non-CObjects bypass third-party 7B SMC hooks while CObjects forward identically.
-	int insSites = 0;
-	int insTaken  = 0;
-	if (g_fnInsertSorted) {
+	//    ONLY when 0x734570 has a verified samp.dll entry jump (7B SMC hook, #339).
+	//    When 0x734570 is stock at entry, calling it directly costs ~5 ns, still invokes our
+	//    0x733910 HkInsertSorted hook, and preserves mid-function patches (+0x14, FLA) and
+	//    external call-site wrappers (arizona.asi+0x1CDF0) untouched.
+	int insSites   = 0;
+	int insChained = 0;
+	int insTaken   = 0;
+	char targetDesc[160] = "unreadable";
+	bool targetIsStock = false;
+	bool targetSafeToBypass = false;
+	static constexpr uint8_t kStockInsertEnt[7] = { 0x83, 0xEC, 0x18, 0x8B, 0x4C, 0x24, 0x20 };
+	uint8_t targetHead[7]{};
+	if (SafeReadBytes(reinterpret_cast<const void *>(0x00734570u), targetHead, sizeof(targetHead))) {
+		g_insertTargetB0 = targetHead[0];
+		if (memcmp(targetHead, kStockInsertEnt, sizeof(kStockInsertEnt)) == 0) {
+			strcpy_s(targetDesc, "stock");
+			targetIsStock = true;
+			targetSafeToBypass = ShouldBypassInsertEntityTarget(true, false, targetDesc);
+		} else {
+			const auto tp = ProbeSite(targetHead, 5u, 0x00734570u);
+			targetDesc[0] = '\0';
+			AppendModForAddr(targetDesc, sizeof(targetDesc), tp.target ? tp.target : 0x00734570u);
+			targetSafeToBypass = ShouldBypassInsertEntityTarget(false, tp.shape == mc::SiteShape::kJump, targetDesc);
+		}
+	}
+	if (g_fnInsertSorted && targetSafeToBypass) {
 		static constexpr uintptr_t kCallSites[4] = { 0x005534D1u, 0x0055350Cu, 0x0055455Au, 0x00553C45u };
 		for (uintptr_t at : kCallSites) {
 			uint8_t before[5] = { 0xE8u, 0, 0, 0, 0 };
 			const int32_t r0 = Rel32(reinterpret_cast<const void *>(at), reinterpret_cast<const void *>(0x00734570u));
 			memcpy(before + 1, &r0, 4);
-			if (!SafeMatch(at, before, 5)) {
-				// Another mod owns this call site. Say which one, once: "InsertFastSites=2/4"
-				// alone is what made #186 unreportable.
-				++insTaken;
-				uint8_t actual[5]{};
-				const auto probe = SafeReadBytes(reinterpret_cast<const void *>(at), actual, sizeof(actual))
-					? ProbeSite(actual, sizeof(actual), at)
-					: mc::SiteProbe{ mc::SiteShape::kUnreadable, 0 };
-				char owner[160]{};
-				AppendModForAddr(owner, sizeof(owner), probe.target ? probe.target : at);
-				LogWarn("RendererOpt [Pre/Ins]: call site 0x%08X not patched - %s (%s)",
-				        static_cast<unsigned>(at), mc::SiteShapeNote(probe.shape), owner);
+			if (SafeMatch(at, before, 5)) {
+				uint8_t after[5] = { 0xE8u, 0, 0, 0, 0 };
+				const int32_t r1 = Rel32(reinterpret_cast<const void *>(at), reinterpret_cast<const void *>(&HkInsertEntityIntoSortedListFast));
+				memcpy(after + 1, &r1, 4);
+				if (PatchBytes(at, before, after, 5)) ++insSites;
 				continue;
 			}
-			uint8_t after[5] = { 0xE8u, 0, 0, 0, 0 };
-			const int32_t r1 = Rel32(reinterpret_cast<const void *>(at), reinterpret_cast<const void *>(&HkInsertEntityIntoSortedListFast));
-			memcpy(after + 1, &r1, 4);
-			if (PatchBytes(at, before, after, 5)) ++insSites;
+			// Check for a verified bool-skip wrapper (e.g. arizona.asi+0x1CDF0) forwarding directly to 0x00734570.
+			uint8_t actual[5]{};
+			const auto probe = SafeReadBytes(reinterpret_cast<const void *>(at), actual, sizeof(actual))
+				? ProbeSite(actual, sizeof(actual), at)
+				: mc::SiteProbe{ mc::SiteShape::kUnreadable, 0 };
+			uint8_t wrapBytes[18]{};
+			uintptr_t flagAddr = 0u, origSlot = 0u;
+			uint32_t origTarget = 0u;
+			if (probe.shape == mc::SiteShape::kCall && probe.target >= 0x10000u &&
+			    SafeReadBytes(reinterpret_cast<const void *>(probe.target), wrapBytes, sizeof(wrapBytes)) &&
+			    MatchBoolSkipInsertWrapper(wrapBytes, flagAddr, origSlot) &&
+			    IsReadableRange(reinterpret_cast<const void *>(flagAddr), 1u) &&
+			    SafeReadBytes(reinterpret_cast<const void *>(origSlot), &origTarget, sizeof(origTarget)) &&
+			    origTarget == 0x00734570u &&
+			    (!g_insertSkipFlag || g_insertSkipFlag == reinterpret_cast<const volatile uint8_t *>(flagAddr)) &&
+			    (!g_insertOrigSlot || g_insertOrigSlot == reinterpret_cast<const volatile uint32_t *>(origSlot))) {
+				g_insertSkipFlag = reinterpret_cast<const volatile uint8_t *>(flagAddr);
+				g_insertOrigSlot = reinterpret_cast<const volatile uint32_t *>(origSlot);
+				uint8_t after[5] = { 0xE8u, 0, 0, 0, 0 };
+				const int32_t r1 = Rel32(reinterpret_cast<const void *>(at), reinterpret_cast<const void *>(&HkInsertEntityIntoSortedListGuarded));
+				memcpy(after + 1, &r1, 4);
+				if (PatchBytes(at, actual, after, 5)) {
+					++insSites;
+					++insChained;
+					continue;
+				}
+			}
+			// Another mod owns this call site. Say which one, once: "InsertFastSites=2/4"
+			// alone is what made #186 unreportable.
+			++insTaken;
+			char owner[160]{};
+			AppendModForAddr(owner, sizeof(owner), probe.target ? probe.target : at);
+			LogWarn("RendererOpt [Pre/Ins]: call site 0x%08X not patched - %s (%s)",
+			        static_cast<unsigned>(at), mc::SiteShapeNote(probe.shape), owner);
 		}
+	} else if (g_fnInsertSorted && !targetIsStock) {
+		LogWarn("RendererOpt [Pre/Ins]: 0x00734570 owned by %s - keeping original InsertEntity call sites", targetDesc);
 	}
 	if (insSites > 0) done |= (insSites << 4);
-	LogInfo("RendererOpt [Pre/Ins]: PreRndFull=%d InsertFastSites=%d/4 (taken by other modules: %d)",
-	        (done & 1), insSites, insTaken);
+	LogInfo("RendererOpt [Pre/Ins]: PreRndFull=%d InsertFastSites=%d/4 (chained=%d, taken=%d, target=%s)",
+	        (done & 1), insSites, insChained, insTaken, targetDesc);
 	return done;
 }
 

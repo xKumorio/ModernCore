@@ -1,19 +1,26 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #pragma once
 
+#include "d3d9_clip_plane.h"
+#include "d3d9_shader_const_i.h"
 #include "raster_status.h"
 #include "../core/debug_cpu_profiler.h"
 #include "../core/debug_skin.h"
 #include "async_upload_queue.h"
 #include "d3d11_cmd_stream.h"
 #include "d3d11_presenter.h"
+#include "d3d9_caps_cache.h"
+#include "gpu_memory.h"
 #include "d3d11_resources.h"
+#include "stream_freq_map.h"
 #include "d3d9_stub_diag.h"
 #include "gfx_memory.h"
+#include "d3d9_palette.h"
 #include "map_texture_reserve.h"
 #include "recent_buffer_uploads.h"
 #include "reset_dispatch.h"
 #include "../core/skin_shader_prewarm.h"
+#include "../core/srw_seh_guard.h"
 #include "world2d_reproj.h"
 
 #include <atomic>
@@ -116,18 +123,19 @@ public:
 	HRESULT STDMETHODCALLTYPE GetLight(DWORD idx, D3DLIGHT9 *light) override;
 	HRESULT STDMETHODCALLTYPE LightEnable(DWORD idx, BOOL enable) override;
 	HRESULT STDMETHODCALLTYPE GetLightEnable(DWORD idx, BOOL *enable) override;
-	HRESULT STDMETHODCALLTYPE SetClipPlane(DWORD, CONST float *) override
-	{
-		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetClipPlane);
-		return D3D_OK;
-	}
-	HRESULT STDMETHODCALLTYPE GetClipPlane(DWORD, float *p) override { if (p) memset(p, 0, 16); return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE SetClipPlane(DWORD idx, CONST float *plane) override;
+	HRESULT STDMETHODCALLTYPE GetClipPlane(DWORD idx, float *plane) override;
 	HRESULT STDMETHODCALLTYPE SetRenderState(D3DRENDERSTATETYPE state, DWORD val) override;
 	HRESULT STDMETHODCALLTYPE GetRenderState(D3DRENDERSTATETYPE state, DWORD *val) override;
 	HRESULT STDMETHODCALLTYPE CreateStateBlock(D3DSTATEBLOCKTYPE type, IDirect3DStateBlock9 **pp) override;
 	HRESULT STDMETHODCALLTYPE BeginStateBlock() override;
 	HRESULT STDMETHODCALLTYPE EndStateBlock(IDirect3DStateBlock9 **pp) override;
-	HRESULT STDMETHODCALLTYPE SetClipStatus(CONST D3DCLIPSTATUS9 *) override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE SetClipStatus(CONST D3DCLIPSTATUS9 *p) override
+	{
+		if (!p) return D3DERR_INVALIDCALL; // D3D9 refuses a null status pointer; there is nothing to record.
+		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetClipStatus);
+		return D3D_OK;
+	}
 	HRESULT STDMETHODCALLTYPE GetClipStatus(D3DCLIPSTATUS9 *p) override
 	{
 		if (!p) return D3DERR_INVALIDCALL;
@@ -141,8 +149,9 @@ public:
 	HRESULT STDMETHODCALLTYPE GetSamplerState(DWORD stage, D3DSAMPLERSTATETYPE type, DWORD *val) override;
 	HRESULT STDMETHODCALLTYPE SetSamplerState(DWORD stage, D3DSAMPLERSTATETYPE type, DWORD val) override;
 	HRESULT STDMETHODCALLTYPE ValidateDevice(DWORD *n) override { if (n) *n = 1; return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE SetPaletteEntries(UINT, CONST PALETTEENTRY *) override
+	HRESULT STDMETHODCALLTYPE SetPaletteEntries(UINT, CONST PALETTEENTRY *p) override
 	{
+		if (!p) return D3DERR_INVALIDCALL; // D3D9 refuses a null entry pointer; 256 entries are implied.
 		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetPaletteEntries);
 		return D3D_OK;
 	}
@@ -152,8 +161,11 @@ public:
 		memset(p, 0, 256u * sizeof(PALETTEENTRY));
 		return D3D_OK;
 	}
-	HRESULT STDMETHODCALLTYPE SetCurrentTexturePalette(UINT) override { return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE GetCurrentTexturePalette(UINT *n) override { if (n) *n = 0; return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE SetCurrentTexturePalette(UINT n) override
+	{
+		return IsValidTexturePaletteIndex(n) ? D3D_OK : D3DERR_INVALIDCALL; // index is a WORD in D3D9
+	}
+	HRESULT STDMETHODCALLTYPE GetCurrentTexturePalette(UINT *n) override;
 	HRESULT STDMETHODCALLTYPE SetScissorRect(CONST RECT *rc) override;
 	HRESULT STDMETHODCALLTYPE GetScissorRect(RECT *rc) override;
 	HRESULT STDMETHODCALLTYPE SetSoftwareVertexProcessing(BOOL bSoftware) override
@@ -189,31 +201,21 @@ public:
 	HRESULT STDMETHODCALLTYPE GetVertexShaderConstantF(UINT startReg, float *data, UINT vec4Cnt) override;
 	HRESULT STDMETHODCALLTYPE SetVertexShaderConstantI(UINT start, CONST int *data, UINT count) override
 	{
-		if (!data) return D3DERR_INVALIDCALL;
-		if (count > 0u) D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetShaderConstantI);
-		for (UINT i = 0u; i < count && (start + i) < 16u; ++i)
-			memcpy(&m_vsConstI[(start + i) * 4u], &data[i * 4u], 16u);
-		return D3D_OK;
+		return SetShaderConstI(false, start, data, count);
 	}
 	HRESULT STDMETHODCALLTYPE GetVertexShaderConstantI(UINT start, int *data, UINT count) override
 	{
 		if (!data) return D3DERR_INVALIDCALL;
-		for (UINT i = 0u; i < count; ++i) {
-			if (start + i < 16u) memcpy(&data[i * 4u], &m_vsConstI[(start + i) * 4u], 16u);
-			else memset(&data[i * 4u], 0, 16u);
-		}
+		CopyShaderConstI(m_vsConstI, data, start, count);
 		return D3D_OK;
 	}
 	HRESULT STDMETHODCALLTYPE SetVertexShaderConstantB(UINT start, CONST BOOL *data, UINT count) override;
 	HRESULT STDMETHODCALLTYPE GetVertexShaderConstantB(UINT start, BOOL *data, UINT count) override;
 	HRESULT STDMETHODCALLTYPE SetStreamSource(UINT stream, IDirect3DVertexBuffer9 *vb, UINT off, UINT stride) override;
 	HRESULT STDMETHODCALLTYPE GetStreamSource(UINT stream, IDirect3DVertexBuffer9 **pp, UINT *off, UINT *stride) override;
-	HRESULT STDMETHODCALLTYPE SetStreamSourceFreq(UINT, UINT divider) override
-	{
-		if (divider != 1u) D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetStreamSourceFreq);
-		return D3D_OK;
-	}
-	HRESULT STDMETHODCALLTYPE GetStreamSourceFreq(UINT, UINT *s) override { if (s) *s = 1; return D3D_OK; }
+	void ResetStreamFreqs() noexcept { for (auto &f : m_streamFreq) f = 0u; }
+	HRESULT STDMETHODCALLTYPE SetStreamSourceFreq(UINT stream, UINT divider) override;
+	HRESULT STDMETHODCALLTYPE GetStreamSourceFreq(UINT stream, UINT *s) override;
 	HRESULT STDMETHODCALLTYPE SetIndices(IDirect3DIndexBuffer9 *ib) override;
 	HRESULT STDMETHODCALLTYPE GetIndices(IDirect3DIndexBuffer9 **pp) override;
 	HRESULT STDMETHODCALLTYPE CreatePixelShader(CONST DWORD *func, IDirect3DPixelShader9 **pp) override;
@@ -223,19 +225,12 @@ public:
 	HRESULT STDMETHODCALLTYPE GetPixelShaderConstantF(UINT startReg, float *data, UINT vec4Cnt) override;
 	HRESULT STDMETHODCALLTYPE SetPixelShaderConstantI(UINT start, CONST int *data, UINT count) override
 	{
-		if (!data) return D3DERR_INVALIDCALL;
-		if (count > 0u) D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetShaderConstantI);
-		for (UINT i = 0u; i < count && (start + i) < 16u; ++i)
-			memcpy(&m_psConstI[(start + i) * 4u], &data[i * 4u], 16u);
-		return D3D_OK;
+		return SetShaderConstI(true, start, data, count);
 	}
 	HRESULT STDMETHODCALLTYPE GetPixelShaderConstantI(UINT start, int *data, UINT count) override
 	{
 		if (!data) return D3DERR_INVALIDCALL;
-		for (UINT i = 0u; i < count; ++i) {
-			if (start + i < 16u) memcpy(&data[i * 4u], &m_psConstI[(start + i) * 4u], 16u);
-			else memset(&data[i * 4u], 0, 16u);
-		}
+		CopyShaderConstI(m_psConstI, data, start, count);
 		return D3D_OK;
 	}
 	HRESULT STDMETHODCALLTYPE SetPixelShaderConstantB(UINT start, CONST BOOL *data, UINT count) override;
@@ -266,7 +261,8 @@ public:
 	uint32_t CurrentFrameSeq() const { return m_curCmd ? m_curCmd->FrameSeq() : 0u; }
 	void DeferRelease(IUnknown *obj);
 	void DeferTrimCpuBuf(D11Surface9 *surf, uint32_t bytes);
-	void FlushPendingCpuTrims(uint64_t minAgeFrames);
+	void FlushPendingCpuTrims(uint64_t minAgeFrames, bool syncBackup = false);
+	uint32_t LastFreeVaMb() const noexcept { return m_lastFreeVaMb.load(std::memory_order_relaxed); }
 	ID3D11RenderTargetView *CreateLevelRtv(ID3D11Texture2D *tex, D3DFORMAT fmt, UINT mip);
 	ID3D11DepthStencilView *CreateLevelDsv(ID3D11Texture2D *tex, D3DFORMAT fmt, UINT mip, bool readOnly = false);
 	UINT ResolveMsaaSampleCount(D3DMULTISAMPLE_TYPE msType, DWORD msQual, DXGI_FORMAT fmt1, DXGI_FORMAT fmt2 = DXGI_FORMAT_UNKNOWN) const;
@@ -298,7 +294,6 @@ public:
 	void PlaceUserWindow();
 	void OnFullscreenDeactivated();
 	void EnsureTaskbarTab(HWND hwnd, const char *reason, bool logDiag);
-	void FlushRwDirtyStatesIfPending();
 	LPARAM ScaleClientMouseLParam(HWND hwnd, LPARAM lParam) const;
 	void FlushArenaIfNearFull(uint32_t incomingBytes);
 	const D3DPRESENT_PARAMETERS &PresentParams() const { return m_pp; }
@@ -307,6 +302,7 @@ public:
 	HWND GameHwnd() const { return m_hwnd; }
 	bool IsFullscreenEmulated() const { return m_fullscreenEmulated; }
 	bool IsExclusiveFullscreenActive() const { return m_presenter.IsExclusiveFullscreen(); }
+	bool IsDeviceRemoved() const { return m_presenter.IsDeviceRemoved(); }
 	bool IsUserWindowed() const { return m_presenter.IsUserWindowed(); }
 	bool IsInMainSwapOp() const { return m_presenter.IsInMainSwapOp(); }
 	bool IsAppActive() const { return m_presenter.IsAppActive(); }
@@ -333,6 +329,7 @@ public:
 		bool     zEnable;
 		bool     zWrite;
 		bool     fogEnable;
+		bool     nonLinearFog;
 		bool     stencilEnable;
 		uint32_t alphaRef;
 		float    alphaRefF;
@@ -356,7 +353,7 @@ public:
 	using SimViewPublishFn   = void (*)(const D3DMATRIX &simView, const D3DMATRIX &simProj, uint64_t frameId, bool has3DView, int64_t presentStartQpc);
 	using MenuActiveFn       = bool (*)();
 	using GtaCamPosFn        = bool (*)(float outPos[3]);
-	using FlushRwStatesFn    = void (*)();
+	using CustomVsMotionFn   = uint32_t (*)(const float *vsConstF, const D3DMATRIX &view, const D3DMATRIX &proj, uint64_t frameId);
 
 	struct FrameDrawStats {
 		uint32_t rigid       = 0;
@@ -372,17 +369,19 @@ public:
 	                                          RetainedCallbackFn flushIfLitFn   = nullptr);
 	void                 SetDecoupledCallbacks(D3D11Presenter::LiveViewFn liveViewFn, SimViewPublishFn publishFn,
 	                                           MenuActiveFn menuActiveFn = nullptr);
-	void                 SetGtaHostCallbacks(GtaCamPosFn camPosFn, FlushRwStatesFn flushRwFn) {
-		m_gtaCamPosFn    = camPosFn;
-		m_flushRwStateFn = flushRwFn;
+	void                 SetGtaHostCallbacks(GtaCamPosFn camPosFn, CustomVsMotionFn customVsMotionFn = nullptr) {
+		m_gtaCamPosFn      = camPosFn;
+		m_customVsMotionFn = customVsMotionFn;
 	}
 	void                 SetOverlayCallbacks(D3D11Presenter::OverlayRenderFn renderFn, D3D11Presenter::OverlayShutFn shutFn) {
 		m_presenter.SetOverlayCallbacks(renderFn, shutFn);
 	}
 	void                 SetHostShutdownCallback(void (*fn)()) { m_hostShutdownFn = fn; }
 	uint32_t             DeviceGen() const { return m_deviceGen.load(std::memory_order_acquire); }
-	void                 RegisterLiveShadowSurf(D11Surface9 *s) { AcquireSRWLockExclusive(&m_liveResLock); m_liveShadowSurfs.insert(s); ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 UnregisterLiveShadowSurf(D11Surface9 *s) { AcquireSRWLockExclusive(&m_liveResLock); m_liveShadowSurfs.erase(s); ReleaseSRWLockExclusive(&m_liveResLock); }
+	void                 RegisterLiveShadowSurf(D11Surface9 *s) { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveShadowSurfs.insert(s); }); }
+	void                 UnregisterLiveShadowSurf(D11Surface9 *s) { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveShadowSurfs.erase(s); }); }
+	void                 RegisterLiveSurf(D11Surface9 *s) { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveSurfs.insert(s); }); }
+	void                 UnregisterLiveSurf(D11Surface9 *s) { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveSurfs.erase(s); }); }
 	float                MeasuredRenderFps() const { return m_presenter.MeasuredRenderFps(); }
 	float                TakeMaxFrameDtMs() { return m_presenter.TakeMaxFrameDtMs(); }
 	uint32_t             TakeReplayCount() { return m_presenter.TakeReplayCount(); }
@@ -401,6 +400,7 @@ public:
 		return (p == BringupStage::kComplete) ? m_ownFailStage : p;
 	}
 	bool                 IsRetainedReady() const { return m_presenter.IsRetainedReady(); }
+	const RetainedVramBudget &RetainedVramBudgetInfo() const { return m_presenter.RetainedVramBudgetInfo(); }
 	FrameDrawStats       LastFrameDrawStats() const {
 		AcquireSRWLockShared(&m_statsLock);
 		const FrameDrawStats snap = m_lastStats;
@@ -410,9 +410,11 @@ public:
 	void                 DrainStaticTexUploads() { m_presenter.DrainStaticUploadsSync(); }
 	bool                 ReclaimSurfaceCpuWriteAccess(D11Surface9 *surf, bool needNewAlloc, bool wantZero = false);
 	bool                 ReclaimSurfaceCpuWriteAccessLocked(D11Surface9 *surf, bool needNewAlloc, bool wantZero, bool allowFlushMainCmd);
+	GpuMemoryMb          GpuMemory() const { return QueryGpuMemory(m_presenter.Device()); }
 	void                 GetDebugSimPhaseQpc(int64_t &prevPresEnd, int64_t &begScene, int64_t &endScene, float &waitSlotMs) const {
 		prevPresEnd = m_dbgPrevPresEndQpc; begScene = m_dbgBeginSceneQpc; endScene = m_dbgEndSceneQpc; waitSlotMs = m_dbgLastWaitSlotMs;
 	}
+	int64_t              DebugPresentHookQpc() const { return m_dbgPresentHookQpc.QuadPart; }
 	bool                 HasCustomShadersBound() const { return m_vs != nullptr || m_ps != nullptr; }
 	bool                 HasCustomPixelShaderBound() const { return m_ps != nullptr; }
 	const void          *BoundVertexShader() const { return static_cast<const IDirect3DVertexShader9 *>(m_vs); }
@@ -421,18 +423,18 @@ public:
 	bool                 IsRenderingToMainTarget() const { return m_curRT != nullptr && m_curRT == m_mainColor; }
 	DWORD                AmbientColor() const { return m_rs[D3DRS_AMBIENT]; }
 	GfxMemory            CountGfxMemory();
-	void                 RegisterLiveTexture(D11Texture9 *t)        { AcquireSRWLockExclusive(&m_liveResLock); m_liveTextures.insert(t); ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 UnregisterLiveTexture(D11Texture9 *t)      { AcquireSRWLockExclusive(&m_liveResLock); m_liveTextures.erase(t);  ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 RegisterLiveCube(D11CubeTexture9 *c)       { AcquireSRWLockExclusive(&m_liveResLock); m_liveCubes.insert(c);    ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 UnregisterLiveCube(D11CubeTexture9 *c)     { AcquireSRWLockExclusive(&m_liveResLock); m_liveCubes.erase(c);     ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 RegisterLiveVb(D11VertexBuffer9 *b)        { AcquireSRWLockExclusive(&m_liveResLock); m_liveVbs.insert(b);      ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 UnregisterLiveVb(D11VertexBuffer9 *b)      { AcquireSRWLockExclusive(&m_liveResLock); m_liveVbs.erase(b);       ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 RegisterLiveIb(D11IndexBuffer9 *b)         { AcquireSRWLockExclusive(&m_liveResLock); m_liveIbs.insert(b);      ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 UnregisterLiveIb(D11IndexBuffer9 *b)       { AcquireSRWLockExclusive(&m_liveResLock); m_liveIbs.erase(b);       ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 RegisterLiveVs(D11VertexShader9 *s)        { AcquireSRWLockExclusive(&m_liveResLock); m_liveVs.insert(s);       ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 UnregisterLiveVs(D11VertexShader9 *s)      { AcquireSRWLockExclusive(&m_liveResLock); m_liveVs.erase(s);        ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 RegisterLivePs(D11PixelShader9 *s)         { AcquireSRWLockExclusive(&m_liveResLock); m_livePs.insert(s);       ReleaseSRWLockExclusive(&m_liveResLock); }
-	void                 UnregisterLivePs(D11PixelShader9 *s)       { AcquireSRWLockExclusive(&m_liveResLock); m_livePs.erase(s);        ReleaseSRWLockExclusive(&m_liveResLock); }
+	void                 RegisterLiveTexture(D11Texture9 *t)        { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveTextures.insert(t); }); }
+	void                 UnregisterLiveTexture(D11Texture9 *t)      { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveTextures.erase(t); }); }
+	void                 RegisterLiveCube(D11CubeTexture9 *c)       { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveCubes.insert(c); }); }
+	void                 UnregisterLiveCube(D11CubeTexture9 *c)     { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveCubes.erase(c); }); }
+	void                 RegisterLiveVb(D11VertexBuffer9 *b)        { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveVbs.insert(b); }); }
+	void                 UnregisterLiveVb(D11VertexBuffer9 *b)      { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveVbs.erase(b); }); }
+	void                 RegisterLiveIb(D11IndexBuffer9 *b)         { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveIbs.insert(b); }); }
+	void                 UnregisterLiveIb(D11IndexBuffer9 *b)       { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveIbs.erase(b); }); }
+	void                 RegisterLiveVs(D11VertexShader9 *s)        { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveVs.insert(s); }); }
+	void                 UnregisterLiveVs(D11VertexShader9 *s)      { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_liveVs.erase(s); }); }
+	void                 RegisterLivePs(D11PixelShader9 *s)         { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_livePs.insert(s); }); }
+	void                 UnregisterLivePs(D11PixelShader9 *s)       { WithSrwExclusiveSeh(&m_liveResLock, [&] { m_livePs.erase(s); }); }
 	const RetainedRenderStates &SnapshotRetainedRenderStates();
 	D11Texture9         *ValidateProxyTexture(IDirect3DTexture9 *tex);
 	bool                 CopyTargetToTexture(D11Texture9 *src, D11Texture9 *dst);
@@ -504,6 +506,9 @@ public:
 	bool                 TryRenameTexForMidFrameOverwrite(D11Surface9 *owner, ID3D11Texture2D *&tex, uint32_t subres,
 	                                                      uint32_t x, uint32_t y, uint32_t w, uint32_t h);
 
+	struct StateSnapshot;
+	void AddFarLights(StateSnapshot &out) const;
+
 	// Exact per-state recorded snapshot for D3D9-conformant D11StateBlock9.
 	struct StateSnapshot {
 		uint64_t                  rsMask[4]    = {}; // 256 render states
@@ -511,6 +516,7 @@ public:
 		uint16_t                  smpMask[kSamplerCount]   = {}; // sampler state bits by stage
 		uint32_t                  texMask      = 0;
 		uint8_t                   vbMask       = 0;  // streams 0..3
+		uint16_t                  streamFreqMask = 0; // streams 0..15 with a recorded divider
 		uint8_t                   xfMask       = 0;  // bit0=W, 1=V, 2=P, 3..6=Tex0..3
 		uint8_t                   lightMask    = 0;  // lights 0..7
 		uint8_t                   lightEnMask  = 0;  // light enable 0..7
@@ -528,6 +534,10 @@ public:
 		uint16_t                  psConstBMask   = 0;
 		uint16_t                  vsConstB       = 0;
 		uint16_t                  psConstB       = 0;
+		uint16_t                  vsConstIMask   = 0;
+		uint16_t                  psConstIMask   = 0;
+		int                       vsConstI[16 * 4] = {};
+		int                       psConstI[16 * 4] = {};
 
 		uint32_t                  rs[256]      = {};
 		uint32_t                  tss[4][33]   = {};
@@ -536,6 +546,7 @@ public:
 		D11VertexBuffer9         *vb[4]        = {};
 		UINT                      vbOff[4]     = {};
 		UINT                      vbStride[4]  = {};
+		uint32_t                  streamFreq[kStreamFreqStreams] = {}; // 0 = never set, i.e. divider 1
 		D11IndexBuffer9          *ib           = nullptr;
 		D11VertexDecl9           *vdecl        = nullptr;
 		DWORD                     fvf          = 0;
@@ -548,16 +559,26 @@ public:
 		D3DMATERIAL9              material{};
 		D3DLIGHT9                 lights[8]{};
 		bool                      lightEn[8]   = {};
+		struct FarLight {
+			DWORD     index;
+			D3DLIGHT9 light;
+			bool      enabled, hasLight, hasEnable;
+		};
+		std::vector<FarLight>     farLights; // indices from 8 up
+		std::vector<uint16_t>     farSlot;   // by light index: position in farLights + 1
+		FarLight                 &Far(DWORD index);
 		D3DVIEWPORT9              vp{};
 		RECT                      scissor{};
 		float                     vsConstF[256 * 4] = {};
 		float                     psConstF[256 * 4] = {};
 	};
 
-	void CaptureState(StateSnapshot &out);
-	void ApplyState(const StateSnapshot &in);
+	HRESULT CaptureState(StateSnapshot &out);
+	HRESULT ApplyState(const StateSnapshot &in);
+	void ApplyStateLocked(const StateSnapshot &in);
 
 private:
+	HRESULT SetShaderConstI(bool isPs, UINT start, const int *data, UINT count);
 	HRESULT CopyRenderTargetData(D11Surface9 *s, D11Surface9 *d, uintptr_t cpuCaller);
 	HRESULT RecordStretchRect(D11Surface9 *s, const RECT *srcR, D11Surface9 *d, const RECT *dstR,
 	                          D3DTEXTUREFILTERTYPE filter, bool once);
@@ -616,6 +637,7 @@ private:
 	void FlushRetainedIfTransparent();
 	void FlushRetainedIfLit();
 	void InitDefaultState();
+	HRESULT SetLiveTransform(D3DTRANSFORMSTATETYPE state, const D3DMATRIX &mat);
 	void ReplayAllStateToCmd();
 	void RecordLast3DViewIfPerspective();
 	void FlushDirtyShaderConsts();
@@ -632,6 +654,7 @@ private:
 	HWND                      m_hwnd;
 	D3DPRESENT_PARAMETERS     m_pp;
 	D3DDEVICE_CREATION_PARAMETERS m_createParams{};
+	DeviceCapsCache               m_deviceCapsCache{};
 	ApiLock                   m_apiLock{}; // Lock order #1; active only when D3DCREATE_MULTITHREADED is requested.
 	DWORD                     m_simThreadId = 0;
 	SkinShaderPrewarm         m_skinPrewarm; // [SimThread]
@@ -656,6 +679,7 @@ private:
 	FrameCmdBuffer            m_offscreenCmd{};
 	uint32_t                  m_offscreenSeq   = 0u;
 	bool                      m_offscreenDirty = false;
+	bool                      m_offscreenNeedsStaticDrain = false;
 	bool                      m_mainColorCopied = false;
 	bool OnSetRenderTargetOffscreen(D11Surface9 *newRt);
 	void ExitOffscreenIso();
@@ -688,6 +712,7 @@ private:
 	D3DMATRIX                 m_view{};
 	D3DMATRIX                 m_proj{};
 	D3DMATRIX                 m_texMat[4]{};
+	float                     m_clipPlanes[kD3D9MaxUserClipPlanes][4]{};
 	D3DMATRIX                 m_last3DView{};
 	D3DMATRIX                 m_last3DProj{};
 	bool                      m_hasLast3DView = false;
@@ -701,7 +726,9 @@ private:
 	bool                      m_lightEn[8]   = {};
 	uint32_t                  m_hwLightOwner[8] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
 	std::vector<D3DLIGHT9>    m_lightStore;
-	std::vector<uint8_t>      m_lightStoreEn;
+	std::vector<uint8_t>      m_lightStoreEn;    // bit 0: enabled, bit 1: listed in m_farLightIds
+	std::vector<DWORD>        m_farLightIds;     // Lights from index 8 up that were ever set or enabled.
+	void                      NoteFarLight(DWORD idx);
 	std::vector<DWORD>        m_displacedLights; // Enabled, but without a hardware slot.
 	void ResetLightStore();
 	void SetLightImpl(DWORD idx, const D3DLIGHT9 &light);
@@ -713,6 +740,7 @@ private:
 	D11VertexBuffer9         *m_vb[4]        = {};
 	D11VertexBuffer9         *m_heldVb[4]    = {};
 	UINT                      m_vbOff[4]     = {};
+	UINT                      m_streamFreq[kStreamFreqStreams] = {}; // 0 = never set, reported as 1
 	UINT                      m_vbStride[4]  = {};
 	D11IndexBuffer9          *m_ib           = nullptr;
 	D11IndexBuffer9          *m_heldIb       = nullptr;
@@ -734,6 +762,7 @@ private:
 	BOOL                      m_cursorVis    = FALSE;
 	std::atomic<bool>         m_d3dCursorVis{ false };
 	D11StateBlock9           *m_recordingSb  = nullptr;
+	bool                      m_applyingSb   = false;
 	void                     *m_detourPresent  = nullptr;
 	void                     *m_detourReset    = nullptr;
 	void                     *m_detourEndScene = nullptr;
@@ -750,8 +779,9 @@ private:
 	SimViewPublishFn          m_simViewPublishFn = nullptr;
 	MenuActiveFn              m_menuActiveFn     = nullptr;
 	GtaCamPosFn               m_gtaCamPosFn      = nullptr;
-	FlushRwStatesFn           m_flushRwStateFn   = nullptr;
+	CustomVsMotionFn          m_customVsMotionFn = nullptr;
 	bool                      m_postFxRasterPending = false; // [DeviceApi]
+	bool                      m_postFxRasterStretchTried = false; // [DeviceApi]
 	DWORD                     m_resolvingTid    = 0;
 	IDirect3DBaseTexture9    *m_resolvedTex     = nullptr;
 	IDirect3DDevice9         *m_dirtyProxyDev   = nullptr;
@@ -789,7 +819,6 @@ private:
 	ReplayBlockTrace          m_replayBlocks{}; // [SimThread]
 	bool                      m_mainColorDirtyThisFrame  = false;
 	bool                      m_emittedRetainedThisFrame = false;
-	bool                      m_inRwFlush                = false;
 	bool                      m_mainHasStencil           = true;
 	bool                      m_depthViewBlocked         = false; // driver refused the depth views once
 	uint32_t                  m_curPassthroughMotionId   = 0u;
@@ -807,6 +836,7 @@ private:
 	int64_t                   m_dbgBeginSceneQpc  = 0;
 	int64_t                   m_dbgEndSceneQpc    = 0;
 	int64_t                   m_dbgPrevPresEndQpc = 0;
+	LARGE_INTEGER             m_dbgPresentHookQpc{}; // [SimThread] Entry into the foreign Present hook, 0 without one.
 	float                     m_dbgLastWaitSlotMs = 0.0f;
 	struct PendingCpuTrim {
 		D11Surface9 *surf   = nullptr;
@@ -815,6 +845,8 @@ private:
 	};
 	std::vector<PendingCpuTrim> m_pendingCpuTrims;
 	uint64_t                    m_pendingCpuTrimBytes = 0;
+	std::atomic<uint64_t>       m_pendingCpuTrimBudgetBytes{ 96ull * 1024ull * 1024ull };
+	void                        UpdatePendingCpuTrimBudget(uint32_t freeVaMb);
 	struct ShadowTexEntry {
 		ID3D11Texture2D          *tex = nullptr;
 		ID3D11ShaderResourceView *srv = nullptr;
@@ -846,6 +878,8 @@ private:
 	uint64_t                    m_texPoolBytes = 0;
 	std::atomic<uint64_t>       m_texPoolBudgetBytes{ kTex2DPoolMaxBytes };
 	uint64_t                    m_trimTexThrough = 0; // [SimThread] Retirement cutoff at the last pressure signal.
+	uint64_t                    m_lastVaPollMs   = 0; // [SimThread] Wall-clock guard so low-SimHz bursts still poll VA every 500ms.
+	std::atomic<uint32_t>       m_lastFreeVaMb{ 0u };
 	void                        UpdateTex2DPoolBudget(uint32_t freeVaMb);
 	void                        TrimRetiredTextures();
 	void                        ClearTex2DPool();
@@ -859,6 +893,7 @@ private:
 	std::unordered_set<D11VertexShader9 *> m_liveVs;
 	std::unordered_set<D11PixelShader9 *>  m_livePs;
 	std::unordered_set<D11Surface9 *>      m_liveShadowSurfs;
+	std::unordered_set<D11Surface9 *>      m_liveSurfs;
 	std::unordered_map<DWORD, D11VertexDecl9 *> m_fvfDeclCache;
 	std::atomic<uint32_t>                  m_deviceGen{ 1u };
 	void                                 (*m_hostShutdownFn)() = nullptr;

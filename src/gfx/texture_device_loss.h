@@ -18,6 +18,16 @@ inline HRESULT TextureCreateError(HRESULT hr)
 	return IsTextureDeviceLoss(hr) ? D3DERR_DEVICELOST : D3DERR_OUTOFVIDEOMEMORY;
 }
 
+// Real D3D9 keeps D3DPOOL_MANAGED / D3DPOOL_SYSTEMMEM / D3DPOOL_SCRATCH textures backed in system
+// memory so CreateTexture() succeeds while the device is lost (TDR) and materializes them on Reset().
+// Returning D3DERR_DEVICELOST for D3DPOOL_MANAGED traps RenderWare/Amazing TXD loaders in a retry
+// loop instead of letting the frame reach Present()/Reset() (#530824).
+constexpr bool CanCreateCpuBackedTextureOnDeviceLoss(D3DPOOL pool, DWORD usage, bool hasSharedHandle) noexcept
+{
+	return !hasSharedHandle && pool != D3DPOOL_DEFAULT &&
+	       (usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)) == 0u;
+}
+
 class TextureDeviceLoss {
 public:
 	HRESULT Reason() const { return m_reason.load(std::memory_order_acquire); }

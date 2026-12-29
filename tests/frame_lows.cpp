@@ -50,12 +50,17 @@ int main()
 		now += us * 10LL;
 		(p.*Get(Update{}))(0, 0, now, false, hr);
 	};
+	// An unsampled percentile is unknown, not 0 FPS, so an expectation of 0 here means NaN - and a
+	// regression back to 0.0 has to fail rather than pass quietly.
 	auto expect = [&](const char *label, float one, float tenth) {
 		mc::TelemetrySnapshot t{};
 		mc::TelemetryRead(t);
-		if (std::fabs(t.fps1PctLow - one) < 0.01f && std::fabs(t.fps01PctLow - tenth) < 0.01f) return;
-		std::printf("FAIL %s got %.3f/%.3f expected %.3f/%.3f\n",
-		            label, t.fps1PctLow, t.fps01PctLow, one, tenth);
+		const auto matches = [](float got, float want) {
+			return (want <= 0.0f) ? std::isnan(got) : (std::fabs(got - want) < 0.01f);
+		};
+		if (matches(t.fps1PctLow, one) && matches(t.fps01PctLow, tenth)) return;
+		std::printf("FAIL %s got %.3f/%.3f expected %s/%s\n", label, t.fps1PctLow, t.fps01PctLow,
+		            one <= 0.0f ? "unknown" : "value", tenth <= 0.0f ? "unknown" : "value");
 		++errors;
 	};
 	tick(0);

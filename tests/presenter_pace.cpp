@@ -95,15 +95,66 @@ static void TestGpuBoundEntry()
 	Check(recovering.active, "eleven good frames are not enough to leave");
 	recovering.Update(simHz, cap, 80.0f, 0u, 2.0f, 3.0f, 3.0f, entered);
 	Check(!recovering.active, "the twelfth leaves");
-	Check(!recovering.Update(simHz, simHz, 30.0f, 0u, 9.0f, 9.0f, 9.0f, entered),
-	      "a cap at or below Sim Hz keeps the state off");
+	// #257: MaxFps <= SimHz (e.g. SimHz=100, MaxFps=60 on a 15W iGPU/DXVK running at 32 FPS / 26.4 ms GPU)
+	// MUST engage GPU-bound pacing after 12 frames, drop non-Replay pace depth to 1, and recover cleanly
+	// once GPU returns below the 60 Hz budget, without falsely firing on a CPU-bound Sim with GPU headroom.
+	GpuBoundNoReplayState capped;
+	entered = false;
+	for (int i = 0; i < 20; ++i) capped.Update(100u, 60u, 40.0f, 0u, 2.5f, 0.2f, 4.0f, entered);
+	Check(!capped.active && !entered, "CPU-bound Sim under MaxFps=60 with fast GPU stays off");
+	for (int i = 0; i < 11; ++i) capped.Update(100u, 60u, 32.3f, 0u, 30.2f, 0.03f, 26.36f, entered);
+	Check(!capped.active, "capped GPU saturation waits for the 12-frame streak");
+	capped.Update(100u, 60u, 32.3f, 0u, 30.2f, 0.03f, 26.36f, entered);
+	Check(entered && capped.active, "MaxFps <= SimHz engages GPU-bound state under GPU saturation (#257)");
+	Check(GpuBoundNoReplayState::NonReplayPaceDepth(capped.active, 26.36f, 3.0f, 32.3f) == 1u,
+	      "heavy GPU saturation uses 1-in-flight GPU pace depth");
+	Check(GpuBoundNoReplayState::NonReplayPaceDepth(capped.active, 11.0f, 8.0f, 58.0f) == 2u,
+	      "moderate GPU-bound state uses 2-in-flight GPU pace depth");
+	// #429/#460120/#460156: NonReplayQueuePaceDepth keeps fast GPUs (<2 ms) unpaced (0), while engaging
+	// 2-in-flight pacing on >=2 ms GPUs under CEF (Evolve/Arizona/Amazing) or blocking DXGI Present (>=0.8 ms).
+	Check(GpuBoundNoReplayState::NonReplayQueuePaceDepth(false, false, 0.81f, 1.0f, 0.30f, 400.0f) == 0u,
+	      "fast GPU (<2 ms) stays unpaced in non-replay mode");
+	Check(GpuBoundNoReplayState::NonReplayQueuePaceDepth(false, true,  0.81f, 1.0f, 1.50f, 400.0f) == 0u,
+	      "fast GPU (<2 ms) even with CEF stays unpaced in non-replay mode");
+	Check(GpuBoundNoReplayState::NonReplayQueuePaceDepth(false, true,  2.87f, 1.16f, 0.20f, 210.0f) == 2u,
+	      "Evolve/CEF >=2 ms GPU uses 2-in-flight non-replay pacing to prevent Present/WaitSlot stalls");
+	Check(GpuBoundNoReplayState::NonReplayQueuePaceDepth(false, false, 2.90f, 1.12f, 1.22f, 215.0f) == 2u,
+	      "non-CEF >=2 ms GPU with blocking Present uses 2-in-flight non-replay pacing");
+	Check(GpuBoundNoReplayState::NonReplayQueuePaceDepth(false, false, 2.90f, 1.12f, 0.25f, 215.0f) == 0u,
+	      "non-CEF >=2 ms GPU with fast non-blocking Present stays unpaced");
+	Check(GpuBoundNoReplayState::NonReplayQueuePaceDepth(true,  false, 26.36f, 3.0f, 0.10f, 32.3f) == 1u,
+	      "gpuBoundActive delegates to 1-in-flight pace depth");
+	// Broken GPU timer (lastGpuMs=0) while WaitForGpuPaceSlot absorbs the GPU stall must stay locked without oscillation.
+	int oscFlips = 0;
+	bool oscPrev = capped.active;
+	for (int i = 0; i < 60; ++i) {
+		const bool cur = capped.Update(100u, 60u, 32.3f, 0u, 3.0f, 0.03f, 0.0f, entered, 25.0f);
+		if (cur != oscPrev) { ++oscFlips; oscPrev = cur; }
+	}
+	Check(capped.active && oscFlips == 0, "paceWait keeps broken-timer GPU saturation stable without oscillation");
+	for (int i = 0; i < 12; ++i) capped.Update(100u, 60u, 60.0f, 0u, 3.0f, 0.2f, 11.5f, entered);
+	Check(!capped.active, "capped GPU-bound state recovers cleanly when GPU drops below budget");
+
+	// Uncapped lockstep (SimHz=0, MaxFps=0): idle at 200 FPS, active when crushed to 32 FPS.
+	GpuBoundNoReplayState lockstep;
+	for (int i = 0; i < 20; ++i) lockstep.Update(0u, 0u, 200.0f, 0u, 2.0f, 0.2f, 3.0f, entered);
+	Check(!lockstep.active, "fast uncapped lockstep stays off");
+	for (int i = 0; i < 12; ++i) lockstep.Update(0u, 0u, 32.0f, 0u, 30.0f, 0.1f, 26.0f, entered);
+	Check(lockstep.active, "saturated uncapped lockstep activates GPU-bound pacing");
+
+	// Sim queue backpressure: tightens to 1 when GPU-bound, 2 normally, full cushion only during Async VS wait.
+	Check(MaxQueuedVisibleFrames(true,  false, 8) == 1, "GPU-bound caps queued visible frames to 1");
+	Check(MaxQueuedVisibleFrames(false, false, 8) == 2, "normal mode caps queued visible frames to 2");
+	Check(MaxQueuedVisibleFrames(false, true,  8) == 6, "Async VS wait opens full 6-frame cushion");
+	Check(MaxQueuedVisibleFrames(true,  true,  8) == 6, "Async VS wait still opens cushion if GPU-bound");
 }
 
 // Pace depth decides how many frames may be in flight. The CEF ladder (#57229) is the delicate part:
 // 2-in-flight up to 7.5 ms, straight back to 1-in-flight on a Chromium stall.
 static void TestPaceDepth()
 {
-	uint32_t state = 0, hold = 0, cool = 0;
+	uint32_t state = 0, cool = 0;
+	int32_t hold = 0;
 	Check(GpuPaceDepthPolicy::Step(0u, 2000.0f, 0.4f, false, false, false, state, hold, cool) == 4u,
 	      "a very fast GPU above 1800 fps starts 4-in-flight");
 	state = hold = cool = 0;
@@ -143,6 +194,19 @@ static void TestPaceDepth()
 		      "the climb is held");
 	GpuPaceDepthPolicy::Step(0u, 240.0f, 5.0f, true, false, false, state, hold, cool);
 	Check(state == 2u, "and lands on the sixteenth frame");
+	// A burst in one direction must not be credit for a move in the opposite direction.
+	state = 2u; hold = cool = 0u;
+	for (int i = 0; i < 15; ++i)
+		GpuPaceDepthPolicy::Step(0, 130.0f, 11.0f, true, true, false, state, hold, cool);
+	GpuPaceDepthPolicy::Step(0, 130.0f, 0.5f, true, true, false, state, hold, cool);
+	Check(state == 2u, "15 slow CEF frames followed by a fast frame raised queue depth");
+	for (int i = 0; i < 15; ++i)
+		GpuPaceDepthPolicy::Step(0, 130.0f, 0.5f, true, true, false, state, hold, cool);
+	Check(state == 3u, "16 consecutive fast frames should still raise depth");
+	state = 2u; hold = 0;
+	for (int i = 0; i < 32; ++i)
+		GpuPaceDepthPolicy::Step(0, 130.0f, i % 2 ? 11.0f : 0.5f, true, true, false, state, hold, cool);
+	Check(state == 2u, "mixed frame times must not lower depth");
 }
 
 // Vsync lock recovery: two staged attempts, then give up, with a cooldown between episodes.
@@ -245,6 +309,7 @@ static void TestFseBackoff()
 	Check(st.OnExternalDrop(9000u) == 24000u, "the third doubles again");
 	Check(st.OnExternalDrop(10000u) == 30000u, "the fourth hits the cap");
 	Check(st.OnExternalDrop(11000u) == 30000u, "and stays capped");
+	Check(!st.IsSessionYielded(), "5 drops still retries transiently");
 
 	// Fifteen seconds of stable exclusive fullscreen forgets the ladder.
 	st.OnFseEntered(20000u);
@@ -252,6 +317,14 @@ static void TestFseBackoff()
 	for (uint64_t t = 20000u; t < 36000u; t += 1000u) st.OnStableTick(t, true);
 	Check(st.consecutiveDrops == 0u, "a stable run resets the ladder");
 	Check(st.ComputeBackoffMs() == 6000u, "so the next drop starts from the base again");
+
+	// Persistent overlay blocking FSE 8 consecutive times yields until Reset (Alt-Tab or /mc fse).
+	for (uint32_t i = 0; i < FseExternalDropState::kSessionYieldDrops; ++i)
+		st.OnExternalDrop(40000u + static_cast<uint64_t>(i) * 1000u);
+	Check(st.IsSessionYielded(), "8 consecutive drops stops 30s FSE thrashing");
+	Check(st.IsCoolingDown(999999999ull), "session yield keeps cooling down indefinitely");
+	st.Reset();
+	Check(!st.IsSessionYielded() && !st.IsCoolingDown(1000u), "Reset clears session yield");
 
 	// Without FSE the stable tick does nothing.
 	FseExternalDropState outside;
@@ -374,6 +447,10 @@ static void TestReplaySampling()
 	      "waiting already spent leaves no budget");
 	Check(GpuPaceDepthPolicy::WaitBudgetQpc(false, 2.0f, 3u, freq, 0) == freq * 35 / 1000,
 	      "fewer than four buffers falls back to the fixed budget");
+	Check(GpuPaceDepthPolicy::WaitBudgetQpc(false, 28.0f, 4u, freq, 0) == freq * 42 / 1000,
+	      "heavy GPU frames (>25ms) extend pace wait budget to 1.5x so the fence finishes");
+	Check(GpuPaceDepthPolicy::WaitBudgetQpc(false, 90.0f, 4u, freq, 0) == freq * 80 / 1000,
+	      "extended pace wait budget is capped at 80ms");
 }
 
 // The block trace explains why the previous frame could not be shown again.
@@ -448,11 +525,62 @@ static void TestHiddenTimerSampling()
 			return;
 		}
 	}
+	uint32_t capCtr = 500u;
+	Check(GpuBoundNoReplayState::ShouldSampleSimGpuTimer(false, false, 14.0f, 0u, capCtr, 60u),
+	      "hidden HUD keeps sampling GPU timer when near/over MaxFps=60 budget");
+}
+
+// Coupled mode (DecoupledTick=0 or Sentinel < L4): SimThread is NOT paced by DecoupledLoop, so
+// Presenter must enforce MaxFps even when SimHz == MaxFps (e.g. SimHz=60, MaxFps=60, #447356).
+static void TestCoupledMaxFpsCapEnforcement()
+{
+	const uint32_t effCoupled60 = EffectivePacedSimHz(false, 60u);
+	Check(effCoupled60 == 0u, "coupled mode treats SimThread as unpaced (effCfgSimHz=0)");
+	Check(ShouldPresenterWaitForCap(60u, effCoupled60),
+	      "coupled MaxFps=60 with SimHz=60 must still wait on PresentSchedule (#447356)");
+	Check(!ShouldPresenterWaitForCap(0u, effCoupled60), "uncapped coupled mode never waits on cap");
+
+	const uint32_t effDecoupled60 = EffectivePacedSimHz(true, 60u);
+	Check(effDecoupled60 == 60u, "decoupled mode preserves resolved SimHz");
+	Check(!ShouldPresenterWaitForCap(60u, effDecoupled60),
+	      "decoupled lockstep MaxFps==SimHz lets DecoupledLoop own the 60 Hz pace");
+	Check(ShouldPresenterWaitForCap(144u, effDecoupled60),
+	      "decoupled Replay cap above SimHz still paces PresentSchedule");
+}
+
+// Uncapped phase alignment (#429/#447620): NEW_SIM, REP#1, and REP#2+ must share the exact same
+// eval->Present offset on both Present-bound GPUs (RX 580 MSAA 8x) and fast CPU-bound tearing GPUs.
+static void TestUncappedEvalLeadPhaseAlignment()
+{
+	auto near = [](float a, float b) { return std::fabs(a - b) < 1e-3f; };
+
+	// #447620 (RX 580 Present-bound): NEW_SIM 1.92+1.55=3.47 ms, REP#1 0.86+2.62=3.48 ms, REP#2+ 0.86+2.64=3.50 ms.
+	const float basePres = (std::min)(3.47f, 3.50f);
+	const float simLeadP  = ComputeUncappedEvalLeadMs(3.47f, basePres, 1.92f);
+	const float rep1LeadP = ComputeUncappedEvalLeadMs(3.48f, basePres, 0.86f);
+	const float rep2LeadP = ComputeUncappedEvalLeadMs(3.50f, basePres, 0.86f);
+	Check(near(3.47f - simLeadP, 3.47f) && near(3.48f - rep1LeadP, 3.47f) && near(3.50f - rep2LeadP, 3.47f),
+	      "Present-bound RX 580 keeps identical eval->Present offset across NEW_SIM, REP#1, and REP#2+");
+
+	// Fast CPU-bound tearing GPU: NEW_SIM 2.0+0.1=2.1 ms, REP#1 1.4 ms (extra flush), REP#2+ 0.5+0.1=0.6 ms.
+	const float baseCpu = (std::min)(2.10f, 0.60f);
+	const float simLeadC  = ComputeUncappedEvalLeadMs(2.10f, baseCpu, 2.00f);
+	const float rep1LeadC = ComputeUncappedEvalLeadMs(1.40f, baseCpu, 0.50f);
+	const float rep2LeadC = ComputeUncappedEvalLeadMs(0.60f, baseCpu, 0.50f);
+	Check(near(simLeadC, 1.50f) && near(rep1LeadC, 0.80f) && near(rep2LeadC, 0.00f),
+	      "CPU-bound tearing leads only the slower paths so all three land at 0.60 ms eval->Present");
+	Check(near(2.10f - simLeadC, 0.60f) && near(1.40f - rep1LeadC, 0.60f) && near(0.60f - rep2LeadC, 0.60f),
+	      "CPU-bound tearing eval->Present offsets match bit-for-bit across all phases");
+
+	// Warmup before both totals are sampled falls back to clamped exec lead.
+	Check(near(ComputeUncappedEvalLeadMs(0.0f, 0.0f, 1.80f), 1.80f), "warmup falls back to exec lead");
 }
 
 int main()
 {
 	TestHiddenTimerSampling();
+	TestCoupledMaxFpsCapEnforcement();
+	TestUncappedEvalLeadPhaseAlignment();
 	TestPresentWork();
 	TestPresentSchedule();
 	TestGpuBoundEntry();

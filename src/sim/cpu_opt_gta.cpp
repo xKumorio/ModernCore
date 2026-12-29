@@ -44,7 +44,8 @@ constexpr uintptr_t kStoreStaticShadow   = 0x70BA00u;
 constexpr uintptr_t kRenderStaticShadows = 0x708300u;
 constexpr uintptr_t kTimeMsAddr          = 0xB7CB84u;
 
-constexpr uintptr_t kOcclusionProcess    = 0x7201C0u;
+constexpr uintptr_t kOcclusionProcessCall = 0x555859u;
+constexpr uintptr_t kOcclusionProcess     = 0x7201C0u;
 constexpr uintptr_t kIsEntityOccluded    = 0x71FAE0u;
 constexpr uintptr_t kNumActiveOccluders  = 0xC73CC0u;
 constexpr uintptr_t kUpdateAtomicDnCols  = 0x5D6850u;
@@ -343,21 +344,30 @@ bool InstallOcclusionOff()
 	if (g_occlusionInstalled) return true;
 	if (!g_cfg.occlusionOff) { LogInfo("OcclusionOff: disabled in ModernCore.ini"); return false; }
 	if (!IsGta10US()) { LogInfo("OcclusionOff: non-1.0US exe - skipped"); return false; }
-	static constexpr uint8_t kExpect[14] = { 0x51, 0xA1, 0x14, 0x29, 0xB7, 0x00, 0x53, 0x55, 0x56, 0x57, 0x33, 0xFF, 0x3B, 0xC7 };
-	if (!IsReadableRange(reinterpret_cast<const void *>(kOcclusionProcess), sizeof(kExpect)) ||
-	    memcmp(reinterpret_cast<const void *>(kOcclusionProcess), kExpect, sizeof(kExpect)) != 0) {
-		LogInfo("OcclusionOff: 0x7201C0 already patched or non-standard - skipped");
+	// Patch the sole CRenderer::ConstructRenderList callsite (0x555859: E8 62 A9 1C 00 -> 0x7201C0)
+	// instead of 0x7201C0 itself. MTA:SA (CWorldSA::SetOcclusionsEnabled), MixSets, and CLEO scripts
+	// toggle occlusions by writing a single byte (0xC3 / 0x51) at 0x7201C0; overwriting 0x7201C0..0x7201C4
+	// with a 5-byte JMP causes an instant crash at 0x7201C1 when an external mod restores 0x51.
+	uint8_t curCall[5]{};
+	uint8_t newCall[5]{};
+	if (!IsReadableRange(reinterpret_cast<const void *>(kOcclusionProcessCall), sizeof(curCall))) {
+		LogInfo("OcclusionOff: 0x555859 not readable - skipped");
 		return false;
 	}
-	uint8_t jmp[5] = { 0xE9u, 0, 0, 0, 0 };
-	const int32_t rel = Rel32(reinterpret_cast<const void *>(kOcclusionProcess), reinterpret_cast<const void *>(&HkOcclusionProcess));
-	memcpy(jmp + 1, &rel, 4);
-	if (!PatchBytes(kOcclusionProcess, nullptr, jmp, 5)) { LogWarn("OcclusionOff: PatchBytes(0x7201C0) failed"); return false; }
+	memcpy(curCall, reinterpret_cast<const void *>(kOcclusionProcessCall), sizeof(curCall));
+	if (!BuildCallsitePatch(curCall, kOcclusionProcessCall, kOcclusionProcess,
+	                        reinterpret_cast<uintptr_t>(&HkOcclusionProcess), newCall)) {
+		LogInfo("OcclusionOff: 0x555859 callsite already patched or non-standard (%02X %02X %02X %02X %02X) - skipped",
+		        curCall[0], curCall[1], curCall[2], curCall[3], curCall[4]);
+		return false;
+	}
+	if (!PatchBytes(kOcclusionProcessCall, nullptr, newCall, 5)) { LogWarn("OcclusionOff: PatchBytes(0x555859) failed"); return false; }
+	*reinterpret_cast<int32_t *>(kNumActiveOccluders) = 0;
 	g_occlusionInstalled = true;
 	// Also early-out CEntity::IsEntityOccluded (0x71FAE0) before it computes GetBoundCentre -> TransformFromObjectSpace.
 	static constexpr uint8_t kExpectOcc[6] = { 0x81, 0xEC, 0xAC, 0x00, 0x00, 0x00 };
 	const bool occFastOk = PatchTrampoline(kIsEntityOccluded, 6, kExpectOcc, reinterpret_cast<void *>(&HkIsEntityOccluded), reinterpret_cast<void **>(&g_origIsOccluded));
-	LogInfo("OcclusionOff: 2004 PS2 CPU software occlusion disabled (IsEntityOccluded earlyOut=%d)", occFastOk ? 1 : 0);
+	LogInfo("OcclusionOff: 2004 PS2 CPU software occlusion disabled via callsite 0x555859 (0x7201C0 untouched, IsEntityOccluded earlyOut=%d)", occFastOk ? 1 : 0);
 	return true;
 }
 
@@ -898,7 +908,8 @@ bool InstallBeatInfoAndFxOpt()
 	static constexpr uintptr_t kFxPrimBpAddr      = 0x004A2C40u;
 	static constexpr uint8_t   kFxExpect[6]       = { 0x81, 0xEC, 0xE8, 0x01, 0x00, 0x00 };
 	const bool okBeat = PatchTrampoline(kGetBeatInfoAddr, 7u, kBeatExpect, reinterpret_cast<void *>(&HkGetBeatInfo), reinterpret_cast<void **>(&g_origGetBeatInfo));
-	const bool okFx   = PatchTrampoline(kFxPrimBpAddr, 6u, kFxExpect, reinterpret_cast<void *>(&HkFxPrimBpRender), reinterpret_cast<void **>(&g_origFxPrimBpRender));
+	const bool okFx   = PatchTrampoline(kFxPrimBpAddr, 6u, kFxExpect, reinterpret_cast<void *>(&HkFxPrimBpRender), reinterpret_cast<void **>(&g_origFxPrimBpRender),
+	                                    "FxPrimBP empty-emitter skip (CPU opt)");
 	// Disable dead PS2 CLoadMonitor QPC storm & 2003 RenderWare CRT qsort triangle sort (kills 120ms streaming freezes!).
 	static constexpr uint8_t kLmStartEx[8] = { 0x56, 0x8B, 0xF1, 0xE8, 0x28, 0x4A, 0x02, 0x00 }, kLmStopEx[8] = { 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x0C, 0x8B, 0xF1 };
 	static constexpr uint8_t kSort1Ex[10]  = { 0xB8, 0xAB, 0xAA, 0xAA, 0xAA, 0x68, 0xA0, 0x67, 0x75, 0x00 };
@@ -920,17 +931,21 @@ namespace {
 
 using VirtualProtectFn = BOOL(WINAPI *)(LPVOID, SIZE_T, DWORD, PDWORD);
 
-VirtualProtectFn g_origVpAzmp = nullptr;
-VirtualProtectFn g_origVpSamp = nullptr;
-VirtualProtectFn g_origVpFv   = nullptr;
-HMODULE          g_vpHookedAzmp = nullptr;
-HMODULE          g_vpHookedSamp = nullptr;
-HMODULE          g_vpHookedFv   = nullptr;
-HMODULE          g_vpScannedAzmp = nullptr;
-HMODULE          g_vpScannedSamp = nullptr;
-HMODULE          g_vpScannedFv   = nullptr;
+VirtualProtectFn g_origVpAzmp    = nullptr;
+VirtualProtectFn g_origVpSamp    = nullptr;
+VirtualProtectFn g_origVpFv      = nullptr;
+VirtualProtectFn g_origVpArizona = nullptr;
+HMODULE          g_vpHookedAzmp    = nullptr;
+HMODULE          g_vpHookedSamp    = nullptr;
+HMODULE          g_vpHookedFv      = nullptr;
+HMODULE          g_vpHookedArizona = nullptr;
+HMODULE          g_vpScannedAzmp    = nullptr;
+HMODULE          g_vpScannedSamp    = nullptr;
+HMODULE          g_vpScannedFv      = nullptr;
+HMODULE          g_vpScannedArizona = nullptr;
 SRWLOCK          g_vpCacheLock = SRWLOCK_INIT;
 RwxPageCache     g_vpRwxCache{};
+RoDataPageCache  g_vpRoDataCache{};
 
 // Another module may have changed the page without passing our hooks. Touching it would clear PAGE_GUARD, so only ask.
 bool IsStillRwx(uintptr_t addr)
@@ -938,6 +953,13 @@ bool IsStillRwx(uintptr_t addr)
 	MEMORY_BASIC_INFORMATION mbi{};
 	return VirtualQuery(reinterpret_cast<const void *>(addr), &mbi, sizeof(mbi)) == sizeof(mbi) &&
 	       mbi.State == MEM_COMMIT && mbi.Protect == PAGE_EXECUTE_READWRITE;
+}
+
+bool IsStillDataRw(uintptr_t addr) noexcept
+{
+	MEMORY_BASIC_INFORMATION mbi{};
+	return VirtualQuery(reinterpret_cast<const void *>(addr), &mbi, sizeof(mbi)) == sizeof(mbi) &&
+	       mbi.State == MEM_COMMIT && mbi.Protect == PAGE_READWRITE;
 }
 
 BOOL WINAPI HkCachedVirtualProtect(VirtualProtectFn origFn, LPVOID lpAddress, SIZE_T dwSize,
@@ -963,6 +985,7 @@ BOOL WINAPI HkCachedVirtualProtect(VirtualProtectFn origFn, LPVOID lpAddress, SI
 			g_vpRwxCache.Insert(page);
 		else
 			g_vpRwxCache.EvictRange(addr, dwSize);
+		g_vpRoDataCache.EvictRange(addr, dwSize);
 		ReleaseSRWLockExclusive(&g_vpCacheLock);
 	}
 	return ok;
@@ -981,6 +1004,49 @@ BOOL WINAPI HkSampVirtualProtect(LPVOID a, SIZE_T s, DWORD np, PDWORD op)
 BOOL WINAPI HkFvVirtualProtect(LPVOID a, SIZE_T s, DWORD np, PDWORD op)
 {
 	return HkCachedVirtualProtect(g_origVpFv, a, s, np, op);
+}
+
+// Caches arizona.asi's per-attachment PAGE_READONLY <-> PAGE_READWRITE vtable toggles (zero TLB shootdowns
+// on repeated pairs; verifies current protection without touching PAGE_GUARD and falls back if altered).
+BOOL WINAPI HkArizonaVirtualProtect(LPVOID lpAddress, SIZE_T dwSize, DWORD flNewProtect, PDWORD lpflOldProtect)
+{
+	VirtualProtectFn origFn = g_origVpArizona ? g_origVpArizona : &VirtualProtect;
+	if (flNewProtect == PAGE_EXECUTE_READWRITE)
+		return HkCachedVirtualProtect(origFn, lpAddress, dwSize, flNewProtect, lpflOldProtect);
+
+	const uintptr_t addr = reinterpret_cast<uintptr_t>(lpAddress);
+	uintptr_t page = 0u;
+	if (lpflOldProtect && RoDataPageCache::IsEligible(addr, dwSize, page)) {
+		uint32_t origProt = 0u;
+		AcquireSRWLockShared(&g_vpCacheLock);
+		const bool hit = g_vpRoDataCache.Lookup(page, origProt);
+		ReleaseSRWLockShared(&g_vpCacheLock);
+		if (hit && IsStillDataRw(addr)) {
+			if (flNewProtect == PAGE_READWRITE) {
+				*lpflOldProtect = origProt;
+				return TRUE;
+			}
+			if (flNewProtect == origProt) {
+				*lpflOldProtect = PAGE_READWRITE;
+				return TRUE;
+			}
+		}
+	}
+
+	const BOOL ok = origFn(lpAddress, dwSize, flNewProtect, lpflOldProtect);
+	if (ok && addr && dwSize > 0u) {
+		AcquireSRWLockExclusive(&g_vpCacheLock);
+		g_vpRwxCache.EvictRange(addr, dwSize);
+		if (flNewProtect == PAGE_READWRITE && lpflOldProtect &&
+		    (*lpflOldProtect == PAGE_READONLY || *lpflOldProtect == PAGE_READWRITE) &&
+		    RoDataPageCache::IsEligible(addr, dwSize, page)) {
+			g_vpRoDataCache.Insert(page, *lpflOldProtect);
+		} else {
+			g_vpRoDataCache.EvictRange(addr, dwSize);
+		}
+		ReleaseSRWLockExclusive(&g_vpCacheLock);
+	}
+	return ok;
 }
 
 bool HookIatVirtualProtect(HMODULE hMod, VirtualProtectFn hkFn, VirtualProtectFn *outOrig)
@@ -1065,14 +1131,26 @@ bool InstallVirtualProtectRwxCache()
 	}
 	// Never scan aggmain.asi's IAT: it is packed (Themida/VMProtect) and does not import VirtualProtect via IAT;
 	// walking its repurposed import directory at runtime caused 8-46ms VirtualQuery stalls every 64 frames (#242).
-	if (HMODULE hFv = GetModuleHandleA("FramerateVigilante.SA.dll"); hFv && hFv != g_vpScannedFv) {
+	HMODULE hFv = GetModuleHandleA("FramerateVigilante.SA.dll");
+	if (!hFv) hFv = GetModuleHandleA("FramerateVigilante.SA.asi");
+	if (hFv && hFv != g_vpScannedFv) {
 		g_vpScannedFv = hFv;
 		if (HookIatVirtualProtect(hFv, &HkFvVirtualProtect, &g_origVpFv)) {
 			g_vpHookedFv = hFv;
 			any = true;
+			LogInfo("VirtualProtectRwxCache: active on FramerateVigilante IAT (0 .text bytes touched)");
 		}
 	}
-	const bool active = any || g_vpHookedAzmp != nullptr || g_vpHookedSamp != nullptr || g_vpHookedFv != nullptr;
+	if (HMODULE hAri = GetModuleHandleA("arizona.asi"); hAri && hAri != g_vpScannedArizona) {
+		g_vpScannedArizona = hAri;
+		if (HookIatVirtualProtect(hAri, &HkArizonaVirtualProtect, &g_origVpArizona)) {
+			g_vpHookedArizona = hAri;
+			any = true;
+			LogInfo("VirtualProtectRwxCache: active on arizona.asi IAT (0 .text bytes touched)");
+		}
+	}
+	const bool active = any || g_vpHookedAzmp != nullptr || g_vpHookedSamp != nullptr ||
+	                    g_vpHookedFv != nullptr || g_vpHookedArizona != nullptr;
 	if (active) SetPatchProtRestoreCallback(&InvalidateVirtualProtectRwxCache);
 	return active;
 }
@@ -1082,6 +1160,7 @@ void InvalidateVirtualProtectRwxCache(uintptr_t addr, size_t size)
 	if (!addr || size == 0u) return;
 	AcquireSRWLockExclusive(&g_vpCacheLock);
 	g_vpRwxCache.EvictRange(addr, size);
+	g_vpRoDataCache.EvictRange(addr, size);
 	ReleaseSRWLockExclusive(&g_vpCacheLock);
 }
 

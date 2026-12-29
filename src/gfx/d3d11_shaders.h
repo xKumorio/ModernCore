@@ -37,7 +37,6 @@ struct FfpShaders {
 	ID3D11PixelShader   *psBlitOpaque    = nullptr;
 	ID3D11PixelShader   *psBlitGamma     = nullptr;
 	ID3D11PixelShader   *psResolveMsaa   = nullptr;
-	ID3D11PixelShader   *psMsaaEdges     = nullptr;
 	ID3D11PixelShader   *psSolid         = nullptr;
 	ID3D11PixelShader   *psHudComp       = nullptr;
 	std::vector<uint8_t> vs3dDxbc;
@@ -60,6 +59,21 @@ void StartD3D9ShaderPrewarm();
 ID3D11PixelShader *SelectFastFfpPs(const FfpShaders &sh, uint32_t ffpStageCnt, bool hasTex0,
                                    bool hasTex1, bool hasAT, bool hasSpec, bool useMsaaAt,
                                    const uint32_t (&tss0)[33], const uint32_t (&tss1)[33]);
+
+// Per-sample SV_SampleIndex alpha-test shading (TRSSAA) smooths thin cutouts under 2x/4x MSAA,
+// but at 8x+ MSAA it multiplies pixel shader & texture work 8x across overlapping FFP alpha-tested
+// meshes (e.g. stacked MatFX snow planes, issue #486), and Z-write-off draws (particles/decals) do not
+// need cutout TRSSAA (matching RetainedGpu's m_dsWrite gate).
+inline bool ShouldUseFfpMsaaAlphaTest(bool curRtIsMsaa, uint32_t curRtSampleCount, bool isVirtualGpu,
+                                      bool isRhw, bool ortho2d, bool hasAT, uint32_t zEnable,
+                                      uint32_t zWriteEnable, uint32_t atFn) noexcept
+{
+	if (!curRtIsMsaa || curRtSampleCount <= 1u || curRtSampleCount > 4u || isVirtualGpu ||
+	    isRhw || ortho2d || !hasAT || zEnable == 0u || zWriteEnable == 0u)
+		return false;
+	return atFn == D3DCMP_GREATER || atFn == D3DCMP_GREATEREQUAL ||
+	       atFn == D3DCMP_LESS || atFn == D3DCMP_LESSEQUAL;
+}
 
 // Exact double-precision Reversed-Z projection (col2_rev = col3 - col2): eliminates float32
 // clip.w - clip.z cancellation (5,000x-9,500x better depth precision on small zNear like 0.30m).

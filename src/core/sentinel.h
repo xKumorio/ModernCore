@@ -22,6 +22,7 @@ struct EnvInfo {
 	bool     hasLocalD3D9  = false;
 	bool     hasArizona    = false;
 	bool     hasAmazing    = false;
+	bool     hasEvolve     = false;
 	bool     hasCoherentUi = false;
 	bool     hasFLA        = false;
 	bool     hasModLoader  = false;

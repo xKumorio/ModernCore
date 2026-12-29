@@ -1,6 +1,9 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "log.h"
+#include "core/version.h"
 #include "config.h"
+#include "crash_record.h"
+#include "full_log.h"
 #include "issue_reporter.h"
 #include "patch.h"
 #include "stall_progress.h"
@@ -10,6 +13,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <windows.h>
+#include "thread_name.h"
 
 namespace mc {
 
@@ -78,6 +82,8 @@ void WriteLine(const char *level, const char *fmt, va_list args)
 			FlushFileBuffers(g_logFile);
 	}
 	ReleaseSRWLockExclusive(&g_logLock);
+	if (!g_fullLogAppendsMain.load(std::memory_order_relaxed))
+		FullLog("[%s] %s", level, msg);
 }
 
 
@@ -216,8 +222,19 @@ void WriteLifecycleRing(CrashFiles hf)
 
 thread_local uint32_t g_sehProbeDepth = 0u;
 std::atomic<bool>     g_processShuttingDown{ false };
+std::atomic<bool>     g_crashObserved{ false }; // Disarms HangWatchdog once an unhandled crash fires.
 using RtlDllShutdownFn = BOOLEAN(NTAPI *)();
 RtlDllShutdownFn      g_fnRtlDllShutdown = nullptr;
+
+bool QueryAmazingAzmpQuitFlag() noexcept
+{
+	HMODULE azmp = GetModuleHandleA("azmp.dll");
+	if (!azmp) return false;
+	uint32_t quitFlag = 0u;
+	// Amazing Online azmp.dll (SA-MP 0.3.7-R3-1): /q sets [azmp+0x26E878]=1 before ~CNetGame().
+	return SafeReadBytes(reinterpret_cast<const uint8_t *>(azmp) + 0x26E878u, &quitFlag, sizeof(quitFlag)) &&
+	       quitFlag != 0u;
+}
 
 bool IsProcessShuttingDown() noexcept
 {
@@ -247,6 +264,23 @@ void RecordUnhandledCrash(EXCEPTION_POINTERS *ep)
 	if (!reportable && !StartupDiagnosticsEnabled())
 		return;
 
+	if (reportable) {
+		g_crashObserved.store(true, std::memory_order_release);
+		const CONTEXT &chkCtx = *ep->ContextRecord;
+		const uint32_t chkFault = exception.NumberParameters >= 2u &&
+			(code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_IN_PAGE_ERROR)
+			? static_cast<uint32_t>(exception.ExceptionInformation[1]) : 0u;
+		char chkLoc[320]{};
+		AppendModForAddr(chkLoc, sizeof(chkLoc), chkCtx.Eip);
+		uint8_t op3[3]{};
+		const bool hasOp3 = SafeReadBytes(reinterpret_cast<const void *>(chkCtx.Eip), op3, sizeof(op3));
+		if (IsKnownAmazingExitCrash(static_cast<uint32_t>(code), chkFault,
+		                            static_cast<uint32_t>(chkCtx.Eax), static_cast<uint32_t>(chkCtx.Ecx),
+		                            static_cast<uint32_t>(chkCtx.Edx), chkLoc, hasOp3 ? op3 : nullptr,
+		                            QueryAmazingAzmpQuitFlag()))
+			return;
+	}
+
 	struct CrashBuffer {
 		std::atomic<bool> written{false};
 		char summary[256]{};
@@ -268,6 +302,9 @@ void RecordUnhandledCrash(EXCEPTION_POINTERS *ep)
 	if (hf != INVALID_HANDLE_VALUE) {
 		SetFilePointer(hf, 0, nullptr, FILE_END);
 		const CONTEXT &c = *ep->ContextRecord;
+		const unsigned faultAccess = exception.NumberParameters >= 1u &&
+			(code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_IN_PAGE_ERROR)
+			? static_cast<unsigned>(exception.ExceptionInformation[0]) : 0u;
 		const unsigned faultAddress = exception.NumberParameters >= 2u &&
 			(code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_IN_PAGE_ERROR)
 			? static_cast<unsigned>(exception.ExceptionInformation[1]) : 0u;
@@ -279,12 +316,12 @@ void RecordUnhandledCrash(EXCEPTION_POINTERS *ep)
 		}
 
 		const int len = _snprintf_s(buffer.header, sizeof(buffer.header), _TRUNCATE,
-		                            "ModernCore 1.4 beta by Softik Inquisitor | tg: @softik_inquisitor - Crash Observer\r\n"
+		                            MC_VERSION_TITLE " by Softik Inquisitor | tg: @softik_inquisitor - Crash Observer\r\n"
 		                            "Build=%s %s\r\n"
-		                            "Code=0x%08X EIP=%s Addr=0x%08X TID=%lu Flags=0x%08X Params=%lu\r\n",
+		                            "Code=0x%08X EIP=%s Addr=0x%08X TID=%lu Flags=0x%08X Params=%lu Access=%u\r\n",
 		                            __DATE__, __TIME__, static_cast<unsigned>(code), buffer.location, faultAddress,
 		                            static_cast<unsigned long>(GetCurrentThreadId()),
-		                            static_cast<unsigned>(exception.ExceptionFlags), exception.NumberParameters);
+		                            static_cast<unsigned>(exception.ExceptionFlags), exception.NumberParameters, faultAccess);
 		// PrevLogPath rotates on every boot. Keep this trace with its title through offline retries.
 		CrashFiles files{hf};
 		if (reportable && g_cfg.telemetry) {
@@ -296,10 +333,41 @@ void RecordUnhandledCrash(EXCEPTION_POINTERS *ep)
 			}
 		}
 		WriteCrashStr(files, buffer.header, len);
+		{
+			MEMORY_BASIC_INFORMATION mbi{};
+			const bool hasMbi = VirtualQuery(reinterpret_cast<const void *>(static_cast<uintptr_t>(c.Eip)),
+			                                 &mbi, sizeof(mbi)) == sizeof(mbi);
+			uint8_t eb[16]{};
+			const bool hasBytes = SafeReadBytes(reinterpret_cast<const void *>(static_cast<uintptr_t>(c.Eip)),
+			                                    eb, sizeof(eb));
+			char eipDiag[256];
+			int dl = 0;
+			if (hasMbi) {
+				dl = _snprintf_s(eipDiag, sizeof(eipDiag), _TRUNCATE,
+				                 "EipMem: base=0x%08X alloc=0x%08X sz=0x%X st=0x%X prot=0x%X type=0x%X\r\n",
+				                 static_cast<unsigned>(reinterpret_cast<uintptr_t>(mbi.BaseAddress)),
+				                 static_cast<unsigned>(reinterpret_cast<uintptr_t>(mbi.AllocationBase)),
+				                 static_cast<unsigned>(mbi.RegionSize),
+				                 static_cast<unsigned>(mbi.State),
+				                 static_cast<unsigned>(mbi.Protect),
+				                 static_cast<unsigned>(mbi.Type));
+				if (dl > 0) WriteCrashStr(files, eipDiag, dl);
+			}
+			if (hasBytes) {
+				dl = _snprintf_s(eipDiag, sizeof(eipDiag), _TRUNCATE,
+				                 "EipBytes: %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X\r\n",
+				                 eb[0], eb[1], eb[2], eb[3], eb[4], eb[5], eb[6], eb[7],
+				                 eb[8], eb[9], eb[10], eb[11], eb[12], eb[13], eb[14], eb[15]);
+				if (dl > 0) WriteCrashStr(files, eipDiag, dl);
+			}
+		}
 		WriteContextStackTrace(files, c);
 		WriteLifecycleRing(files);
 		if (files.pending != INVALID_HANDLE_VALUE) CloseHandle(files.pending);
 		CloseHandle(hf);
+
+		// Best-effort flush of FullLog buffer AFTER primary crash dump is safely on disk (skip on stack overflow).
+		if (code != EXCEPTION_STACK_OVERFLOW) FullLogFlushNow(false);
 
 		// Best-effort immediate upload on a fresh thread (1 MB clean stack, safe even on 0xC00000FD).
 		if (reportable) IssueReportNotifyCrashImmediate(buffer.summary);
@@ -352,13 +420,15 @@ bool CaptureThreadContextSafe(HANDLE hThread, CONTEXT &outCtx)
 
 DWORD WINAPI HangWatchdogProc(LPVOID param)
 {
+	NameThread("ModernCore:Watchdog");
 	auto *ctx = static_cast<HangWatchdogCtx *>(param);
 	if (!ctx) return 0;
 	HangWatchdogWindow window;
 
 	for (;;) {
 		const DWORD wr = WaitForSingleObject(ctx->stopEv, 2000);
-		if (wr == WAIT_OBJECT_0 || wr == WAIT_FAILED)
+		if (wr == WAIT_OBJECT_0 || wr == WAIT_FAILED ||
+		    g_crashObserved.load(std::memory_order_acquire) || IsProcessShuttingDown())
 			break;
 
 		const uint64_t beat = g_stallProgress.SimBeatMs();
@@ -366,8 +436,18 @@ DWORD WINAPI HangWatchdogProc(LPVOID param)
 		const bool minimized = ctx->hwnd && IsIconic(ctx->hwnd) != FALSE;
 		const bool foreground = ctx->hwnd && GetForegroundWindow() == ctx->hwnd;
 		const auto progress = g_stallProgress.Sample(static_cast<uint32_t>(now));
-		const uint64_t stallMs = window.Observe(now, beat, minimized, progress.started, foreground);
+		// Keep the 25s boot grace active through initial loading screens (frameLo31 < 10).
+		const bool activePlay = progress.started && progress.acceptedFrame >= 10u;
+		const uint64_t stallMs = window.Observe(now, beat, minimized, activePlay, foreground);
 		if (!stallMs) continue;
+		if (g_crashObserved.load(std::memory_order_acquire) || IsProcessShuttingDown())
+			break;
+		// Unminimized Alt-Tab in Borderless/Windowed lets WinMain sleep while still pumping messages.
+		if (!foreground && ctx->hwnd && IsWindow(ctx->hwnd)) {
+			DWORD_PTR probeRes = 0;
+			if (SendMessageTimeoutW(ctx->hwnd, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 250u, &probeRes) != 0)
+				continue;
+		}
 
 		CONTEXT simCtx{};
 		CONTEXT renCtx{};
@@ -395,7 +475,7 @@ DWORD WINAPI HangWatchdogProc(LPVOID param)
 			SetFilePointer(hf, 0, nullptr, FILE_END);
 			char hdr[768];
 			const int hl = _snprintf_s(hdr, sizeof(hdr), _TRUNCATE,
-			                           "ModernCore 1.4 beta by Softik Inquisitor | tg: @softik_inquisitor - Hang Watchdog\r\n"
+			                           MC_VERSION_TITLE " by Softik Inquisitor | tg: @softik_inquisitor - Hang Watchdog\r\n"
 			                           "Build=%s %s\r\n%s\r\n"
 			                           "Progress started=%d fg=%d rtAgeMs=%d returnAgeMs=%d acceptedAgeMs=%d frameLo31=%u replay=%d\r\n"
 			                           "\r\n=== SimThread (Main) ===\r\n",
@@ -430,6 +510,46 @@ DWORD WINAPI HangWatchdogProc(LPVOID param)
 
 } // namespace
 
+namespace {
+
+const char *MemStateText(DWORD state)
+{
+	switch (state) {
+	case MEM_COMMIT:  return "commit";
+	case MEM_RESERVE: return "reserve";
+	case MEM_FREE:    return "free";
+	default:          return "state?";
+	}
+}
+
+const char *MemTypeText(DWORD type)
+{
+	switch (type) {
+	case MEM_IMAGE:   return "image";
+	case MEM_MAPPED:  return "mapped";
+	case MEM_PRIVATE: return "private";
+	default:          return "type?";
+	}
+}
+
+// PAGE_GUARD and PAGE_NOCACHE live above the protection nibble, so the mask keeps the switch honest.
+const char *MemProtectText(DWORD protect)
+{
+	switch (protect & 0xFFu) {
+	case PAGE_NOACCESS:          return "noaccess";
+	case PAGE_READONLY:          return "ro";
+	case PAGE_READWRITE:         return "rw";
+	case PAGE_WRITECOPY:         return "wc";
+	case PAGE_EXECUTE:           return "x";
+	case PAGE_EXECUTE_READ:      return "rx";
+	case PAGE_EXECUTE_READWRITE: return "rwx";
+	case PAGE_EXECUTE_WRITECOPY: return "wcx";
+	default:                     return "protect?";
+	}
+}
+
+} // namespace
+
 // Named here so other translation units can say which module owns an address (log.h).
 void AppendModForAddr(char *buf, size_t cap, uintptr_t addr)
 {
@@ -437,6 +557,30 @@ void AppendModForAddr(char *buf, size_t cap, uintptr_t addr)
 	if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
 	                        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
 	                        reinterpret_cast<LPCSTR>(addr), &hm) || !hm) {
+		// No module owns it: a trampoline pool, a JIT block or another plugin's allocation. "(?)" stays
+		// as the first thing after the address because every log parser keys on it, and what the memory
+		// manager can say about the block goes after it - a private RWX page and a mapped view of a file
+		// are different stories when a reader is trying to work out who allocated it.
+		MEMORY_BASIC_INFORMATION mbi{};
+		if (VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi)) == sizeof(mbi)) {
+			const uintptr_t base = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+			if (mbi.State == MEM_FREE) {
+				_snprintf_s(buf, cap, _TRUNCATE, "0x%08X (?) [free 0x%08X+0x%X, 0x%X bytes]",
+				            static_cast<unsigned>(addr), static_cast<unsigned>(base),
+				            static_cast<unsigned>(addr - base), static_cast<unsigned>(mbi.RegionSize));
+			} else if (mbi.State == MEM_RESERVE) {
+				_snprintf_s(buf, cap, _TRUNCATE, "0x%08X (?) [reserve %s 0x%08X+0x%X, 0x%X bytes]",
+				            static_cast<unsigned>(addr), MemTypeText(mbi.Type),
+				            static_cast<unsigned>(base), static_cast<unsigned>(addr - base),
+				            static_cast<unsigned>(mbi.RegionSize));
+			} else {
+				_snprintf_s(buf, cap, _TRUNCATE, "0x%08X (?) [%s %s %s 0x%08X+0x%X, 0x%X bytes]",
+				            static_cast<unsigned>(addr), MemStateText(mbi.State), MemTypeText(mbi.Type),
+				            MemProtectText(mbi.Protect), static_cast<unsigned>(base),
+				            static_cast<unsigned>(addr - base), static_cast<unsigned>(mbi.RegionSize));
+			}
+			return;
+		}
 		_snprintf_s(buf, cap, _TRUNCATE, "0x%08X (?)", static_cast<unsigned>(addr));
 		return;
 	}
@@ -452,6 +596,7 @@ void AppendModForAddr(char *buf, size_t cap, uintptr_t addr)
 void LogInit()
 {
 	g_startMs = GetTickCount();
+	g_crashObserved.store(false, std::memory_order_relaxed);
 	g_startupDiagnostics.store(false, std::memory_order_relaxed);
 	if (!g_cfg.logEnabled)
 		return;
@@ -474,7 +619,7 @@ void LogInit()
 	if (g_logFile != INVALID_HANDLE_VALUE) {
 		static const char kBanner[] =
 			"========================================================================\r\n"
-			"ModernCore 1.4 beta by Softik Inquisitor | tg: @softik_inquisitor (https://t.me/softik_inquisitor)\r\n"
+			MC_VERSION_TITLE " by Softik Inquisitor | tg: @softik_inquisitor (https://t.me/softik_inquisitor)\r\n"
 			"========================================================================\r\n";
 		DWORD wr = 0;
 		WriteFile(g_logFile, kBanner, static_cast<DWORD>(sizeof(kBanner) - 1u), &wr, nullptr);
@@ -551,6 +696,7 @@ void RecordLifecycle(LifecycleEvent ev, uint32_t data0, uint32_t data1)
 	e.ev     = ev;
 	e.d0     = data0;
 	e.d1     = data1;
+	FullLogTry("EVENT %s %u %u", EventName(ev), data0, data1);
 }
 
 void InstallPassiveCrashObserver()

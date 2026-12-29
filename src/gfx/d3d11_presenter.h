@@ -10,6 +10,7 @@
 #include "texture_device_loss.h"
 #include "slot_events.h"
 #include "readback_staging.h"
+#include "readback_burst_holdoff.h"
 #include "../core/readback_profile.h"
 #include "window_focus_policy.h"
 #include "bringup_diag.h"
@@ -29,7 +30,7 @@ HRESULT CreateHighPerfD3D11Device(IDXGIFactory1 *factory, UINT flags, ID3D11Devi
 // Dedicated [RenderThread] owning ID3D11DeviceContext, IDXGISwapChain1, and D3D11Executor.
 class D3D11Presenter {
 public:
-	static constexpr int kNumSlots = 4; // Quad-buffered: 1 pinned replay, 1 queued Sim, 1 Sim write, 1 offscreen flush
+	static constexpr int kNumSlots = 8; // Octa-buffered: 1 replay + 1 pending VS/exec + 6 Sim queue cushion (eliminates Async VS waitSlot stalls)
 	static constexpr UINT kSwapBufferCount = 8u; // Aligned with dynamic MaxFrameLatency(8): eliminates WAS_STILL_DRAWING
 	static constexpr int kGpuQuerySlots = 3;
 	static constexpr int kGpuPaceSlots  = 4; // Adaptive 1-4 in-flight GPU pace fence slots (< kSwapBufferCount=8)
@@ -70,16 +71,18 @@ public:
 	bool          IsDeviceRemoved() const { return m_deviceRemoved.load(std::memory_order_acquire) || FAILED(m_textureLoss.Reason()); }
 	HRESULT       EvaluateCooperativeLevel();
 	bool          CanRecoverFromDeviceLoss();
+	void          TouchRenderHeartbeat() { m_heartbeatMs.store(GetTickCount64(), std::memory_order_release); }
 	bool          RecreateDeviceAfterLoss(UINT width, UINT height,
 	                                      void (*beforeInit)(void *) = nullptr, void *beforeInitUser = nullptr);
+	bool          NoteDeviceLossIfRemoved(const char *source, HRESULT hr = S_OK);
 	ID3D11DeviceContext *ImmediateContext() const { return m_ctx; }
 	TextureDeviceLoss &TextureLoss() { return m_textureLoss; }
 
-	FrameCmdBuffer &AcquireWriteSlot(int &outSlot);
+	FrameCmdBuffer &AcquireWriteSlot(int &outSlot, bool isFrameBoundary = false);
 	void            SubmitSlot(int slot, ID3D11ShaderResourceView *colorSrv, ID3D11RenderTargetView *mainRtv,
 	                           bool isMinimized, DeferredReleaseQueue *releaseQueue, uint64_t frameId,
 	                           bool allowReplay = true, bool preserveReplay = false);
-	void            RunSyncOnRenderThread(SyncTaskFn fn, void *user, bool preserveReplay = false);
+	void            RunSyncOnRenderThread(SyncTaskFn fn, void *user, bool preserveReplay = false, bool drainStaticUploads = true);
 	bool            CanSubmitSync() const { return m_thread && !m_inSyncWait; }
 	void            BeginSubmitSlotWithSync(int slot, ID3D11RenderTargetView *mainRtv,
 	                                        DeferredReleaseQueue *releaseQueue, uint64_t frameId,
@@ -98,7 +101,7 @@ public:
 	void            DrainStaticUploadsSync();
 	uint32_t        NotifyActivated()   { const uint32_t seq = m_focusState.OnActivateApp(true); m_focusInvalidated.store(true, std::memory_order_release); return seq; }
 	uint32_t        NotifyDeactivated() { const uint32_t seq = m_focusState.OnActivateApp(false); RestoreHwFseGamma(); ArmNoTearWindow(); m_focusInvalidated.store(true, std::memory_order_release); m_lastFocused.store(false, std::memory_order_release); m_trimRequested.store(true, std::memory_order_release); if (m_evWake) SetEvent(m_evWake); return seq; }
-	void            NotifyRestored()    { ArmNoTearWindow(); m_focusInvalidated.store(true, std::memory_order_release); m_vsyncResetReq.store(true, std::memory_order_release); }
+	void            NotifyRestored()    { ArmNoTearWindow(); m_focusInvalidated.store(true, std::memory_order_release); m_fseSyncDue.store(true, std::memory_order_release); m_vsyncResetReq.store(true, std::memory_order_release); }
 	const WindowFocusState &FocusState() const { return m_focusState; }
 	bool            IsAppActive() const { return m_focusState.IsAppActive(); }
 	bool            HasTearingSwapChain() const { return m_swapChainHasTearing; }
@@ -123,11 +126,12 @@ public:
 	                                      ReadbackTimes *times = nullptr);
 	bool            CheckHeartbeatStalled() const;
 	void            ExecuteOffscreenCmdSync(FrameCmdBuffer &buf, ID3D11RenderTargetView *mainRtv,
-	                                        SyncTaskFn afterFn = nullptr, void *afterUser = nullptr);
+	                                        SyncTaskFn afterFn = nullptr, void *afterUser = nullptr,
+	                                        bool drainStaticUploads = true);
 	void            SetCursorImage(ID3D11ShaderResourceView *srv, UINT w, UINT h, int hotX, int hotY);
 	void            SetCursorPos(int x, int y);
 	void            SetCursorVisible(bool vis);
-	void            SetGammaRamp(const D3DGAMMARAMP &ramp);
+	bool            SetGammaRamp(const D3DGAMMARAMP &ramp);
 	bool            IsGammaActive() const { return m_gammaState.IsActive(); }
 	bool            NeedsShaderGamma() const { return m_gammaState.IsActive() && !m_hwFseGammaActive.load(std::memory_order_acquire); }
 	void            RestoreHwFseGamma();
@@ -136,6 +140,7 @@ public:
 	bool            IsVirtualGpu() const { return m_exec.IsVirtualGpu(); }
 	bool            IsLowEndIgpu() const { return m_exec.IsLowEndIgpu(); }
 	unsigned        AdapterVramMb() const { return m_exec.AdapterVramMb(); }
+	unsigned        AdapterSharedMb() const { return m_exec.AdapterSharedMb(); }
 	bool            IsHybridGpu() const { return m_exec.IsHybridGpu(); }
 	bool            IsAppleMetal() const { return m_exec.IsAppleMetal(); }
 	bool            IsUnsupportedHardware() const { return m_unsupportedHw; }
@@ -152,6 +157,7 @@ public:
 		return kSwapBufferCount;
 	}
 	bool            IsRetainedReady() const { return m_exec.IsRetainedReady(); }
+	const RetainedVramBudget &RetainedVramBudgetInfo() const { return m_exec.RetainedVramBudgetInfo(); }
 
 private:
 	struct WorkItem {
@@ -182,6 +188,8 @@ private:
 	void PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool fromReplay = false, bool endRepTs = false,
 	                       int releaseSlot = -1);
 	void HandleDeviceLoss(const char *source, HRESULT hr, HRESULT reason);
+	bool CheckExecutorDeviceLoss();
+	void NoteReadbackFailure(ID3D11Device *dev, HRESULT hr);
 	void NoteSwapChainLoss(const char *source, HRESULT hr);
 	void FinishSwapResize(HRESULT hr, UINT width, UINT height);
 	void SyncGammaLutOnRenderThread();
@@ -201,6 +209,7 @@ private:
 	void PollGpuTimer();
 	void PollReplayGpuTimer();
 	void WaitWithMsgPump(HANDLE ev);
+	void WaitForVisibleQueueSlot();
 
 	HWND                    m_hwnd = nullptr;
 	DWORD                   m_hwndThreadId = 0;
@@ -218,7 +227,10 @@ private:
 	bool                    m_tearingSupported    = false;
 	bool                    m_swapChainHasTearing = false;
 	bool                    m_legacySwapChain     = false;
+	bool                    m_preferLegacySwapChain = false;
+	uint32_t                m_wddmVersion         = 0u;
 	bool                    m_unsupportedHw       = false;
+	bool                    m_swapDriverFaulted   = false;
 	BringupStage            m_failStage          = BringupStage::kNone; // [Init thread]
 	bool                    m_hasWaitableLatency  = false;
 	bool                    m_lastPresentDirectBb = false;
@@ -254,8 +266,12 @@ private:
 	HANDLE                  m_evSyncDone   = nullptr;
 	HANDLE                  m_evMainPaused = nullptr;
 	HANDLE                  m_evMainResume = nullptr;
+	HANDLE                  m_evQueuePop   = nullptr;
 	std::atomic<bool>       m_inMainSwapOp{false};
 	std::atomic<bool>       m_hasPendingWork{false}; // [Atomic: Sim->Render] lock-free wake check for GPU pace spin
+	std::atomic<int>        m_queuedVisible{0};      // [Atomic: Sim/Render] visible (!preserveReplay) frames in m_pendingWork
+	std::atomic<bool>       m_awaitingPendingVs{false}; // [Atomic: Render->Sim] true while ThreadLoop waits on Async VS
+	std::atomic<bool>       m_gpuBoundAtomic{false}; // [Atomic: Render->Sim] mirrors m_gpuBoundState.active
 	std::atomic<bool>       m_stop{false};
 
 	SRWLOCK                 m_queueLock = SRWLOCK_INIT;
@@ -270,6 +286,7 @@ private:
 	SyncTaskFn              m_syncFn             = nullptr;
 	void                   *m_syncUser           = nullptr;
 	bool                    m_syncPreserveReplay = false;
+	bool                    m_syncDrainStatic    = true;
 	bool                    m_inSyncWait         = false;
 
 	// Dedicated out-of-band queue for first-time static texture streaming uploads (never bloats FrameCmdBuffer
@@ -355,7 +372,12 @@ private:
 	double                    m_qpcToMs        = 1000.0 / 10000000.0;
 	int64_t                   m_fpsWindowQpc        = 0;
 	int64_t                   m_lastPresentQpc      = 0;
-	int64_t                   m_lastReadbackDoneQpc = 0;
+	ReadbackBurstHoldoff      m_rbHoldoff{}; // Coalesce multi-readback bursts (#258, #390502, #451064)
+	void RecordReadbackDone() noexcept {
+		LARGE_INTEGER rbDone{};
+		QueryPerformanceCounter(&rbDone);
+		m_rbHoldoff.RecordDone(rbDone.QuadPart, m_qpcFreq);
+	}
 	PresentSchedule           m_presentSchedule{}; // [RenderThread]
 	int64_t                   m_lastFocusCheckQpc = 0;
 	uint32_t                  m_downsampleCounter = 0;
@@ -372,8 +394,11 @@ private:
 		bool justEntered = false;
 		const bool active = m_gpuBoundState.Update(
 			effCfgSimHz, cap, curFps, m_replayExecForSim,
-			m_emaSimExecMs.load(std::memory_order_relaxed), m_localEmaPresMs, m_lastGpuMs, justEntered);
+			m_emaSimExecMs.load(std::memory_order_relaxed), m_localEmaPresMs, m_lastGpuMs, justEntered, m_localEmaPaceWaitMs);
+		// Consume the previous interval even if the new Sim frame cannot pin a replay slot.
+		m_replayExecForSim = 0u;
 		if (justEntered) m_repGpuMs.store(0.0f, std::memory_order_relaxed);
+		m_gpuBoundAtomic.store(active, std::memory_order_release);
 		return active;
 	}
 	float                     m_localEmaPresMs    = 0.0f;
@@ -385,6 +410,7 @@ private:
 	std::atomic<bool>         m_paceStateResetReq{false};
 	uint32_t                  m_cefPreemptStreak = 0u;
 	float                     m_localEmaSimLeadMs = 1.0f;
+	float                     m_localEmaSimTotMs  = 0.0f;
 	uint32_t                  m_emaFlushCounter   = 0;
 	std::atomic<float>        m_measuredRenderFps{0.0f};
 	std::atomic<uint32_t>     m_replayCount{0};
@@ -399,6 +425,7 @@ private:
 	bool                      m_cachedFocused    = false;
 	UINT                      m_swapChainFlags   = 0u;
 	std::atomic<bool>         m_isExclusiveFs{false};
+	std::atomic<bool>         m_fseDisabledAfterTdr{false}; // Session latch after FSE-associated TDR (#358504).
 	std::atomic<bool>         m_userWindowed{false};
 	std::atomic<bool>         m_fseSyncDue{false};
 	std::atomic<bool>         m_fseExternalDrop{false};
@@ -450,7 +477,7 @@ private:
 	std::atomic<float>        m_repGpuMs{ 0.0f };
 	std::atomic<float>        m_avgWaitMs{ 0.0f };
 	mutable uint32_t          m_paceDepthState             = 0u;
-	mutable uint32_t          m_paceHoldFrames             = 0u;
+	mutable int32_t           m_paceHoldFrames             = 0;
 	mutable uint32_t          m_wsdCooldownFrames          = 0u;
 	ID3D11Query              *m_gpuPaceEv[kGpuPaceSlots]   = {};
 	uint64_t                  m_gpuPaceIssuedSeq           = 0;

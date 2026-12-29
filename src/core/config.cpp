@@ -71,7 +71,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 	if (onlyIfMissing && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES)
 		return;
 
-	char buf[12288]{};
+	char buf[20480]{};
 	int n = 0;
 	const Config ini = PersistentConfig();
 	if (g_cfg.language != 0u) {
@@ -89,6 +89,10 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"\r\n"
 			"; Dedicated D3D11 RenderThread so the game simulation thread never waits for the GPU\r\n"
 			"AsyncPresent=%u\r\n"
+			"\r\n"
+			"; GPU fence pacing: hold the RenderThread until the GPU has finished earlier frames\r\n"
+			"; 0 = never wait (uncapped FPS, 1-2 frames more input latency; try it when FPS is lower than an older build)\r\n"
+			"GpuPace=%u\r\n"
 			"\r\n"
 			"; Force borderless fullscreen window instead of exclusive fullscreen\r\n"
 			"Borderless=%u\r\n"
@@ -158,6 +162,9 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"\r\n"
 			"; [GPU] ReplayKeepTargets: 1 = in-between frames leave finished shadow maps and reflections alone, 0 = draw them again (/mc keep)\r\n"
 			"ReplayKeepTargets=%u\r\n"
+			"; TextureBackup: keep a copy of textures and static meshes in the page file (768 MB-2 GB by RAM, <=12 MB VA) so a driver reset does not turn them\r\n"
+			"; black. 0 = after the first reset, on Intel with 128 MB from the start [default], 1 = always from the start\r\n"
+			"TextureBackup=%u\r\n"
 			"\r\n"
 			"; Show built-in ModernCore telemetry HUD on startup (first option inside F12 menu, or /mc hud)\r\n"
 			"HudEnabled=%u\r\n"
@@ -187,10 +194,13 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Write diagnostic log to ModernCore.log\r\n"
 			"LogEnabled=%u\r\n"
 			"StartupDiagnostics=%u\r\n"
+			"; Append full tick/frame/resource trace to ModernCore.log, for bug reports only (/mc log): 0 = off [default], 1 = on\r\n"
+			"FullLog=%u\r\n"
 			"\r\n"
-			"; Telemetry & auto-diagnostics (1 = on [default], 0 = completely off)\r\n"
-			"; Sends ONLY performance metrics, FPS stats & crash logs to fix bugs faster.\r\n"
-			"; No passwords, nicknames, tokens or personal data are ever collected or stored.\r\n"
+			"; Telemetry & auto-diagnostics (1 = on [default], 0 = automatic reports off; a manual /mc debug still sends a report)\r\n"
+			"; Automatic reports send: performance metrics, FPS stats, crash logs, a hardware fingerprint, the game log,\r\n"
+			"; ModernCore.ini and the list of loaded modules. A manual /mc debug report also includes your description.\r\n"
+			"; Logs and descriptions can contain personal data (for example nicknames or server addresses). Review before sending.\r\n"
 			"Telemetry=%u\r\n"
 			"\r\n"
 			"; Language: 0 = Russian (default), 1 = English, 2 = Chinese\r\n"
@@ -199,6 +209,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.enabled ? 1u : 0u,
 			g_cfg.allowTearing ? 1u : 0u,
 			g_cfg.asyncPresent ? 1u : 0u,
+			g_cfg.gpuPace ? 1u : 0u,
 			g_cfg.borderless ? 1u : 0u,
 			g_cfg.exclusiveFullscreen ? 1u : 0u,
 			ini.fontAtlas ? 1u : 0u,
@@ -221,6 +232,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.arizonaShadows ? 1u : 0u,
 			g_cfg.arizonaHdr ? 1u : 0u,
 			g_cfg.replayKeepTargets ? 1u : 0u,
+			g_cfg.textureBackup ? 1u : 0u,
 			g_cfg.hudEnabled ? 1u : 0u,
 			g_cfg.hudToggleKeyName,
 			g_cfg.chatCommandName,
@@ -231,6 +243,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.serverFps,
 			g_cfg.logEnabled ? 1u : 0u,
 			g_cfg.startupDiagnostics ? 1u : 0u,
+			g_cfg.fullLog ? 1u : 0u,
 			g_cfg.telemetry ? 1u : 0u,
 			static_cast<unsigned>(g_cfg.language));
 	} else {
@@ -249,6 +262,9 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Отдельный поток рендера D3D11, чтобы главный поток игры не ждал видеокарту\r\n"
 			"AsyncPresent=%u\r\n"
 			"\r\n"
+			"; Пейсинг по GPU-забору: RenderThread ждёт, пока GPU дорисует предыдущие кадры\r\n"
+			"; 0 = не ждать вовсе (FPS без потолка, +1-2 кадра задержки ввода; попробуй, если FPS ниже, чем в старой сборке)\r\n"
+			"GpuPace=%u\r\n"
 			"; Принудительное окно без рамок вместо обычного полноэкранного режима\r\n"
 			"Borderless=%u\r\n"
 			"\r\n"
@@ -317,6 +333,9 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"\r\n"
 			"; [GPU] ReplayKeepTargets: 1 = промежуточные кадры не рисуют готовые тени и отражения заново, 0 = рисуют (/mc keep)\r\n"
 			"ReplayKeepTargets=%u\r\n"
+			"; TextureBackup: хранит копию текстур и мешей в файле подкачки (768 МБ-2 ГБ по ОЗУ, <=12 МБ VA), чтобы после сброса драйвера они не стали\r\n"
+			"; чёрными. 0 = после первого сброса, на Intel со 128 МБ сразу [по умолчанию], 1 = всегда с самого запуска\r\n"
+			"TextureBackup=%u\r\n"
 			"\r\n"
 			"; Встроенный HUD телеметрии ModernCore при запуске (первая настройка в меню F12 или /mc hud)\r\n"
 			"HudEnabled=%u\r\n"
@@ -346,10 +365,13 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Писать подробный лог работы в ModernCore.log\r\n"
 			"LogEnabled=%u\r\n"
 			"StartupDiagnostics=%u\r\n"
+			"; Писать подробный лог тиков/кадров/ресурсов в ModernCore.log, только для поиска бага (/mc log): 0 = выкл [по умолчанию], 1 = вкл\r\n"
+			"FullLog=%u\r\n"
 			"\r\n"
-			"; Телеметрия и авто-диагностика (1 = вкл [по умолчанию], 0 = полностью выкл)\r\n"
-			"; На сервер уходят исключительно логи производительности, FPS и краши, чтобы быстрее чинить баги.\r\n"
-			"; Никакие пароли, ники, токены и личные данные не собираются и не хранятся.\r\n"
+			"; Телеметрия и авто-диагностика (1 = вкл [по умолчанию], 0 = автоматические отчёты выкл; ручной /mc debug всё равно отправляет отчёт)\r\n"
+			"; Автоматические отчёты содержат: метрики производительности, FPS, логи крашей, отпечаток оборудования, лог игры,\r\n"
+			"; ModernCore.ini и список загруженных модулей. Ручной отчёт /mc debug дополнительно включает ваше описание.\r\n"
+			"; Логи и описания могут содержать личные данные (например, ники или адреса серверов). Проверяйте перед отправкой.\r\n"
 			"Telemetry=%u\r\n"
 			"\r\n"
 			"; Язык интерфейса: 0 = Русский (по умолчанию), 1 = English, 2 = 中文\r\n"
@@ -358,6 +380,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.enabled ? 1u : 0u,
 			g_cfg.allowTearing ? 1u : 0u,
 			g_cfg.asyncPresent ? 1u : 0u,
+			g_cfg.gpuPace ? 1u : 0u,
 			g_cfg.borderless ? 1u : 0u,
 			g_cfg.exclusiveFullscreen ? 1u : 0u,
 			ini.fontAtlas ? 1u : 0u,
@@ -380,6 +403,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.arizonaShadows ? 1u : 0u,
 			g_cfg.arizonaHdr ? 1u : 0u,
 			g_cfg.replayKeepTargets ? 1u : 0u,
+			g_cfg.textureBackup ? 1u : 0u,
 			g_cfg.hudEnabled ? 1u : 0u,
 			g_cfg.hudToggleKeyName,
 			g_cfg.chatCommandName,
@@ -390,6 +414,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.serverFps,
 			g_cfg.logEnabled ? 1u : 0u,
 			g_cfg.startupDiagnostics ? 1u : 0u,
+			g_cfg.fullLog ? 1u : 0u,
 			g_cfg.telemetry ? 1u : 0u,
 			static_cast<unsigned>(g_cfg.language));
 	}
@@ -568,6 +593,8 @@ void KeepSessionSetting(bool Config::*field)
 void LoadConfig()
 {
 	g_sessionSettingCount = 0;
+	g_cfg.cameraPoseDelay = Config{}.cameraPoseDelay;
+	g_cfg.worldMips = Config{}.worldMips;
 	const bool useW = (g_iniPathW[0] != L'\0');
 	auto readIniInt = [&](const wchar_t *kW, const char *kA, int def) -> int {
 		return useW
@@ -601,6 +628,7 @@ void LoadConfig()
 	WriteIniUtf8(true);
 	g_cfg.allowTearing      = getBool(L"AllowTearing", "AllowTearing", 1);
 	g_cfg.asyncPresent      = getBool(L"AsyncPresent", "AsyncPresent", 1);
+	g_cfg.gpuPace           = getBool(L"GpuPace", "GpuPace", 1);
 	g_cfg.borderless        = getBool(L"Borderless", "Borderless", 0);
 	g_cfg.exclusiveFullscreen = getBool(L"ExclusiveFullscreen", "ExclusiveFullscreen", 0);
 	g_cfg.fontAtlas         = getBool(L"FontAtlas", "FontAtlas", 1);
@@ -624,6 +652,7 @@ void LoadConfig()
 	g_cfg.arizonaShadows    = getBool(L"ArizonaShadows", "ArizonaShadows", 1);
 	g_cfg.arizonaHdr        = getBool(L"ArizonaHdr", "ArizonaHdr", 1);
 	g_cfg.replayKeepTargets = getBool(L"ReplayKeepTargets", "ReplayKeepTargets", 1);
+	g_cfg.textureBackup     = getBool(L"TextureBackup", "TextureBackup", 0);
 	g_cfg.hudEnabled        = getBool(L"HudEnabled", "HudEnabled", 1);
 	{
 		char keyBuf[64]{};
@@ -668,6 +697,7 @@ void LoadConfig()
 	char startup[16]{}, legacy[16]{}, reporting[16]{};
 	readIniStr(L"StartupDiagnostics", "StartupDiagnostics", L"0", "0", startup, sizeof(startup));
 	g_cfg.startupDiagnostics = strcmp(startup, "1") == 0;
+	g_cfg.fullLog           = getBool(L"FullLog", "FullLog", 0);
 	readIniStr(L"AutoHitchReport", "AutoHitchReport", L"1", "1", legacy, sizeof(legacy));
 	wchar_t legacyW[16]{};
 	for (size_t i = 0u; i < sizeof(legacy) && legacy[i]; ++i) legacyW[i] = static_cast<wchar_t>(legacy[i]);

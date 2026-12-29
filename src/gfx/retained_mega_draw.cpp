@@ -68,7 +68,7 @@ bool RetainedGpuRenderer::InitMegaDrawResources()
 	vbSrv.Format               = DXGI_FORMAT_R32_TYPELESS;
 	vbSrv.ViewDimension        = D3D11_SRV_DIMENSION_BUFFEREX;
 	vbSrv.BufferEx.FirstElement = 0;
-	vbSrv.BufferEx.NumElements = kMegaVbMaxVerts * (sizeof(CanonicalRigidVertex) / 4u);
+	vbSrv.BufferEx.NumElements = m_vramBudget.megaVbVerts * (sizeof(CanonicalRigidVertex) / 4u);
 	vbSrv.BufferEx.Flags       = D3D11_BUFFEREX_SRV_FLAG_RAW;
 	if (FAILED(m_dev->CreateShaderResourceView(m_megaVb, &vbSrv, &m_megaVbSrv))) {
 		ShutdownMegaDrawResources();
@@ -79,7 +79,7 @@ bool RetainedGpuRenderer::InitMegaDrawResources()
 	ibSrv.Format               = DXGI_FORMAT_R32_TYPELESS;
 	ibSrv.ViewDimension        = D3D11_SRV_DIMENSION_BUFFEREX;
 	ibSrv.BufferEx.FirstElement = 0;
-	ibSrv.BufferEx.NumElements = kMegaIbMaxIndices;
+	ibSrv.BufferEx.NumElements = m_vramBudget.megaIbIndices;
 	ibSrv.BufferEx.Flags       = D3D11_BUFFEREX_SRV_FLAG_RAW;
 	if (FAILED(m_dev->CreateShaderResourceView(m_megaIb, &ibSrv, &m_megaIbSrv))) {
 		ShutdownMegaDrawResources();
@@ -261,7 +261,7 @@ bool RetainedGpuRenderer::TryCompileSuperBuckets(CompiledRigidBatch &b, const Re
 		}
 	};
 
-	int16_t sbFast[3 * 2 * 64]; memset(sbFast, -1, sizeof(sbFast));
+	int16_t sbFast[3 * 3 * 64]; memset(sbFast, -1, sizeof(sbFast));
 	uint32_t totalIdx0 = 0u;
 	for (uint32_t i = 0; i < count; ++i) {
 		const RetainedDrawSubmit &in = items[i];
@@ -290,6 +290,8 @@ bool RetainedGpuRenderer::TryCompileSuperBuckets(CompiledRigidBatch &b, const Re
 		gd.envPack[2]  = in.envSpecPack;
 		gd.envPack[3]  = in.surfPropPack;
 		const uint8_t isCarSh = ((in.flags & (128u | 256u | 65536u | 131072u)) != 0u) ? 1u : 0u;
+		const uint8_t isWorldLit = (isCarSh == 0u && th.Valid() && !in.envSrv &&
+		                            ((in.flags & (kWorldLightBit | 4u)) == (kWorldLightBit | 4u))) ? 1u : 0u;
 
 		if (in.pass == RetainedPass::Transparent) {
 			m_passDraws[2].push_back(gd);
@@ -302,6 +304,7 @@ bool RetainedGpuRenderer::TryCompileSuperBuckets(CompiledRigidBatch &b, const Re
 			tr.bucketId   = th.bucketId;
 			tr.cullMode   = in.cullMode;
 			tr.carShader  = isCarSh;
+			tr.worldLit   = isWorldLit;
 			tr.singleSrv  = th.Valid() ? nullptr : in.srcSrv;
 			tr.envSrv     = in.envSrv;
 			b.transRefs.push_back(tr);
@@ -322,6 +325,7 @@ bool RetainedGpuRenderer::TryCompileSuperBuckets(CompiledRigidBatch &b, const Re
 				dr.bucketId   = bid;
 				dr.cullMode   = in.cullMode;
 				dr.carShader  = isCarSh;
+				dr.worldLit   = isWorldLit;
 				dr.singleSrv  = ssrv;
 				dr.envSrv     = in.envSrv;
 				b.directRefs[p].push_back(dr);
@@ -329,18 +333,21 @@ bool RetainedGpuRenderer::TryCompileSuperBuckets(CompiledRigidBatch &b, const Re
 				continue;
 			}
 
-			// Pass 0 Super-bucket keyed by (cullMode, carShader, bucketId, singleSrv, envSrv).
+			// Pass 0 Super-bucket keyed by (cullMode, carShader, worldLit, bucketId, singleSrv, envSrv).
+			// Splitting worldLit keeps unlit buildings (~85-100%) on the slim 12-float shader with zero WorldSurface/ddx cost.
 			auto &sbs = b.superBuckets[0];
-			const int fastIdx = (!ssrv && !in.envSrv && in.cullMode < 3u && bid < 64u) ? static_cast<int>((in.cullMode * 2u + isCarSh) * 64u + bid) : -1;
+			const uint32_t modeKey = isCarSh ? 2u : static_cast<uint32_t>(isWorldLit);
+			const int fastIdx = (!ssrv && !in.envSrv && in.cullMode < 3u && bid < 64u) ? static_cast<int>((in.cullMode * 3u + modeKey) * 64u + bid) : -1;
 			uint32_t sbIdx = static_cast<uint32_t>(sbs.size());
 			if (fastIdx >= 0 && sbFast[fastIdx] >= 0) {
 				sbIdx = static_cast<uint32_t>(sbFast[fastIdx]);
 			} else if (fastIdx < 0) {
 				for (uint32_t s = 0; s < sbs.size(); ++s)
-					if (sbs[s].cullMode == in.cullMode && sbs[s].carShader == isCarSh && sbs[s].bucketId == bid && sbs[s].singleSrv == ssrv && sbs[s].envSrv == in.envSrv) { sbIdx = s; break; }
+					if (sbs[s].cullMode == in.cullMode && sbs[s].carShader == isCarSh && sbs[s].worldLit == isWorldLit &&
+					    sbs[s].bucketId == bid && sbs[s].singleSrv == ssrv && sbs[s].envSrv == in.envSrv) { sbIdx = s; break; }
 			}
 			if (sbIdx == sbs.size()) {
-				SuperBucket sb{}; sb.bucketId = bid; sb.cullMode = in.cullMode; sb.carShader = isCarSh; sb.singleSrv = ssrv; sb.envSrv = in.envSrv;
+				SuperBucket sb{}; sb.bucketId = bid; sb.cullMode = in.cullMode; sb.carShader = isCarSh; sb.worldLit = isWorldLit; sb.singleSrv = ssrv; sb.envSrv = in.envSrv;
 				if (fastIdx >= 0 && sbIdx < 32767u) sbFast[fastIdx] = static_cast<int16_t>(sbIdx);
 				sbs.push_back(sb);
 			}
@@ -421,6 +428,7 @@ bool RetainedGpuRenderer::TryCompileSuperBuckets(CompiledRigidBatch &b, const Re
 		std::sort(m_sortOrder.begin(), m_sortOrder.end(), [&](uint32_t a, uint32_t idxB) {
 			if (sbs[a].cullMode  != sbs[idxB].cullMode)  return sbs[a].cullMode  < sbs[idxB].cullMode;
 			if (sbs[a].carShader != sbs[idxB].carShader) return sbs[a].carShader < sbs[idxB].carShader;
+			if (sbs[a].worldLit  != sbs[idxB].worldLit)  return sbs[a].worldLit  < sbs[idxB].worldLit;
 			if (sbs[a].envSrv    != sbs[idxB].envSrv)    return sbs[a].envSrv    < sbs[idxB].envSrv;
 			if (sbs[a].bucketId  != sbs[idxB].bucketId)  return sbs[a].bucketId  < sbs[idxB].bucketId;
 			return sbs[a].singleSrv < sbs[idxB].singleSrv;
@@ -653,16 +661,20 @@ void RetainedGpuRenderer::DrawSuperBucketsOnly(const std::vector<SuperBucket> &s
 		const bool useSlim = allowSlim && (sb.carShader == 0u) &&
 		                     (sb.bucketId != TexArrayHandle::kInvalidBucket);
 		if (useSlim) {
-			if (st.curVs != m_shaders.vsMergedOpaque) {
-				st.curVs = m_shaders.vsMergedOpaque;
+			const bool useUnlit = (sb.worldLit == 0u) && (m_shaders.vsMergedOpaqueUnlit != nullptr) &&
+			                      (m_shaders.psArrayMergedOpaqueUnlit != nullptr);
+			ID3D11VertexShader *wantVs = useUnlit ? m_shaders.vsMergedOpaqueUnlit : m_shaders.vsMergedOpaque;
+			ID3D11PixelShader  *wantPs = useUnlit ? m_shaders.psArrayMergedOpaqueUnlit : m_shaders.psArrayMergedOpaque;
+			if (st.curVs != wantVs) {
+				st.curVs = wantVs;
 				m_ctx->VSSetShader(st.curVs, nullptr, 0);
 			}
 			if (sb.cullMode != st.curCull) {
 				st.curCull = sb.cullMode;
 				m_ctx->RSSetState((sb.cullMode == 1u) ? m_rsCullNone : ((sb.cullMode == 2u) ? m_rsCullCw : m_rsCullCcw));
 			}
-			if (st.curPs != m_shaders.psArrayMergedOpaque) {
-				st.curPs = m_shaders.psArrayMergedOpaque;
+			if (st.curPs != wantPs) {
+				st.curPs = wantPs;
 				m_ctx->PSSetShader(st.curPs, nullptr, 0);
 			}
 			if (st.curIsSingle || sb.bucketId != st.curBucket) {

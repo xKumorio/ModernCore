@@ -227,14 +227,15 @@ void TestAllBuiltinShaders()
 	const std::string ret1B  = ExtractRaw(retFile,  "kRetainedHlslPart1B", "HLSL");
 	const std::string ret2   = ExtractRaw(retFile,  "kRetainedHlslPart2",  "HLSL");
 	const std::string retAll = ret1A + "\n" + ret1B + "\n" + ret2;
-	const std::string hbao   = ExtractRaw(hbaoFile, "kHbaoHlsl",           "HLSL");
-	const std::string hbaoMs = ExtractRaw(hbaoFile, "kHbaoMsHlsl",         "HLSL");
-	const std::string wtSrc  = ExtractRaw(wtFile,   "kWorldTextShaderSrc", "");
-	const std::string ovSrc  = ExtractRaw(ovFile,   "kUiSdfShaderSrc",     "");
+	const std::string hbao     = ExtractRaw(hbaoFile, "kHbaoHlsl",           "HLSL");
+	const std::string hbaoPost = ExtractRaw(hbaoFile, "kHbaoPostHlsl",       "HLSL");
+	const std::string hbaoMs   = ExtractRaw(hbaoFile, "kHbaoMsHlsl",         "HLSL");
+	const std::string wtSrc    = ExtractRaw(wtFile,   "kWorldTextShaderSrc", "");
+	const std::string ovSrc    = ExtractRaw(ovFile,   "kUiSdfShaderSrc",     "");
 
 	Check(!ffpVs.empty() && !ffpPs.empty(), "Extract FFP HLSL");
 	Check(!ret1A.empty() && !ret1B.empty() && !ret2.empty(), "Extract Retained HLSL");
-	Check(!hbao.empty() && !hbaoMs.empty(), "Extract HBAO HLSL");
+	Check(!hbao.empty() && !hbaoPost.empty() && !hbaoMs.empty(), "Extract HBAO HLSL");
 	Check(!wtSrc.empty() && !ovSrc.empty(), "Extract WorldText/Overlay HLSL");
 	if (g_fails > 0) return;
 
@@ -294,20 +295,64 @@ void TestAllBuiltinShaders()
 		VerifyShaderReflection(e, "vs_5_0", ffpPs, {});
 
 	const char *kRetVs[] = {
-		"VsRetainedRigid", "VsRetainedMerged", "VsRetainedMergedOpaque",
-		"VsRetainedMergedCutout", "VsRetainedSkinned", "VsRetainedIm3D"
+		"VsRetainedRigid", "VsRetainedMerged", "VsRetainedMergedOpaque", "VsRetainedMergedOpaqueUnlit",
+		"VsRetainedMergedCutout", "VsRetainedMergedCutoutUnlit", "VsRetainedSkinned", "VsRetainedIm3D"
 	};
 	for (const char *e : kRetVs)
 		VerifyShaderReflection(e, "vs_5_0", retAll, kRetExpect);
 
 	const char *kRetPs[] = {
 		"PsRetainedArray", "PsRetainedArrayMsaa", "PsRetainedSingle", "PsRetainedSingleMsaa",
-		"PsRetainedArrayOpaque", "PsRetainedArrayMergedOpaque", "PsRetainedArrayMergedCutout",
-		"PsRetainedArrayMergedCutoutMsaa", "PsRetainedSingleOpaque", "PsRetainedArrayCar",
+		"PsRetainedArrayOpaque", "PsRetainedArrayMergedOpaque", "PsRetainedArrayMergedOpaqueUnlit",
+		"PsRetainedArrayMergedCutout", "PsRetainedArrayMergedCutoutUnlit",
+		"PsRetainedArrayMergedCutoutMsaa", "PsRetainedArrayMergedCutoutMsaaUnlit",
+		"PsRetainedSingleOpaque", "PsRetainedArrayCar",
 		"PsRetainedSingleCar", "PsRetainedIm3D", "PsRetainedIm3DOpaque"
 	};
 	for (const char *e : kRetPs)
 		VerifyShaderReflection(e, "ps_5_0", retAll, kRetExpect);
+
+	// Verify slim unlit retained shaders stay free of WorldSurface interpolators and WorldLightCB (#308).
+	{
+		auto reflectDesc = [&](const char *entry, const char *profile, D3D11_SHADER_DESC &outDesc, bool &outHasWorldLightCb) {
+			outDesc = {};
+			outHasWorldLightCb = false;
+			ID3DBlob *blob = nullptr, *err = nullptr;
+			const HRESULT hr = D3DCompile(retAll.data(), retAll.size(), entry, nullptr, nullptr, entry, profile,
+			                              D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err);
+			if (err) err->Release();
+			if (FAILED(hr) || !blob) return false;
+			ID3D11ShaderReflection *refl = nullptr;
+			const bool okR = SUCCEEDED(D3DReflect(blob->GetBufferPointer(), blob->GetBufferSize(), IID_ID3D11ShaderReflection,
+			                                      reinterpret_cast<void **>(&refl))) && refl;
+			if (okR) {
+				refl->GetDesc(&outDesc);
+				for (UINT i = 0; i < outDesc.BoundResources; ++i) {
+					D3D11_SHADER_INPUT_BIND_DESC bd{};
+					if (SUCCEEDED(refl->GetResourceBindingDesc(i, &bd)) && bd.Name && std::strcmp(bd.Name, "WorldLightCB") == 0)
+						outHasWorldLightCb = true;
+				}
+				refl->Release();
+			}
+			blob->Release();
+			return okR;
+		};
+		D3D11_SHADER_DESC litVs{}, unlitVs{}, unlitCutVs{}, unlitOpPs{}, unlitCutPs{}, unlitCutMsPs{};
+		bool b0 = false, b1 = false, b2 = false, b3 = false, b4 = false, b5 = false;
+		Check(reflectDesc("VsRetainedMergedOpaque", "vs_5_0", litVs, b0) &&
+		      reflectDesc("VsRetainedMergedOpaqueUnlit", "vs_5_0", unlitVs, b1) &&
+		      unlitVs.OutputParameters == 4u && unlitVs.OutputParameters + 3u == litVs.OutputParameters,
+		      "VsRetainedMergedOpaqueUnlit must output exactly 4 attributes (3 fewer than lit WorldSurface)");
+		Check(reflectDesc("VsRetainedMergedCutoutUnlit", "vs_5_0", unlitCutVs, b2) &&
+		      unlitCutVs.OutputParameters == 5u,
+		      "VsRetainedMergedCutoutUnlit must output exactly 5 attributes (no WorldSurface)");
+		Check(reflectDesc("PsRetainedArrayMergedOpaqueUnlit", "ps_5_0", unlitOpPs, b3) && !b3 && unlitOpPs.InputParameters == 4u,
+		      "PsRetainedArrayMergedOpaqueUnlit must not bind WorldLightCB or consume WorldSurface");
+		Check(reflectDesc("PsRetainedArrayMergedCutoutUnlit", "ps_5_0", unlitCutPs, b4) && !b4 && unlitCutPs.InputParameters == 5u,
+		      "PsRetainedArrayMergedCutoutUnlit must not bind WorldLightCB or consume WorldSurface");
+		Check(reflectDesc("PsRetainedArrayMergedCutoutMsaaUnlit", "ps_5_0", unlitCutMsPs, b5) && !b5 && unlitCutMsPs.InputParameters == 6u,
+		      "PsRetainedArrayMergedCutoutMsaaUnlit must not bind WorldLightCB or consume WorldSurface");
+	}
 
 	const char *kRetCs[] = {
 		"CsHiZInit4Mips", "CsHiZInit4MipsMsaa", "CsHiZDown3Mips", "CsCullDraws",
@@ -317,28 +362,26 @@ void TestAllBuiltinShaders()
 		VerifyShaderReflection(e, "cs_5_0", retAll, kRetExpect);
 
 	const struct { const char *e; const char *p; const std::string *s; } kExtra[] = {
-		{ "VsFull",      "vs_4_0", &hbao },
-		{ "PsLinZ",      "ps_4_0", &hbao },
-		{ "PsDownZ",     "ps_4_0", &hbao },
-		{ "PsHbaoMed",   "ps_4_0", &hbao },
-		{ "PsHbaoHi",    "ps_4_0", &hbao },
-		{ "PsBlur",      "ps_4_0", &hbao },
-		{ "PsBlurApply", "ps_4_0", &hbao },
-		{ "PsApply",     "ps_4_0", &hbao },
-		{ "PsLinZMs",    "ps_4_1", &hbaoMs },
-		{ "PsApplyMs",   "ps_4_1", &hbaoMs },
-		{ "WtVSMain",    "vs_4_0", &wtSrc },
-		{ "WtPSOutline", "ps_4_0", &wtSrc },
-		{ "WtPSMain",    "ps_4_0", &wtSrc },
-		{ "OvVSMain",    "vs_4_0", &ovSrc },
-		{ "OvPSMain",    "ps_4_0", &ovSrc },
+		{ "VsFull",             "vs_5_0", &hbaoPost },
+		{ "CsPrefilterDepth",   "cs_5_0", &hbao },
+		{ "CsPrefilterDepthMs", "cs_5_0", &hbaoMs },
+		{ "CsGtao",             "cs_5_0", &hbao },
+		{ "CsDenoise",          "cs_5_0", &hbaoPost },
+		{ "PsApply",            "ps_5_0", &hbaoPost },
+		{ "WtVSMain",           "vs_4_0", &wtSrc },
+		{ "WtPSOutline",        "ps_4_0", &wtSrc },
+		{ "WtPSMain",           "ps_4_0", &wtSrc },
+		{ "OvVSMain",           "vs_4_0", &ovSrc },
+		{ "OvPSMain",           "ps_4_0", &ovSrc },
 	};
 	const std::vector<BindingExpect> hbaoBindings{
 		{"HbaoCb", 0, 112}, {"gDepth", 0, 0}, {"gDepthMs", 0, 0},
-		{"gAoIn", 1, 0}, {"gLinZ", 2, 0}, {"gPt", 0, 0}
+		{"gLinZ", 1, 0}, {"gAoEdges", 2, 0}, {"gAoDenoised", 3, 0},
+		{"uLinZ0", 0, 0}, {"uLinZ1", 1, 0}, {"uLinZ2", 2, 0}, {"uLinZ3", 3, 0},
+		{"uAoOut", 0, 0}, {"uAoDenoised", 0, 0}
 	};
 	for (const auto &it : kExtra) {
-		if (it.s == &hbao || it.s == &hbaoMs) VerifyShaderReflection(it.e, it.p, *it.s, hbaoBindings);
+		if (it.s == &hbao || it.s == &hbaoPost || it.s == &hbaoMs) VerifyShaderReflection(it.e, it.p, *it.s, hbaoBindings);
 		else VerifyShaderReflection(it.e, it.p, *it.s, {});
 	}
 }
@@ -528,20 +571,28 @@ void TestShaderCacheRestart(ID3D11Device *dev, const std::vector<DWORD> &bc)
 		const uint32_t v18[] = { kShaderCacheMagic, 18u };
 		DiskShaderRecHdr rec{};
 		rec.hash = extra.hash;
+		rec.flags = 32u; // kVsDepthBiasCacheFlag: upgraded VS stays cached across world-mip PS rebuild
 		rec.dxbcBytes = static_cast<uint32_t>(extra.dxbc.size());
 		std::ofstream previous(cache, std::ios::binary | std::ios::trunc);
 		previous.write(reinterpret_cast<const char *>(v18), sizeof(v18));
 		previous.write(reinterpret_cast<const char *>(&rec), sizeof(rec));
 		previous.write(reinterpret_cast<const char *>(extra.dxbc.data()), extra.dxbc.size());
 		rec.hash += 1u;
+		rec.flags = 0u;
 		rec.isPs = 1u;
 		rec.samplerMask = 1u;
 		previous.write(reinterpret_cast<const char *>(&rec), sizeof(rec));
 		previous.write(reinterpret_cast<const char *>(extra.dxbc.data()), extra.dxbc.size());
+		rec.hash += 1u;
+		rec.isPs = 0u;
+		rec.samplerMask = 0u;
+		previous.write(reinterpret_cast<const char *>(&rec), sizeof(rec));
+		previous.write(reinterpret_cast<const char *>(extra.dxbc.data()), extra.dxbc.size());
 		Check(previous.good(), "Write pre-sRGB vertex and pixel fixtures");
 	}
-	Check(TryLookupShaderCache(extra.hash, false, saved), "World mip update discarded the vertex shader cache");
+	Check(TryLookupShaderCache(extra.hash, false, saved), "World mip update discarded the upgraded vertex shader cache");
 	Check(!TryLookupShaderCache(extra.hash + 1u, true, saved), "World mip update reused a stage-0 pixel shader without sRGB support");
+	Check(!TryLookupShaderCache(extra.hash + 2u, false, saved), "Depth-bias update reused a vertex shader without reprojFlags.w support");
 	restart();
 	mc::g_fixtureDir.clear();
 	SetEnvironmentVariableA("LOCALAPPDATA", oldSize ? old : nullptr);

@@ -45,10 +45,70 @@ template struct Access<Wake, &D3D11Presenter::m_evWake>;
 template struct Access<Sync, &D3D11Presenter::m_syncFn>;
 template struct Access<Schedule, &D3D11Presenter::m_presentSchedule>;
 
+struct GpuCheck { inline static bool (D3D11Presenter::*value)(uint32_t, uint32_t, float){}; };
+struct LastGpu { inline static float D3D11Presenter::*value{}; };
+struct Poll { inline static void (D3D11Presenter::*value)(){}; };
+struct Context { inline static ID3D11DeviceContext *D3D11Presenter::*value{}; };
+struct Pending { inline static bool (D3D11Presenter::*value)[D3D11Presenter::kGpuQuerySlots]{}; };
+template<int N> struct Queries { inline static ID3D11Query *(D3D11Presenter::*value)[D3D11Presenter::kGpuQuerySlots]{}; };
+template struct Access<GpuCheck, &D3D11Presenter::UpdateGpuBoundNoReplay>;
+template struct Access<LastGpu, &D3D11Presenter::m_lastGpuMs>;
+template struct Access<Poll, &D3D11Presenter::PollGpuTimer>;
+template struct Access<Context, &D3D11Presenter::m_ctx>;
+template struct Access<Pending, &D3D11Presenter::m_tsIssued>;
+template struct Access<Queries<0>, &D3D11Presenter::m_tsDisjoint>;
+template struct Access<Queries<1>, &D3D11Presenter::m_tsStart>;
+template struct Access<Queries<2>, &D3D11Presenter::m_tsEnd>;
+
 static int views, failures;
 static void Check(bool ok, const char *msg)
 {
 	if (!ok) { ++failures; std::printf("FAIL %s\n", msg); }
+}
+
+static void CheckGpuPressure(D3D11Presenter &p, ID3D11Device *dev)
+{
+	// A single replay is followed by 12 slow Sim frames with no replay slot pinned.
+	p.*ReplayCount::value = 1u;
+	p.*LastGpu::value = 16.5f;
+	for (int i = 0; i <= 12; ++i)
+		Check((p.*GpuCheck::value)(70, 0, 53.0f) == (i == 12), "old replay masked subsequent GPU pressure");
+	// Keep the capped/lockstep policy intact and let the existing recovery window elapse.
+	for (int i = 0; i < 12; ++i)
+		Check((p.*GpuCheck::value)(70, 0, 72.0f) == (i < 11), "GPU pressure recovery window changed");
+	p.*ReplayCount::value = 0u;
+	p.*LastGpu::value = 0.0f;
+
+	// Simulate a delayed sample still in flight when the writer wraps to slot zero.
+	auto &ctx = p.*Context::value;
+	dev->GetImmediateContext(&ctx);
+	auto &disjoint = (p.*Queries<0>::value)[0];
+	auto &start = (p.*Queries<1>::value)[0];
+	auto &end = (p.*Queries<2>::value)[0];
+	const D3D11_QUERY_DESC freq{D3D11_QUERY_TIMESTAMP_DISJOINT, 0}, ts{D3D11_QUERY_TIMESTAMP, 0};
+	if (SUCCEEDED(dev->CreateQuery(&freq, &disjoint)) && SUCCEEDED(dev->CreateQuery(&ts, &start)) &&
+	    SUCCEEDED(dev->CreateQuery(&ts, &end))) {
+		ctx->Begin(disjoint);
+		ctx->End(start);
+		ctx->End(end);
+		ctx->End(disjoint);
+		ctx->Flush();
+		auto &pending = (p.*Pending::value)[0];
+		pending = true;
+		for (int i = 0; i < 200 && pending; ++i) {
+			(p.*Poll::value)();
+			if (pending) Sleep(1);
+		}
+		Check(!pending, "GPU timer sample lost at writer wrap");
+		pending = false;
+	} else Check(false, "WARP timestamp creation failed");
+	for (auto *q : {&disjoint, &start, &end}) {
+		if (*q) (*q)->Release();
+		*q = nullptr;
+	}
+	ctx->Release();
+	ctx = nullptr;
+	p.*LastGpu::value = 0.0f;
 }
 
 int main()
@@ -57,6 +117,7 @@ int main()
 	ID3D11Device *dev = nullptr;
 	if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
 	                            D3D11_SDK_VERSION, &dev, nullptr, nullptr))) return 2;
+	CheckGpuPressure(p, dev);
 	D3D11_TEXTURE2D_DESC desc{1, 1, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT,
 	                          D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0, 0};
 	ID3D11Texture2D *tex = nullptr;

@@ -18,7 +18,6 @@ constexpr uintptr_t kPad0Addr            = 0x00B73458u;
 constexpr uintptr_t kNewMouseStateAddr   = 0x00B73418u;
 constexpr uintptr_t kOldKeyStateAddr     = 0x00B72F20u; // CPad::OldKeyState (312 int16_t keys)
 constexpr uintptr_t kNewKeyStateAddr     = 0x00B73190u; // CPad::NewKeyState (312 int16_t keys)
-constexpr uintptr_t kPlayerInFocusAddr   = 0x00B7CD74u;
 constexpr uintptr_t kPlayersArrayPedAddr = 0x00B7CD98u;
 
 bool    g_deferL                = false;
@@ -183,7 +182,7 @@ void CaptureGpSuppressedPedsSeh(const uint64_t (&preCol)[64], const uint64_t (&p
 
 inline const uint8_t *GetLocalPed()
 {
-	const uint8_t idx = *reinterpret_cast<const uint8_t *>(kPlayerInFocusAddr);
+	const uint8_t idx = *reinterpret_cast<const uint8_t *>(gta::kPlayerInFocus);
 	return (idx < 2u) ? *reinterpret_cast<const uint8_t *const *>(kPlayersArrayPedAddr + static_cast<size_t>(idx) * 0x190u) : nullptr;
 }
 

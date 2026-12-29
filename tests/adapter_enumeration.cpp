@@ -66,11 +66,13 @@ struct IDXGIFactory1 {
 };
 
 static UINT defaults, selected;
+static bool driverFault;
 HRESULT D3D11CreateDevice(IDXGIAdapter1 *ad, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *,
                          UINT, UINT, ID3D11Device **dev, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **ctx)
 {
 	if (ad) ++selected;
 	else ++defaults;
+	if (driverFault) RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, nullptr);
 	*dev = reinterpret_cast<ID3D11Device *>(&selected);
 	*ctx = reinterpret_cast<ID3D11DeviceContext *>(&defaults);
 	return S_OK;
@@ -115,6 +117,39 @@ int main()
 	run(DXGI_ERROR_DEVICE_REMOVED, true, false, true);
 	run(DXGI_ERROR_NOT_FOUND, true, true, false);
 	run(DXGI_ERROR_NOT_FOUND, false, false, true);
+
+	// The driver of a GeForce 315M called a null pointer here and took the game down (#316).
+	auto fault = [&](bool modern, bool legacy) {
+		g::IDXGIAdapter1 adapter{};
+		g::IDXGIFactory6 fac6{};
+		g::IDXGIFactory1 fac{};
+		fac.modern = modern ? &fac6 : nullptr;
+		fac6.preferred = { DXGI_ERROR_NOT_FOUND, 0, modern ? &adapter : nullptr };
+		fac.legacy = { DXGI_ERROR_NOT_FOUND, 0, legacy ? &adapter : nullptr };
+		g::defaults = g::selected = 0;
+		ID3D11Device *dev = nullptr;
+		ID3D11DeviceContext *ctx = nullptr;
+		D3D_FEATURE_LEVEL fl{};
+		HRESULT result = S_OK;
+		bool escaped = false;
+		g::driverFault = true;
+		__try {
+			result = g::CreateHighPerfD3D11Device(&fac, 0, &dev, &ctx, &fl);
+		} __except (EXCEPTION_EXECUTE_HANDLER) {
+			escaped = true;
+		}
+		g::driverFault = false;
+		const bool found = modern || legacy;
+		if (escaped || result != DXGI_ERROR_UNSUPPORTED || dev || ctx || g::selected + g::defaults != 1u ||
+		    adapter.releases != (found ? 1u : 0u) || fac6.releases != (modern ? 1u : 0u)) {
+			std::printf("FAIL driver fault modern=%d legacy=%d escaped=%d hr=%08lX calls=%u\n", modern, legacy, escaped,
+			            static_cast<unsigned long>(result), g::selected + g::defaults);
+			++failures;
+		}
+	};
+	fault(true, false);
+	fault(false, true);
+	fault(false, false);
 	std::printf("Adapter enumeration: %d failures\n", failures);
 	return failures != 0;
 }

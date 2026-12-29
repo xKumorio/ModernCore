@@ -86,10 +86,35 @@ inline float ComputeSimLeadMs(float emaSimLeadMs, uint32_t capFps, bool paceWith
 	return (std::clamp)(emaSimLeadMs, 0.25f, hi);
 }
 
+// Uncapped evalQpc phase-alignment lead: shift only the path with larger total (exec + Present)
+// latency forward by the measured delta so NEW_SIM, REP#1, and REP#2+ land at the same eval->Present
+// offset. On Present/GPU-bound cards (#429/#447620) Present() absorbs the exec difference, so an
+// exec-only lead artificially created a 60 Hz sawtooth between NEW_SIM and REP#1.
+inline float ComputeUncappedEvalLeadMs(float selfTotMs, float refTotMs, float fallbackExecMs) noexcept
+{
+	if (selfTotMs > 0.1f && refTotMs > 0.1f) {
+		const float diff = selfTotMs - refTotMs;
+		return (diff > 0.0f) ? (std::min)(diff, 5.0f) : 0.0f;
+	}
+	return (fallbackExecMs > 0.02f) ? (std::clamp)(fallbackExecMs, 0.25f, 5.0f) : 0.0f;
+}
+
 inline int64_t ClampPresentLeadQpc(int64_t leadQpc, int64_t minPeriod) noexcept
 {
 	if (leadQpc <= 0 || minPeriod <= 0) return 0LL;
-	return (std::min)(leadQpc, (minPeriod * 85LL) / 100LL);
+	// int64_t is long on LP64 hosts and long long on MSVC, so the literal needs the same type:
+	// without the cast this header cannot be included from a host test at all.
+	return (std::min)(leadQpc, static_cast<int64_t>((minPeriod * 85LL) / 100LL));
+}
+
+// Whether WaitForGpuPaceSlot may block the RenderThread. The opt-out exists because the wait is not free:
+// a 1.4 log from an RTX 2060 SUPER shows paceWait at 67%% of every frame (1.72 of 2.58 ms) with the GPU
+// itself busy 0.81 ms, i.e. the wait costs more than the work it gates. Virtual GPUs already bypass it
+// (DXGI_PRESENT_DO_NOT_WAIT starves the driver queue on real hardware, so they are never bypassed there).
+inline bool BypassGpuPaceQuery(bool cfgGpuPace, bool virtualGpu, bool appleMetal) noexcept
+{
+	if (!cfgGpuPace) return true;
+	return virtualGpu && !appleMetal;
 }
 
 struct GpuBoundNoReplayState {
@@ -105,23 +130,49 @@ struct GpuBoundNoReplayState {
 		active              = false;
 	}
 
+	// Effective frame-rate budget for GPU saturation detection: Replay targets effCfgSimHz when cap > effCfgSimHz
+	// (or uncapped), capped lockstep targets cap (e.g. MaxFps=60 <= SimHz=100 on 15W iGPU/DXVK, #257),
+	// and uncapped lockstep (SimHz=0, MaxFps=0) falls back to 60 Hz so heavy GPU stalls still cap queue latency.
+	static constexpr uint32_t EffectiveTargetHz(uint32_t effCfgSimHz, uint32_t cap) noexcept {
+		if (effCfgSimHz > 0u && (cap == 0u || cap > effCfgSimHz)) return effCfgSimHz;
+		if (cap > 0u) return cap;
+		return 60u;
+	}
+
+	static uint32_t NonReplayPaceDepth(bool gpuBoundActive, float lastGpuMs, float emaSimExecMs, float curFps) noexcept {
+		if (!gpuBoundActive) return 0u;
+		if (lastGpuMs >= 14.0f || emaSimExecMs >= 16.0f || (curFps > 1.0f && curFps < 55.0f))
+			return 1u;
+		return 2u;
+	}
+
+	// Non-replay GPU queue pacing (#429/#460120/#460156): when CameraInterp=0 (or cap<=SimHz) with GpuPace=1
+	// on a >=2 ms GPU under CEF or blocking DXGI Present, keep 2 frames in flight so Present(0,0) does not
+	// fill the swapchain and stall SimThread in WaitSlot for 6-10 ms every ~40 ms; fast GPUs (<2 ms) stay at 0.
+	static uint32_t NonReplayQueuePaceDepth(bool gpuBoundActive, bool hasCef, float lastGpuMs,
+	                                        float emaSimExecMs, float emaPresMs, float curFps) noexcept {
+		if (gpuBoundActive) return NonReplayPaceDepth(true, lastGpuMs, emaSimExecMs, curFps);
+		if (lastGpuMs >= 2.0f && (hasCef || emaPresMs >= 0.8f)) return 2u;
+		return 0u;
+	}
+
 	bool Update(uint32_t effCfgSimHz, uint32_t cap, float curFps, uint32_t replayExecForSim,
-	            float emaSimExecMs, float emaPresMs, float lastGpuMs, bool &outJustEntered) {
+	            float emaSimExecMs, float emaPresMs, float lastGpuMs, bool &outJustEntered,
+	            float emaPaceWaitMs = 0.0f) {
 		outJustEntered = false;
-		if (effCfgSimHz == 0u || (cap > 0u && cap <= effCfgSimHz)) {
-			Reset();
-			return false;
-		}
-		const float simBudgetMs = 1000.0f / static_cast<float>(effCfgSimHz);
-		const float rtFrameMs   = emaSimExecMs + emaPresMs;
+		const uint32_t targetHz = EffectiveTargetHz(effCfgSimHz, cap);
+		const float simBudgetMs = 1000.0f / static_cast<float>(targetHz);
+		// Include GPU pace wait when GPU timestamps are unavailable (<=0) so activating WaitForGpuPaceSlot
+		// does not move GPU blocking out of SimExec and cause 12-frame active/inactive oscillation.
+		const float rtFrameMs   = emaSimExecMs + emaPresMs + ((lastGpuMs <= 0.0f) ? emaPaceWaitMs : 0.0f);
 		if (!active) {
-			// Only classify as GPU/RT-bound when GPU or RenderThread is actually near/over Sim budget:
+			// Only classify as GPU/RT-bound when GPU or RenderThread is actually near/over target budget:
 			// a CPU-bound SimThread (e.g. 78 Hz Sim with 6.1 ms GPU and 6.0 ms RT, #71973) has ample GPU
 			// headroom and MUST keep Replay pinned instead of entering a Replay-starved death spiral.
 			const bool gpuOrRtBusy = (lastGpuMs >= simBudgetMs * 0.88f) ||
 			                         (rtFrameMs >= simBudgetMs * 0.88f) ||
 			                         (lastGpuMs <= 0.0f && rtFrameMs <= 0.0f);
-			if (replayExecForSim == 0u && curFps > 1.0f && curFps < static_cast<float>(effCfgSimHz) * 0.94f && gpuOrRtBusy) {
+			if (replayExecForSim == 0u && curFps > 1.0f && curFps < static_cast<float>(targetHz) * 0.94f && gpuOrRtBusy) {
 				if (++noReplaySimStreak >= 12u) {
 					active              = true;
 					gpuRecoverStreak    = 0u;
@@ -135,7 +186,7 @@ struct GpuBoundNoReplayState {
 			const bool rtHeadroom = (rtFrameMs > 0.0f && rtFrameMs < simBudgetMs * 0.78f);
 			// When GPU timestamp is unavailable (<=0 on disjoint/driver stall), allow clean RT headroom to recover.
 			const bool gpuFast    = rtHeadroom && (lastGpuMs <= 0.0f || lastGpuMs < simBudgetMs * 0.78f);
-			const bool fpsUp      = (curFps >= static_cast<float>(effCfgSimHz) * 0.98f) &&
+			const bool fpsUp      = (curFps >= static_cast<float>(targetHz) * 0.98f) &&
 			                        (rtFrameMs <= 0.0f || rtFrameMs < simBudgetMs * 0.88f);
 			// Escape [0.78, 0.88) * simBudgetMs deadband after 180 Sim frames (#155 80 FPS trap) without disturbing
 			// genuinely RT/GPU-bound (>= 0.88) locks (#51426).
@@ -156,16 +207,28 @@ struct GpuBoundNoReplayState {
 	}
 
 	// Never throttle GPU timestamp polling to 1/32 when GpuBoundNoReplay is active or lastGpuMs is near/over
-	// the Replay budget; otherwise HudEnabled=0 traps m_lastGpuMs stale and locks FPS at 60/80 until relog (#165/#155).
+	// the target budget; otherwise HudEnabled=0 traps m_lastGpuMs stale and locks FPS at 60/80 until relog (#165/#155/#257).
 	static bool ShouldSampleSimGpuTimer(bool hudActive, bool gpuBoundActive, float lastGpuMs,
-	                                    uint32_t effCfgSimHz, uint32_t &hiddenCounter) {
+	                                    uint32_t effCfgSimHz, uint32_t &hiddenCounter, uint32_t cap = 0u) {
 		if (hudActive || gpuBoundActive) return true;
-		if (effCfgSimHz > 0u && lastGpuMs >= (1000.0f / static_cast<float>(effCfgSimHz)) * 0.78f)
+		const uint32_t targetHz = EffectiveTargetHz(effCfgSimHz, cap);
+		if (targetHz > 0u && lastGpuMs >= (1000.0f / static_cast<float>(targetHz)) * 0.78f)
 			return true;
 		++hiddenCounter;
 		return (hiddenCounter & (hiddenCounter < 256u ? 7u : 31u)) == 0u;
 	}
 };
+
+// Backpressure cap for queued visible Sim frames in D3D11Presenter::m_pendingWork:
+// keeps normal latency equivalent to quad-buffering (2), tightens to 1 when GPU-bound (#257) so SimThread
+// never stacks 3-7 frames (100-300 ms) of stale input ahead of RenderThread, and opens the full cushion
+// only while RenderThread is actively waiting on Async VS shader compilation (#390502).
+inline int MaxQueuedVisibleFrames(bool gpuBoundActive, bool awaitingPendingVs, int maxSlots) noexcept
+{
+	const int hardMax = (std::max)(1, maxSlots - 2);
+	if (awaitingPendingVs) return hardMax;
+	return (std::min)(hardMax, gpuBoundActive ? 1 : 2);
+}
 
 struct GpuPaceDepthPolicy {
 	static constexpr uint32_t kReplaySampleInterval = 128u;
@@ -190,8 +253,12 @@ struct GpuPaceDepthPolicy {
 
 	static int64_t WaitBudgetQpc(bool yieldOnWork, float effGpu, uint32_t buffers, int64_t freq, int64_t waited)
 	{
-		if (yieldOnWork || !(effGpu > 0.0f && effGpu < 4.0f) || buffers < 4u)
-			return (freq * 35LL) / 1000LL;
+		if (yieldOnWork || !(effGpu > 0.0f && effGpu < 4.0f) || buffers < 4u) {
+			const int64_t capMs = (!yieldOnWork && effGpu > 25.0f)
+				? (std::min)(static_cast<int64_t>(80), static_cast<int64_t>(effGpu * 1.5f))
+				: static_cast<int64_t>(35);
+			return (freq * capMs) / 1000LL;
+		}
 
 		// A new Sim can interrupt Replay on the same outstanding fence. Both waits precede one Present.
 		// int64_t is long long on MSVC and long on the LP64 hosts, so the literal needs the same type:
@@ -213,7 +280,7 @@ struct GpuPaceDepthPolicy {
 	}
 
 	static uint32_t Step(uint32_t cap, float fps, float effGpu, bool hasCef, bool directBb, bool isVirtualGpu,
-	                     uint32_t &paceDepthState, uint32_t &paceHoldFrames, uint32_t &wsdCooldownFrames) {
+	                     uint32_t &paceDepthState, int32_t &paceHoldFrames, uint32_t &wsdCooldownFrames) {
 		uint32_t maxAllowed = 4u;
 		if (cap > 0u && cap < 120u) maxAllowed = 1u;
 		else if (cap > 0u && cap < 500u) maxAllowed = 2u;
@@ -235,13 +302,13 @@ struct GpuPaceDepthPolicy {
 				if (init > cefCap) init = cefCap;
 			}
 			paceDepthState = (init > maxAllowed) ? maxAllowed : init;
-			paceHoldFrames = 0u;
+			paceHoldFrames = 0;
 			return paceDepthState;
 		}
 		const uint32_t cur = paceDepthState;
 		if (cur > maxAllowed) {
 			paceDepthState = maxAllowed;
-			paceHoldFrames = 0u;
+			paceHoldFrames = 0;
 			return paceDepthState;
 		}
 		uint32_t want = cur;
@@ -266,12 +333,14 @@ struct GpuPaceDepthPolicy {
 			want = 3u;
 		}
 		if (want != cur) {
-			if (++paceHoldFrames >= 16u) {
+			// Count consecutive samples in one direction, even when both transitions are possible.
+			paceHoldFrames = want > cur ? (std::max)(0, paceHoldFrames) + 1 : (std::min)(0, paceHoldFrames) - 1;
+			if (paceHoldFrames >= 16 || paceHoldFrames <= -16) {
 				paceDepthState = want;
-				paceHoldFrames = 0u;
+				paceHoldFrames = 0;
 			}
 		} else {
-			paceHoldFrames = 0u;
+			paceHoldFrames = 0;
 		}
 		return paceDepthState;
 	}
@@ -489,9 +558,10 @@ inline float UpdateHybridPresentPaceDelayMs(float curDelayMs, float presMs)
 // Tracks external DWM/OS overlay FSE ejections (e.g. Windows Volume OSD, Xbox Game Bar) while the
 // game stays focused so we yield smoothly to Borderless Flip instead of thrashing SetFullscreenState(TRUE) (#15).
 struct FseExternalDropState {
-	static constexpr uint64_t kBaseBackoffMs   = 6000ull;  // > typical 3-5s Volume OSD display duration
-	static constexpr uint64_t kMaxBackoffMs    = 30000ull;
-	static constexpr uint64_t kStableResetMs   = 15000ull;
+	static constexpr uint64_t kBaseBackoffMs      = 6000ull;  // > typical 3-5s Volume OSD display duration
+	static constexpr uint64_t kMaxBackoffMs       = 30000ull;
+	static constexpr uint64_t kStableResetMs      = 15000ull;
+	static constexpr uint32_t kSessionYieldDrops  = 8u;       // persistent overlay (e.g. Radeon/CEF) -> stop 30s FSE thrashing
 
 	uint32_t consecutiveDrops = 0u;
 	uint64_t cooldownUntilMs  = 0ull;
@@ -512,7 +582,7 @@ struct FseExternalDropState {
 	}
 
 	uint64_t OnExternalDrop(uint64_t nowMs) {
-		if (consecutiveDrops < 8u) ++consecutiveDrops;
+		if (consecutiveDrops < kSessionYieldDrops) ++consecutiveDrops;
 		const uint64_t backoffMs = ComputeBackoffMs();
 		cooldownUntilMs = nowMs + backoffMs;
 		stableSinceMs   = 0ull;
@@ -540,8 +610,12 @@ struct FseExternalDropState {
 		}
 	}
 
+	bool IsSessionYielded() const {
+		return overlayActive && (consecutiveDrops >= kSessionYieldDrops);
+	}
+
 	bool IsCoolingDown(uint64_t nowMs) const {
-		return overlayActive && (cooldownUntilMs != 0ull) && (nowMs < cooldownUntilMs);
+		return overlayActive && (IsSessionYielded() || ((cooldownUntilMs != 0ull) && (nowMs < cooldownUntilMs)));
 	}
 };
 
@@ -594,5 +668,18 @@ struct OsCursorOverlayState {
 		return true;
 	}
 };
+
+// Effective SimHz that SimThread is actually paced to. When DecoupledLoop is inactive
+// (DecoupledTick=0 or Sentinel below L4), SimThread runs unpaced, so Presenter must NOT
+// assume SimThread enforces MaxFps or downsample by SimHz/MaxFps (#430/#447356).
+inline constexpr uint32_t EffectivePacedSimHz(bool decoupledActive, uint32_t resolvedSimHz) noexcept
+{
+	return decoupledActive ? resolvedSimHz : 0u;
+}
+
+inline constexpr bool ShouldPresenterWaitForCap(uint32_t cap, uint32_t effCfgSimHz) noexcept
+{
+	return cap > 0u && (effCfgSimHz == 0u || cap != effCfgSimHz);
+}
 
 } // namespace mc::gfx

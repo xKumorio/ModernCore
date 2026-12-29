@@ -32,6 +32,7 @@ static constexpr uint8_t kWorldTextFlagNameTag   = 0x02u;
 static constexpr uint8_t kWorldTextFlagHealthBar = 0x04u;
 static constexpr uint8_t kWorldTextFlagLocalVeh  = 0x08u;
 static constexpr uint8_t kWorldTextFlagLocalPed  = 0x10u;
+static constexpr uint8_t kWorldTextFlagAfkIcon   = 0x20u; // SA-MP AFK hourglass icon (CPlayerTags::DrawLabel status == 2)
 
 struct WorldTextLiveMotion {
 	bool  hasVeh = false;
@@ -48,6 +49,13 @@ struct WorldTextLiveMotion {
 inline bool IsValidHealthBarValue(float health)
 {
 	return isfinite(health) && health >= 0.0f;
+}
+
+// Matches vanilla samp.dll CPlayerTags::DrawLabel (0.3.7-R1 0x0686C0): draws the SAMPAUX3
+// hourglass icon only when bDrawStatus != 0 and status == 2 (player paused / AFK).
+inline constexpr bool ShouldDrawNameTagAfkIcon(int bDrawStatus, int status) noexcept
+{
+	return (bDrawStatus != 0) && (status == 2);
 }
 
 // GPU-reprojected 1000+ Hz 3D world-text & nametag renderer (Pass 4).
@@ -115,6 +123,7 @@ private:
 	bool RebuildFont(int32_t lfHeight, uint32_t weight, uint8_t italic, uint8_t charSet,
 	                 uint8_t quality, uint8_t pitchAndFamily, const wchar_t *faceName, uint32_t fontGen);
 	const GlyphInfo &GetOrRasterizeGlyph(wchar_t ch, bool &dirtyOut);
+	const GlyphInfo &GetOrRasterizeAfkIcon(bool inner, bool &dirtyOut);
 	void UploadAtlas(ID3D11DeviceContext *ctx);
 	void AppendAnchorInstances(const WorldTextAnchor &a, const char *text);
 
@@ -158,6 +167,7 @@ private:
 	uint32_t                  m_shelfY       = 1u;
 	uint32_t                  m_shelfH       = 0u;
 	bool                      m_atlasDirty   = false;
+	bool                      m_triedSampAux = false;
 	uint32_t                  m_dirtyY0      = 0u;
 	uint32_t                  m_dirtyY1      = 0u;
 	std::vector<uint8_t>      m_atlasCpu;

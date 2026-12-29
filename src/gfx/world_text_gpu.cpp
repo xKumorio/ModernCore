@@ -648,6 +648,139 @@ const WorldTextGpuRenderer::GlyphInfo &WorldTextGpuRenderer::GetOrRasterizeGlyph
 	return m_glyphs.emplace(key, g).first->second;
 }
 
+const WorldTextGpuRenderer::GlyphInfo &WorldTextGpuRenderer::GetOrRasterizeAfkIcon(bool inner, bool &dirtyOut)
+{
+	const uint32_t key = inner ? 0x100002u : 0x100001u;
+	auto it = m_glyphs.find(key);
+	if (it != m_glyphs.end()) return it->second;
+
+	GlyphInfo g{};
+	HDC hdc = static_cast<HDC>(m_hdc);
+	if (!hdc || !m_dibBits)
+		return m_glyphs.emplace(key, g).first->second;
+
+	constexpr int kDibS = 64;
+	memset(m_dibBits, 0, kDibS * kDibS * 4u);
+
+	auto trySampAux = [&]() -> bool {
+		// Exact samp.dll CPlayerTags::DrawLabel (0x10065F10/0x100686C0): SAMPAUX3, SYMBOL_CHARSET,
+		// 22px 'C' (outer black border) + 20px 'E' (inner #E3E1E3 hourglass).
+		HFONT hf = CreateFontW(inner ? 20 : 22, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+		                       SYMBOL_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+		                       ANTIALIASED_QUALITY, DEFAULT_PITCH, L"SAMPAUX3");
+		if (!hf) return false;
+		HGDIOBJ oldF = SelectObject(hdc, hf);
+		wchar_t actualFace[32]{};
+		const bool matched = GetTextFaceW(hdc, 32, actualFace) > 0 && _wcsicmp(actualFace, L"SAMPAUX3") == 0;
+		if (matched) {
+			const char ch = inner ? 'E' : 'C';
+			ExtTextOutA(hdc, 8, 4, 0, nullptr, &ch, 1, nullptr);
+			GdiFlush();
+		}
+		SelectObject(hdc, oldF);
+		DeleteObject(hf);
+		return matched;
+	};
+
+	bool rasterized = trySampAux();
+	if (!rasterized && !m_triedSampAux) {
+		m_triedSampAux = true;
+		wchar_t exePath[MAX_PATH]{};
+		const DWORD n = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+		if (n > 0u && n < MAX_PATH) {
+			if (wchar_t *sl = wcsrchr(exePath, L'\\')) {
+				wcsncpy_s(sl + 1, static_cast<size_t>(MAX_PATH - (sl + 1 - exePath)), L"sampaux3.ttf", _TRUNCATE);
+				if (AddFontResourceExW(exePath, FR_PRIVATE, nullptr) > 0)
+					rasterized = trySampAux();
+			}
+		}
+	}
+
+	if (!rasterized) {
+		// Crisp 11x15 fallback hourglass matching SA-MP's classic AFK silhouette if sampaux3.ttf is absent.
+		static constexpr const char *kOuter[15] = {
+			"11111111111", "11111111111", "01111111110", "01111111110", "00111111100",
+			"00011111000", "00001110000", "00001110000", "00001110000", "00011111000",
+			"00111111100", "01111111110", "01111111110", "11111111111", "11111111111"
+		};
+		static constexpr const char *kInner[15] = {
+			"00000000000", "01111111110", "00111111100", "00100000100", "00011111000",
+			"00001110000", "00000100000", "00000100000", "00000100000", "00001010000",
+			"00010101000", "00111111100", "00111111100", "01111111110", "00000000000"
+		};
+		const char *const *pat = inner ? kInner : kOuter;
+		for (int y = 0; y < 15; ++y)
+			for (int x = 0; x < 11; ++x)
+				if (pat[y][x] == '1')
+					m_dibBits[static_cast<size_t>(4 + y) * kDibS + static_cast<size_t>(8 + x)] = 0x00FFFFFFu;
+	}
+
+	int minX = kDibS, minY = kDibS, maxX = -1, maxY = -1;
+	for (int y = 0; y < kDibS; ++y) {
+		const uint32_t *row = m_dibBits + static_cast<size_t>(y) * kDibS;
+		for (int x = 0; x < kDibS; ++x) {
+			if ((row[x] & 0x00FFFFFFu) != 0u) {
+				if (x < minX) minX = x;
+				if (x > maxX) maxX = x;
+				if (y < minY) minY = y;
+				if (y > maxY) maxY = y;
+			}
+		}
+	}
+	if (maxX < minX || maxY < minY)
+		return m_glyphs.emplace(key, g).first->second;
+
+	const uint32_t gw = static_cast<uint32_t>(maxX - minX + 1);
+	const uint32_t gh = static_cast<uint32_t>(maxY - minY + 1);
+	if (m_shelfX + gw + 1u >= kAtlasSize) {
+		m_shelfX = 1u;
+		m_shelfY += m_shelfH + 1u;
+		m_shelfH = 0u;
+	}
+	if (m_shelfY + gh + 1u >= kAtlasSize)
+		return m_glyphs.emplace(key, g).first->second;
+
+	const uint32_t ax = m_shelfX;
+	const uint32_t ay = m_shelfY;
+	m_shelfX += gw + 1u;
+	if (gh > m_shelfH) m_shelfH = gh;
+
+	for (uint32_t py = 0; py < gh; ++py) {
+		for (uint32_t px = 0; px < gw; ++px) {
+			const uint32_t p = m_dibBits[static_cast<size_t>(minY + py) * kDibS + static_cast<size_t>(minX + px)];
+			const uint32_t r = (p >> 16) & 0xFFu;
+			const uint32_t gr = (p >> 8) & 0xFFu;
+			const uint32_t b = p & 0xFFu;
+			const uint8_t lum = static_cast<uint8_t>((77u * r + 150u * gr + 29u * b + 128u) >> 8);
+			const size_t dst = ((static_cast<size_t>(ay + py) * kAtlasSize) + (ax + px)) * 4u;
+			m_atlasCpu[dst + 0] = lum;
+			m_atlasCpu[dst + 1] = 0u;
+			m_atlasCpu[dst + 2] = 255u;
+			m_atlasCpu[dst + 3] = 255u;
+		}
+	}
+
+	constexpr float kInv = 1.0f / static_cast<float>(kAtlasSize);
+	g.u0        = static_cast<float>(ax) * kInv;
+	g.v0        = static_cast<float>(ay) * kInv;
+	g.u1        = static_cast<float>(ax + gw) * kInv;
+	g.v1        = static_cast<float>(ay + gh) * kInv;
+	g.w         = static_cast<float>(gw);
+	g.h         = static_cast<float>(gh);
+	g.hasBitmap = true;
+
+	if (!m_atlasDirty) {
+		m_dirtyY0 = ay;
+		m_dirtyY1 = ay + gh;
+	} else {
+		if (ay < m_dirtyY0) m_dirtyY0 = ay;
+		if (ay + gh > m_dirtyY1) m_dirtyY1 = ay + gh;
+	}
+	m_atlasDirty = true;
+	dirtyOut = true;
+	return m_glyphs.emplace(key, g).first->second;
+}
+
 void WorldTextGpuRenderer::UploadAtlas(ID3D11DeviceContext *ctx)
 {
 	if (!m_atlasDirty || !m_atlasTex || m_atlasCpu.empty()) return;
@@ -792,6 +925,30 @@ void WorldTextGpuRenderer::AppendAnchorInstances(const WorldTextAnchor &a, const
 			penX += g.advance;
 		}
 		lineStart = lineEnd + 1;
+	}
+
+	// Vanilla samp.dll CPlayerTags::DrawLabel (0x100686C0): draw SAMPAUX3 AFK hourglass left of the HP bar
+	// (right edge at screenX - 22, top aligned with HP bar at screenY + 18, outer 'C' black + inner 'E' #E3E1E3).
+	if ((a.flags & (kWorldTextFlagNameTag | kWorldTextFlagAfkIcon)) == (kWorldTextFlagNameTag | kWorldTextFlagAfkIcon)) {
+		const GlyphInfo &outer = GetOrRasterizeAfkIcon(false, dirty);
+		const GlyphInfo &inner = GetOrRasterizeAfkIcon(true, dirty);
+		auto emitIcon = [&](const GlyphInfo &icon, float x, float y, uint32_t argb) {
+			if (!icon.hasBitmap) return;
+			GlyphInstance inst{};
+			inst.worldPos[0]    = a.pos[0];         inst.worldPos[1]    = a.pos[1];         inst.worldPos[2]    = a.pos[2];
+			inst.colorRgba      = ArgbToRgba(argb);
+			inst.pxOffset[0]    = floorf(x);        inst.pxOffset[1]    = floorf(y);
+			inst.pxSize[0]      = icon.w;           inst.pxSize[1]      = icon.h;
+			inst.uvRect[0]      = icon.u0;          inst.uvRect[1]      = icon.v0;
+			inst.uvRect[2]      = icon.u1;          inst.uvRect[3]      = icon.v1;
+			inst.flags          = motionFlags; // bit0=0 so outline pass skips; outer glyph provides the exact border
+			inst.negDeltaPos[0] = a.negDeltaPos[0]; inst.negDeltaPos[1] = a.negDeltaPos[1]; inst.negDeltaPos[2] = a.negDeltaPos[2];
+			m_insts.push_back(inst);
+		};
+		const float outerX = -22.0f - outer.w;
+		const float outerY = 18.0f;
+		emitIcon(outer, outerX, outerY, 0xFF000000u);
+		emitIcon(inner, outerX + (outer.w - inner.w) * 0.5f, outerY + (outer.h - inner.h) * 0.5f, 0xFFE3E1E3u);
 	}
 }
 

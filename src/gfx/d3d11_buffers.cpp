@@ -5,11 +5,30 @@
 #include "d3d11_device9.h"
 #include "../core/debug_diag.h"
 #include "../core/log.h"
+#include "../core/sentinel.h"
 
 #include <algorithm>
 #include <string.h>
 
 namespace mc::gfx {
+
+namespace {
+
+// A CPU-backed buffer mirror is as large as the caller asked for. #394 refuses only the lengths that would wrap
+// the 16-byte alignment, so 0xE0000000 (3.5 GB) still passes today, and the first Lock grows m_cpuBuf that far:
+// in a 32-bit process the growth cannot succeed, and the build has C++ exceptions disabled (/EHs-c-), so it
+// terminates the process instead of returning the error both call sites already handle.
+bool CpuMirrorFits(size_t bytes, const char *what)
+{
+	const uint64_t freeVa = static_cast<uint64_t>(SentinelQueryFreeVaMB()) << 20;
+	if (freeVa == 0u || static_cast<uint64_t>(bytes) <= freeVa / 2u) return true;
+	if (ShouldLogAnomaly(Diag().texCreateFail, 512u))
+		LogWarn("%s: %zu MB CPU mirror with %llu MB of address space left, refusing", what, bytes >> 20,
+		        static_cast<unsigned long long>(freeVa >> 20));
+	return false;
+}
+
+} // namespace
 
 // -----------------------------------------------------------------------------
 // D11VertexBuffer9 & D11IndexBuffer9
@@ -30,6 +49,7 @@ D11VertexBuffer9::D11VertexBuffer9(ProxyD3D11Device9 *dev, ID3D11Buffer *buf, UI
 
 D11VertexBuffer9::~D11VertexBuffer9()
 {
+	FreeTextureBackup(m_backup);
 	delete m_privData;
 	m_privData = nullptr;
 	if (m_dev) {
@@ -44,6 +64,7 @@ D11VertexBuffer9::~D11VertexBuffer9()
 
 bool D11VertexBuffer9::RebuildForNewDevice(ID3D11Device *dev)
 {
+	if (!IsDynamic() && m_everUploaded) m_dataLost = true;
 	if (m_buf) { m_buf->Release(); m_buf = nullptr; }
 	m_gpuStart = m_gpuEnd = 0u;
 	if (!dev || m_desc.Size == 0u) return false;
@@ -55,15 +76,23 @@ bool D11VertexBuffer9::RebuildForNewDevice(ID3D11Device *dev)
 	D3D11_SUBRESOURCE_DATA init{};
 	std::vector<uint8_t> initBuf;
 	const bool parked = m_dev && m_dev->m_recentUploads.Take(m_uploadTicket, &m_cpuBuf);
-	if (m_cpuBuf.size() >= m_desc.Size) {
+	const bool haveBackup = !IsDynamic() && m_backup.Valid() && TextureBackupSize(m_backup) == m_desc.Size;
+	const bool preferBackup = haveBackup && (m_cpuBuf.size() < m_desc.Size || m_backupComplete);
+	if (preferBackup) {
+		initBuf.resize(bd.ByteWidth, 0u);
+		if (LoadTextureBackup(m_backup, initBuf.data(), m_desc.Size)) init.pSysMem = initBuf.data();
+	}
+	if (!init.pSysMem && m_cpuBuf.size() >= m_desc.Size) {
 		initBuf = m_cpuBuf;
 		if (initBuf.size() < bd.ByteWidth) initBuf.resize(bd.ByteWidth, 0u);
 		init.pSysMem = initBuf.data();
+		if (!IsDynamic() && TextureBackupEnabled() && !m_backup.Valid())
+			m_backupComplete = StoreTextureBackup(m_backup, m_cpuBuf.data(), m_desc.Size, TextureBackupKind::Buffer);
 	}
 	ID3D11Buffer *newBuf = nullptr;
 	if (FAILED(dev->CreateBuffer(&bd, init.pSysMem ? &init : nullptr, &newBuf)) || !newBuf) return false;
 	m_buf = newBuf;
-	if (!IsDynamic() && init.pSysMem) m_everUploaded = true;
+	if (!IsDynamic() && init.pSysMem) { m_everUploaded = true; m_dataLost = false; }
 	if (parked) {
 		m_uploadTicket = m_dev->m_recentUploads.Store(m_cpuBuf);
 		if (!m_uploadTicket) std::vector<uint8_t>().swap(m_cpuBuf);
@@ -133,17 +162,32 @@ HRESULT STDMETHODCALLTYPE D11VertexBuffer9::Lock(UINT Offset, UINT SizeToLock, v
 		}
 	}
 	if (m_cpuBuf.size() < m_desc.Size) {
-		// D3DUSAGE_WRITEONLY write locks only upload [Offset, Offset+span) on Unlock(), so GPU readback is redundant (#159).
-		const bool writeOnlyWrite = ((m_desc.Usage & D3DUSAGE_WRITEONLY) != 0u) && ((Flags & D3DLOCK_READONLY) == 0u);
+		if (!CpuMirrorFits(m_desc.Size, "vertex buffer lock")) { *ppbData = nullptr; return D3DERR_OUTOFVIDEOMEMORY; }
+		// D3DUSAGE_WRITEONLY only forbids CPU reads; RenderWare still performs overlapping sparse-stride
+		// attribute updates (e.g. _rxD3D9ReInstance prelight color writes without rewriting pos/UV, #339).
+		// Zero-filling an overlapping non-DISCARD lock wipes untouched vertex positions/UVs to 0.
 		const bool needPreserve = !IsDynamic() && m_dev && m_buf &&
 		                          (((Flags & D3DLOCK_READONLY) != 0 && m_everUploaded) ||
-		                           (!writeOnlyWrite && overlaps && (Flags & D3DLOCK_DISCARD) == 0));
+		                           (overlaps && (Flags & D3DLOCK_DISCARD) == 0));
 		if (m_uploadTicket || needPreserve) {
-			const HRESULT hr = m_dev->RestoreStaticBuffer(m_uploadTicket, needPreserve, m_buf, m_desc.Size,
-			                                             &m_mainCmdWriteFrame, m_cpuBuf, ReadbackKind::Vertex);
-			if (FAILED(hr)) {
-				*ppbData = nullptr;
-				return hr;
+			bool restored = m_uploadTicket &&
+			                m_dev->m_recentUploads.Take(m_uploadTicket, needPreserve ? &m_cpuBuf : nullptr);
+			if (needPreserve && restored && m_cpuBuf.size() < m_desc.Size) {
+				std::vector<uint8_t>().swap(m_cpuBuf);
+				restored = false;
+			}
+			if (!restored && needPreserve && m_backupComplete && TextureBackupSize(m_backup) == m_desc.Size) {
+				m_cpuBuf.resize(m_desc.Size);
+				restored = LoadTextureBackup(m_backup, m_cpuBuf.data(), m_desc.Size);
+				if (!restored) std::vector<uint8_t>().swap(m_cpuBuf);
+			}
+			if (!restored && needPreserve) {
+				const HRESULT hr = m_dev->RestoreStaticBuffer(m_uploadTicket, needPreserve, m_buf, m_desc.Size,
+				                                             &m_mainCmdWriteFrame, m_cpuBuf, ReadbackKind::Vertex);
+				if (FAILED(hr)) {
+					*ppbData = nullptr;
+					return hr;
+				}
 			}
 		}
 		if (needPreserve) {
@@ -215,9 +259,23 @@ HRESULT STDMETHODCALLTYPE D11VertexBuffer9::Unlock()
 			if (!m_keepCpuShadow) std::vector<uint8_t>().swap(m_cpuBuf);
 			return E_OUTOFMEMORY;
 		}
+		const bool firstUpload = !m_everUploaded;
 		m_everUploaded = true;
 		if (lOff < m_writtenLo) m_writtenLo = lOff;
 		if (lOff + lSz > m_writtenHi) m_writtenHi = lOff + lSz;
+		if (TextureBackupEnabled()) {
+			if (m_backup.Valid() && TextureBackupSize(m_backup) == m_desc.Size) {
+				if (!PatchTextureBackup(m_backup, m_desc.Size, lOff, m_cpuBuf.data() + lOff, lSz, TextureBackupKind::Buffer))
+					m_backupComplete = false;
+			} else if (m_cpuBuf.size() >= m_desc.Size) {
+				const bool full = firstUpload || (lOff == 0u && lSz == m_desc.Size) ||
+				                  (m_shadowLo == 0u && m_shadowHi >= m_desc.Size);
+				m_backupComplete = StoreTextureBackup(m_backup, m_cpuBuf.data(), m_desc.Size, TextureBackupKind::Buffer) && full;
+			}
+		} else if (m_backup.Valid()) {
+			FreeTextureBackup(m_backup);
+			m_backupComplete = false;
+		}
 		if (!m_keepCpuShadow) {
 			m_uploadTicket = m_dev->m_recentUploads.Store(m_cpuBuf);
 			if (!m_uploadTicket) std::vector<uint8_t>().swap(m_cpuBuf);
@@ -246,12 +304,17 @@ void D11VertexBuffer9::FlushForDraw(FrameCmdBuffer &cmd, uint64_t fid, uint32_t 
 	};
 
 	if (!m_cpuDirty && !m_pendingDiscard && !m_hasOverwrite &&
+	    (!m_needsFrameStartUp || m_lastDiscardFrame == fid) &&
 	    m_gpuEnd > m_gpuStart && needStart >= m_gpuStart && needEnd <= m_gpuEnd) {
+		if (m_lastDiscardFrame != fid)
+			m_preUploadDrawFrame = fid;
 		return;
 	}
 
 	const bool overwriteHit = m_hasOverwrite && (needEnd > m_overStart) && (needStart < m_overEnd);
 	if (m_pendingDiscard || m_lastDiscardFrame != fid || m_gpuEnd <= m_gpuStart || overwriteHit) {
+		if (m_preUploadDrawFrame == fid)
+			m_needsFrameStartUp = true;
 		Diag().dynFullUploads.fetch_add(1u, std::memory_order_relaxed);
 		if (emitUpload(needStart, needEnd - needStart, true)) {
 			m_lastDiscardFrame = fid;
@@ -341,6 +404,7 @@ D11IndexBuffer9::D11IndexBuffer9(ProxyD3D11Device9 *dev, ID3D11Buffer *buf, UINT
 
 D11IndexBuffer9::~D11IndexBuffer9()
 {
+	FreeTextureBackup(m_backup);
 	delete m_privData;
 	m_privData = nullptr;
 	if (m_dev) {
@@ -390,17 +454,30 @@ HRESULT STDMETHODCALLTYPE D11IndexBuffer9::Lock(UINT Offset, UINT SizeToLock, vo
 	const UINT span = (SizeToLock == 0 || SizeToLock > m_desc.Size - Offset)
 		? (m_desc.Size - Offset) : SizeToLock;
 	if (m_cpuBuf.size() < m_desc.Size) {
+		if (!CpuMirrorFits(m_desc.Size, "index buffer lock")) { *ppbData = nullptr; return D3DERR_OUTOFVIDEOMEMORY; }
 		const bool overlaps = m_everUploaded && (Offset < m_writtenHi) && (Offset + span > m_writtenLo);
-		const bool writeOnlyWrite = ((m_desc.Usage & D3DUSAGE_WRITEONLY) != 0u) && ((Flags & D3DLOCK_READONLY) == 0u);
 		const bool needPreserve = !IsDynamic() && m_dev && m_buf &&
 		                          (((Flags & D3DLOCK_READONLY) != 0 && m_everUploaded) ||
-		                           (!writeOnlyWrite && overlaps && (Flags & D3DLOCK_DISCARD) == 0));
+		                           (overlaps && (Flags & D3DLOCK_DISCARD) == 0));
 		if (m_uploadTicket || needPreserve) {
-			const HRESULT hr = m_dev->RestoreStaticBuffer(m_uploadTicket, needPreserve, m_buf, m_desc.Size,
-			                                             &m_mainCmdWriteFrame, m_cpuBuf, ReadbackKind::Index);
-			if (FAILED(hr)) {
-				*ppbData = nullptr;
-				return hr;
+			bool restored = m_uploadTicket &&
+			                m_dev->m_recentUploads.Take(m_uploadTicket, needPreserve ? &m_cpuBuf : nullptr);
+			if (needPreserve && restored && m_cpuBuf.size() < m_desc.Size) {
+				std::vector<uint8_t>().swap(m_cpuBuf);
+				restored = false;
+			}
+			if (!restored && needPreserve && m_backupComplete && TextureBackupSize(m_backup) == m_desc.Size) {
+				m_cpuBuf.resize(m_desc.Size);
+				restored = LoadTextureBackup(m_backup, m_cpuBuf.data(), m_desc.Size);
+				if (!restored) std::vector<uint8_t>().swap(m_cpuBuf);
+			}
+			if (!restored && needPreserve) {
+				const HRESULT hr = m_dev->RestoreStaticBuffer(m_uploadTicket, needPreserve, m_buf, m_desc.Size,
+				                                             &m_mainCmdWriteFrame, m_cpuBuf, ReadbackKind::Index);
+				if (FAILED(hr)) {
+					*ppbData = nullptr;
+					return hr;
+				}
 			}
 		}
 		if (needPreserve) {
@@ -465,9 +542,22 @@ HRESULT STDMETHODCALLTYPE D11IndexBuffer9::Unlock()
 			if (!m_keepCpuShadow && m_desc.Size > 128u * 1024u) std::vector<uint8_t>().swap(m_cpuBuf);
 			return E_OUTOFMEMORY;
 		}
+		const bool firstUpload = !m_everUploaded;
 		m_everUploaded = true;
 		if (lOff < m_writtenLo) m_writtenLo = lOff;
 		if (lOff + lSz > m_writtenHi) m_writtenHi = lOff + lSz;
+		if (TextureBackupEnabled() && m_desc.Size > 128u * 1024u) {
+			if (m_backup.Valid() && TextureBackupSize(m_backup) == m_desc.Size) {
+				if (!PatchTextureBackup(m_backup, m_desc.Size, lOff, m_cpuBuf.data() + lOff, lSz, TextureBackupKind::Buffer))
+					m_backupComplete = false;
+			} else if (m_cpuBuf.size() >= m_desc.Size) {
+				const bool full = firstUpload || (lOff == 0u && lSz == m_desc.Size);
+				m_backupComplete = StoreTextureBackup(m_backup, m_cpuBuf.data(), m_desc.Size, TextureBackupKind::Buffer) && full;
+			}
+		} else if (m_backup.Valid()) {
+			FreeTextureBackup(m_backup);
+			m_backupComplete = false;
+		}
 		// Retain small static IB shadow (<= 128 KB) so D3DPT_TRIANGLEFAN DrawIndexedPrimitive can expand indices.
 		if (!m_keepCpuShadow && m_desc.Size > 128u * 1024u) {
 			if (!lOff && lSz == m_desc.Size) m_uploadTicket = m_dev->m_recentUploads.Store(m_cpuBuf);
@@ -497,12 +587,17 @@ void D11IndexBuffer9::FlushForDraw(FrameCmdBuffer &cmd, uint64_t fid, uint32_t n
 	};
 
 	if (!m_cpuDirty && !m_pendingDiscard && !m_hasOverwrite &&
+	    (!m_needsFrameStartUp || m_lastDiscardFrame == fid) &&
 	    m_gpuEnd > m_gpuStart && needStart >= m_gpuStart && needEnd <= m_gpuEnd) {
+		if (m_lastDiscardFrame != fid)
+			m_preUploadDrawFrame = fid;
 		return;
 	}
 
 	const bool overwriteHit = m_hasOverwrite && (needEnd > m_overStart) && (needStart < m_overEnd);
 	if (m_pendingDiscard || m_lastDiscardFrame != fid || m_gpuEnd <= m_gpuStart || overwriteHit) {
+		if (m_preUploadDrawFrame == fid)
+			m_needsFrameStartUp = true;
 		Diag().dynFullUploads.fetch_add(1u, std::memory_order_relaxed);
 		if (emitUpload(needStart, needEnd - needStart, true)) {
 			m_lastDiscardFrame = fid;
@@ -580,6 +675,7 @@ HRESULT STDMETHODCALLTYPE D11IndexBuffer9::GetDesc(D3DINDEXBUFFER_DESC *pDesc)
 
 bool D11IndexBuffer9::RebuildForNewDevice(ID3D11Device *dev)
 {
+	if (!IsDynamic() && m_everUploaded) m_dataLost = true;
 	if (m_buf) { m_buf->Release(); m_buf = nullptr; }
 	m_gpuStart = m_gpuEnd = 0u;
 	if (!dev || m_desc.Size == 0u) return false;
@@ -591,17 +687,25 @@ bool D11IndexBuffer9::RebuildForNewDevice(ID3D11Device *dev)
 	D3D11_SUBRESOURCE_DATA init{};
 	std::vector<uint8_t> initBuf;
 	const bool parked = m_dev && m_dev->m_recentUploads.Take(m_uploadTicket, &m_cpuBuf);
-	if (m_cpuBuf.size() >= m_desc.Size) {
+	const bool haveBackup = !IsDynamic() && m_backup.Valid() && TextureBackupSize(m_backup) == m_desc.Size;
+	const bool preferBackup = haveBackup && (m_cpuBuf.size() < m_desc.Size || m_backupComplete);
+	if (preferBackup) {
+		initBuf.resize(bd.ByteWidth, 0u);
+		if (LoadTextureBackup(m_backup, initBuf.data(), m_desc.Size)) init.pSysMem = initBuf.data();
+	}
+	if (!init.pSysMem && m_cpuBuf.size() >= m_desc.Size) {
 		initBuf = m_cpuBuf;
 		if (initBuf.size() < bd.ByteWidth) initBuf.resize(bd.ByteWidth, 0u);
 		init.pSysMem = initBuf.data();
+		if (!IsDynamic() && TextureBackupEnabled() && m_desc.Size > 128u * 1024u && !m_backup.Valid())
+			m_backupComplete = StoreTextureBackup(m_backup, m_cpuBuf.data(), m_desc.Size, TextureBackupKind::Buffer);
 	}
 	ID3D11Buffer *newBuf = nullptr;
 	if (FAILED(dev->CreateBuffer(&bd, init.pSysMem ? &init : nullptr, &newBuf)) || !newBuf) return false;
 	if (m_buf) m_buf->Release();
 	m_buf = newBuf;
 	m_gpuStart = m_gpuEnd = 0u;
-	if (!IsDynamic() && init.pSysMem) m_everUploaded = true;
+	if (!IsDynamic() && init.pSysMem) { m_everUploaded = true; m_dataLost = false; }
 	if (parked) {
 		m_uploadTicket = m_dev->m_recentUploads.Store(m_cpuBuf);
 		if (!m_uploadTicket) std::vector<uint8_t>().swap(m_cpuBuf);
@@ -736,7 +840,21 @@ HRESULT STDMETHODCALLTYPE D11VertexDecl9::GetDeclaration(D3DVERTEXELEMENT9 *pEle
 
 static std::atomic<unsigned> g_activeVertexJobs{0};
 
-bool VertexCompileJob::Idle() noexcept { return g_activeVertexJobs.load(std::memory_order_acquire) == 0u; }
+unsigned VertexCompileJob::ActiveCount() noexcept { return g_activeVertexJobs.load(std::memory_order_acquire); }
+
+unsigned VertexCompileJob::PrewarmLimit() noexcept
+{
+	static const unsigned s_limit = []() -> unsigned {
+		SYSTEM_INFO si{};
+		GetSystemInfo(&si);
+		const unsigned cpus = (si.dwNumberOfProcessors > 0u) ? static_cast<unsigned>(si.dwNumberOfProcessors) : 4u;
+		const unsigned maxPrewarm = (kMaxActive > 2u) ? (kMaxActive - 2u) : 1u;
+		return (std::clamp)(cpus / 4u, 1u, maxPrewarm);
+	}();
+	return s_limit;
+}
+
+bool VertexCompileJob::Idle() noexcept { return ActiveCount() == 0u; }
 
 VertexCompileJob *VertexCompileJob::Start(ID3D11Device *gpu, const DWORD *bc, size_t n)
 {

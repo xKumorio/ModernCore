@@ -107,7 +107,8 @@ void InstallFxParentLifetimeFix()
 		return;
 	}
 	if (!PatchTrampoline(gta::kEntityDeleteRwObject, sizeof(kDeleteSignature), kDeleteSignature,
-	                     reinterpret_cast<void *>(&DeleteRwObjectWithFx), reinterpret_cast<void **>(&g_originalDelete))) {
+	                     reinterpret_cast<void *>(&DeleteRwObjectWithFx), reinterpret_cast<void **>(&g_originalDelete),
+	                     "FxParentLifetime (effect transforms before entity unload)")) {
 		g_originalDelete = nullptr;
 		LogInfo("FxParentLifetime: entity unload hook unavailable");
 		return;

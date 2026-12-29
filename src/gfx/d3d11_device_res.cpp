@@ -1,14 +1,23 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_device9.h"
+#include "d3d9_index_format.h"
+#include "d3d9_rt_copy.h"
+#include "d3d9_multisample.h"
+#include "d3d9_decl_limit.h"
+#include "d3d9_dim_limit.h"
 #include "d3d11_formats.h"
 #include "d3d11_shaders.h"
 #include "front_buffer.h"
 #include "../core/caller_scan.h"
+#include "../core/config.h"
 #include "../core/debug_activity.h"
 #include "../core/debug_diag.h"
+#include "../core/full_log.h"
 #include "../core/raster_read.h"
+#include "../core/sentinel.h"
 #include "../core/debug_session.h"
 #include "../core/log.h"
+#include "../core/slow_readback_log.h"
 
 #include <algorithm>
 #include <intrin.h>
@@ -19,6 +28,14 @@
 namespace mc::gfx {
 
 namespace {
+
+unsigned long long FullLogElapsedUs(int64_t start, int64_t finish)
+{
+	static LARGE_INTEGER s_freq{};
+	if (s_freq.QuadPart == 0) QueryPerformanceFrequency(&s_freq);
+	return (finish > start && s_freq.QuadPart > 0)
+		? static_cast<unsigned long long>((finish - start) * 1000000ll / s_freq.QuadPart) : 0ull;
+}
 
 UINT ComputeMipLevels(UINT w, UINT h, UINT req)
 {
@@ -69,6 +86,19 @@ size_t CountShaderDwords(const DWORD *func)
 
 } // namespace
 
+// GetDeviceCaps advertises kMaxTextureDim for MaxTextureWidth/Height, so a bigger surface or texture is
+// D3DERR_INVALIDCALL in D3D9 as well. Accepting one used to cost real memory: an offscreen plain surface
+// sizes its CPU backing with pitch * height, so 20000x20000 A8R8G8B8 reserved 1.6 GB and 65536x65540
+// wrapped that product to 1 MB, leaving a buffer the game then wrote past.
+static HRESULT RejectOversizeDim(const char *what, UINT w, UINT h)
+{
+	if (!mc::gfx::IsOversizeDim(w, h)) return D3D_OK;
+	if (ShouldLogAnomaly(Diag().texCreateFail, 32u))
+		LogWarn("%s refused: %ux%u is past the advertised %ux%u caps", what, w, h,
+		        static_cast<unsigned>(mc::gfx::kMaxTextureDim), static_cast<unsigned>(mc::gfx::kMaxTextureDim));
+	return D3DERR_INVALIDCALL;
+}
+
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT levels, DWORD usage,
                                                            D3DFORMAT fmt, D3DPOOL pool,
                                                            IDirect3DTexture9 **pp, HANDLE *pShared)
@@ -76,11 +106,12 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 	if (!pp) return D3DERR_INVALIDCALL;
 	*pp = nullptr;
 	ID3D11Device *dev = m_presenter.Device();
-	if (!dev) {
+	const bool canCpuFallback = CanCreateCpuBackedTextureOnDeviceLoss(pool, usage, pShared != nullptr);
+	if (!dev && !m_presenter.IsDeviceRemoved()) {
 		if (ShouldLogAnomaly(Diag().texCreateFail, 8u)) LogWarn("CreateTexture failed: no D3D11 device (%ux%u fmt=0x%X)", w, h, static_cast<unsigned>(fmt));
 		return D3DERR_DEVICELOST;
 	}
-	if (m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
+	if (m_presenter.IsDeviceRemoved() && !canCpuFallback) return D3DERR_DEVICELOST;
 	auto &loss = m_presenter.TextureLoss();
 	if (w == 0) w = 1;
 	if (h == 0) h = 1;
@@ -93,21 +124,35 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 		ID3D11Texture2D *sharedTex = nullptr;
 		const HRESULT openHr = dev->OpenSharedResource(*pShared, IID_PPV_ARGS(&sharedTex));
 		if (loss.Observe(dev, openHr)) return D3DERR_DEVICELOST;
-		if (SUCCEEDED(openHr) && sharedTex) {
-			D3D11_TEXTURE2D_DESC td{};
-			sharedTex->GetDesc(&td);
-			ID3D11ShaderResourceView *srv = nullptr;
-			if (loss.Observe(dev, dev->CreateShaderResourceView(sharedTex, nullptr, &srv))) {
-				sharedTex->Release();
-				return D3DERR_DEVICELOST;
-			}
-			*pp = new D11Texture9(this, sharedTex, srv, td.Width, td.Height, td.MipLevels,
-			                      usage, fmt, pool, false);
-			if (srv) srv->Release();
-			sharedTex->Release();
-			return D3D_OK;
+		if (FAILED(openHr) || !sharedTex) {
+			// A private texture here would look opened while nothing ever draws into it.
+			if (ShouldLogAnomaly(Diag().texCreateFail, 16u))
+				LogWarn("CreateTexture: shared handle not opened (%ux%u fmt=0x%X hr=0x%08X)", w, h,
+				        static_cast<unsigned>(fmt), static_cast<unsigned>(openHr));
+			return D3DERR_INVALIDCALL;
 		}
+		D3D11_TEXTURE2D_DESC td{};
+		sharedTex->GetDesc(&td);
+		ID3D11ShaderResourceView *srv = nullptr;
+		const HRESULT srvHr = dev->CreateShaderResourceView(sharedTex, nullptr, &srv);
+		if (loss.Observe(dev, srvHr)) {
+			sharedTex->Release();
+			return D3DERR_DEVICELOST;
+		}
+		if (FAILED(srvHr) || !srv) {
+			if (ShouldLogAnomaly(Diag().texCreateFail, 16u))
+				LogWarn("CreateTexture: no shader view for a shared texture (%ux%u dxgi=%u hr=0x%08X)", td.Width, td.Height,
+				        static_cast<unsigned>(td.Format), static_cast<unsigned>(srvHr));
+			sharedTex->Release();
+			return TextureCreateError(srvHr);
+		}
+		*pp = new D11Texture9(this, sharedTex, srv, td.Width, td.Height, td.MipLevels,
+		                      usage, fmt, pool, false);
+		srv->Release();
+		sharedTex->Release();
+		return D3D_OK;
 	}
+	if (const HRESULT dimHr = RejectOversizeDim("CreateTexture", w, h); FAILED(dimHr)) return dimHr;
 
 	const bool isRT  = (usage & D3DUSAGE_RENDERTARGET) != 0, isDS = (usage & D3DUSAGE_DEPTHSTENCIL) != 0;
 	const FormatInfo fi = GetFormatInfo(fmt, isRT, w, h);
@@ -136,9 +181,20 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 	const bool poolable = !virtGpu && !isRT && !isDS && !fi.isDepth && !isGen;
 	bool wantMip0 = (mips > 1u && !isGen && !isRT && !isDS);
 	const Tex2DPoolKey pkey{ w, h, mips, fi.texFmt, fi.srvFmt, td.BindFlags, td.MiscFlags, wantMip0 };
+	auto makeCpuBackedOnLoss = [&]() -> HRESULT {
+		auto *outTex = new D11Texture9(this, nullptr, nullptr, w, h, mips, usage, fmt, pool,
+		                               fi.needsCpuConv, nullptr, isGen, canGenMips);
+		if (wantMip0) outTex->SetWantSrvMip0();
+		*pp = outTex;
+		return D3D_OK;
+	};
+	if (!dev || m_presenter.IsDeviceRemoved()) return canCpuFallback ? makeCpuBackedOnLoss() : D3DERR_DEVICELOST;
+
 	ID3D11Texture2D *tex = nullptr; ID3D11ShaderResourceView *srv = nullptr, *srvMip0 = nullptr;
 	const bool fromPool = poolable && AcquirePooledTex(pkey, tex, srv, srvMip0);
-	const bool candidate = !fromPool && poolable && fmt == D3DFMT_DXT1 && !(usage & ~D3DUSAGE_AUTOGENMIPMAP) &&
+	const bool reserveFmt = (fmt == D3DFMT_DXT1 || fmt == D3DFMT_DXT3 || fmt == D3DFMT_DXT5 ||
+	                         fmt == D3DFMT_A8R8G8B8 || fmt == D3DFMT_X8R8G8B8);
+	const bool candidate = !fromPool && poolable && reserveFmt && !(usage & ~D3DUSAGE_AUTOGENMIPMAP) &&
 	                       !pShared && __readfsdword(0x24u) == m_simThreadId;
 	const auto reserve = candidate ? m_mapReserve.Take(td, tex, srv, srvMip0) : MapReserveResult::Unavailable;
 	const bool prepared = reserve == MapReserveResult::Ready;
@@ -158,7 +214,11 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 			Diag().RecordTextureCreation(dq, w, h, static_cast<uint32_t>(fmt), mips);
 			if (IsDebugSessionActive()) { static LARGE_INTEGER fq{}; if (!fq.QuadPart) QueryPerformanceFrequency(&fq); DebugSessionRecordTexCreate(w, h, static_cast<uint32_t>(fmt), mips, fq.QuadPart ? static_cast<float>(static_cast<double>(dq) * 1000.0 / static_cast<double>(fq.QuadPart)) : 0.0f); }
 		}
+		if (FullLogOn())
+			FullLog("TEX_CREATE %ux%u mips=%u fmt=0x%X usage=0x%X pool=%u hr=0x%08X us=%llu", w, h, mips, static_cast<unsigned>(fmt),
+			        static_cast<unsigned>(usage), static_cast<unsigned>(pool), static_cast<unsigned>(hr), FullLogElapsedUs(tc0.QuadPart, tc1.QuadPart));
 		if (FAILED(hr) || !tex) {
+			if (canCpuFallback && IsTextureDeviceLoss(hr)) return makeCpuBackedOnLoss();
 			if (ShouldLogAnomaly(Diag().texCreateFail, 16u)) {
 				LogWarn("CreateTexture failed (%ux%u mips=%u usage=0x%X fmt=0x%X dxgi=%u hr=0x%08X)",
 				        w, h, mips, static_cast<unsigned>(usage), static_cast<unsigned>(fmt),
@@ -171,7 +231,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 		const HRESULT hrSrv = dev->CreateShaderResourceView(tex, &sd, &srv);
 		if (loss.Observe(dev, hrSrv)) {
 			tex->Release();
-			return D3DERR_DEVICELOST;
+			return canCpuFallback ? makeCpuBackedOnLoss() : D3DERR_DEVICELOST;
 		}
 		if (FAILED(hrSrv) || !srv) {
 			if (ShouldLogAnomaly(Diag().texCreateFail, 16u))
@@ -185,7 +245,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 			if (loss.Observe(dev, dev->CreateShaderResourceView(tex, &sd, &srvMip0))) {
 				if (srv) srv->Release();
 				tex->Release();
-				return D3DERR_DEVICELOST;
+				return canCpuFallback ? makeCpuBackedOnLoss() : D3DERR_DEVICELOST;
 			}
 		}
 	}
@@ -210,6 +270,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateCubeTexture(UINT edge, UINT l
 	auto &loss = m_presenter.TextureLoss();
 
 	if (edge == 0) edge = 1;
+	if (const HRESULT dimHr = RejectOversizeDim("CreateCubeTexture", edge, edge); FAILED(dimHr)) return dimHr;
 	const bool isRT = (usage & D3DUSAGE_RENDERTARGET) != 0;
 	const FormatInfo fi = GetFormatInfo(fmt, isRT, edge, edge);
 	if (!fi.isKnown && fmt != D3DFMT_UNKNOWN) {
@@ -235,6 +296,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateCubeTexture(UINT edge, UINT l
 
 	ID3D11Texture2D *tex = nullptr;
 	const HRESULT hrTex = dev->CreateTexture2D(&td, nullptr, &tex);
+	if (FullLogOn())
+		FullLog("CreateCubeTexture %ux%u mips=%u samples=%u fmt=0x%X hr=0x%08X", td.Width, td.Height, td.MipLevels, td.SampleDesc.Count, static_cast<unsigned>(fmt), static_cast<unsigned>(hrTex));
 	if (loss.Observe(dev, hrTex)) return D3DERR_DEVICELOST;
 	if (FAILED(hrTex) || !tex) return TextureCreateError(hrTex);
 
@@ -258,82 +321,6 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateCubeTexture(UINT edge, UINT l
 	return D3D_OK;
 }
 
-HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateVertexBuffer(UINT len, DWORD usage, DWORD fvf,
-                                                                D3DPOOL pool, IDirect3DVertexBuffer9 **pp, HANDLE *pShared)
-{
-	if (!pp) return D3DERR_INVALIDCALL;
-	*pp = nullptr;
-	if (pShared && !*pShared) return D3DERR_INVALIDCALL;
-	ID3D11Device *dev = m_presenter.Device();
-	if (!dev) return D3DERR_DEVICELOST;
-
-	if (len == 0) len = 64u;
-	const bool isDyn = (usage & D3DUSAGE_DYNAMIC) != 0;
-	D3D11_BUFFER_DESC bd{};
-	bd.ByteWidth      = (len + 15u) & ~15u;
-	bd.Usage          = isDyn ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_DEFAULT;
-	bd.BindFlags      = D3D11_BIND_VERTEX_BUFFER;
-	bd.CPUAccessFlags = isDyn ? D3D11_CPU_ACCESS_WRITE : 0u;
-
-	auto &loss = m_presenter.TextureLoss();
-	ID3D11Buffer *buf = nullptr;
-	if (!m_presenter.IsDeviceRemoved()) {
-		const HRESULT hr = dev->CreateBuffer(&bd, nullptr, &buf);
-		if (FAILED(hr) || !buf) {
-			if (!loss.Observe(dev, hr))
-				return D3DERR_OUTOFVIDEOMEMORY;
-			buf = nullptr;
-		}
-	}
-	if (!buf) {
-		// Real D3D9 permits creating/locking buffers while lost (e.g. RenderWare __rpD3D9SkinGeometryReinstance
-		// dereferences the locked VB without null checks). Keep a CPU-backed buffer and materialize it on Reset().
-		*pp = new D11VertexBuffer9(this, nullptr, len, usage, fvf, pool);
-		return D3D_OK;
-	}
-
-	*pp = new D11VertexBuffer9(this, buf, len, usage, fvf, pool);
-	buf->Release();
-	return D3D_OK;
-}
-
-HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateIndexBuffer(UINT len, DWORD usage, D3DFORMAT fmt,
-                                                               D3DPOOL pool, IDirect3DIndexBuffer9 **pp, HANDLE *pShared)
-{
-	if (!pp) return D3DERR_INVALIDCALL;
-	*pp = nullptr;
-	if (pShared && !*pShared) return D3DERR_INVALIDCALL;
-	ID3D11Device *dev = m_presenter.Device();
-	if (!dev) return D3DERR_DEVICELOST;
-
-	if (len == 0) len = 64u;
-	const bool isDyn = (usage & D3DUSAGE_DYNAMIC) != 0;
-	D3D11_BUFFER_DESC bd{};
-	bd.ByteWidth      = (len + 15u) & ~15u;
-	bd.Usage          = isDyn ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_DEFAULT;
-	bd.BindFlags      = D3D11_BIND_INDEX_BUFFER;
-	bd.CPUAccessFlags = isDyn ? D3D11_CPU_ACCESS_WRITE : 0u;
-
-	auto &loss = m_presenter.TextureLoss();
-	ID3D11Buffer *buf = nullptr;
-	if (!m_presenter.IsDeviceRemoved()) {
-		const HRESULT hr = dev->CreateBuffer(&bd, nullptr, &buf);
-		if (FAILED(hr) || !buf) {
-			if (!loss.Observe(dev, hr))
-				return D3DERR_OUTOFVIDEOMEMORY;
-			buf = nullptr;
-		}
-	}
-	if (!buf) {
-		*pp = new D11IndexBuffer9(this, nullptr, len, usage, fmt, pool);
-		return D3D_OK;
-	}
-
-	*pp = new D11IndexBuffer9(this, buf, len, usage, fmt, pool);
-	buf->Release();
-	return D3D_OK;
-}
-
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateRenderTarget(UINT w, UINT h, D3DFORMAT fmt,
                                                                 D3DMULTISAMPLE_TYPE msType, DWORD msQual, BOOL,
                                                                 IDirect3DSurface9 **pp, HANDLE *pShared)
@@ -344,6 +331,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateRenderTarget(UINT w, UINT h, 
 	ID3D11Device *dev = m_presenter.Device();
 	if (!dev || m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
 	auto &loss = m_presenter.TextureLoss();
+	if (const HRESULT dimHr = RejectOversizeDim("CreateRenderTarget", w, h); FAILED(dimHr)) return dimHr;
 
 	const FormatInfo fi = GetFormatInfo(fmt, true, w, h);
 	if (!fi.isKnown && fmt != D3DFMT_UNKNOWN)
@@ -354,6 +342,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateRenderTarget(UINT w, UINT h, 
 	                         D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0u, 0u };
 	ID3D11Texture2D *tex = nullptr;
 	const HRESULT hrTex = dev->CreateTexture2D(&td, nullptr, &tex);
+	if (FullLogOn())
+		FullLog("CreateRenderTarget %ux%u mips=%u samples=%u fmt=0x%X hr=0x%08X", td.Width, td.Height, td.MipLevels, td.SampleDesc.Count, static_cast<unsigned>(fmt), static_cast<unsigned>(hrTex));
 	if (loss.Observe(dev, hrTex)) return D3DERR_DEVICELOST;
 	if (FAILED(hrTex) || !tex) return TextureCreateError(hrTex);
 	ID3D11RenderTargetView *rtv = nullptr; ID3D11ShaderResourceView *srv = nullptr;
@@ -374,7 +364,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateRenderTarget(UINT w, UINT h, 
 		LogWarn("CreateRenderTarget: CreateShaderResourceView failed hr=0x%08X", static_cast<unsigned>(hrSrv));
 		rtv->Release(); tex->Release(); return TextureCreateError(hrSrv);
 	}
-	D3DSURFACE_DESC sd{ fmt, D3DRTYPE_SURFACE, D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, isMsaa ? msType : D3DMULTISAMPLE_NONE, isMsaa ? msQual : 0u, td.Width, td.Height };
+	// Report the sample count the surface really has: ResolveMsaaSampleCount may have reduced the request.
+	const D3DMULTISAMPLE_TYPE msaaType = static_cast<D3DMULTISAMPLE_TYPE>(D3DMultisampleTypeFromCount(msaaCount));
+	D3DSURFACE_DESC sd{ fmt, D3DRTYPE_SURFACE, D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, msaaType, isMsaa ? msQual : 0u, td.Width, td.Height };
 	*pp = new D11Surface9(this, nullptr, tex, rtv, nullptr, srv, 0, sd, fi.needsCpuConv);
 	rtv->Release(); srv->Release(); tex->Release();
 	return D3D_OK;
@@ -391,9 +383,14 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateDepthStencilSurface(UINT w, U
 	if (!dev || m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
 	auto &loss = m_presenter.TextureLoss();
 
+	if (const HRESULT dimHr = RejectOversizeDim("CreateDepthStencilSurface", w, h); FAILED(dimHr)) return dimHr;
 	const FormatInfo fi = GetFormatInfo(fmt, false, w, h);
 	if (!fi.isKnown && fmt != D3DFMT_UNKNOWN)
 		LogUnmappedFormat("CreateDepthStencilSurface", fmt, UnmappedFormatAction::UseCompatibilityStorage);
+	// A known colour format cannot be a depth-stencil surface. The fallback below used to hand back a
+	// D32_FLOAT_S8X24 surface whose GetDesc() still reported the caller's colour format, so a readback or
+	// a StretchRect from it decoded depth bits as ARGB. D3D9 answers D3DERR_INVALIDCALL here.
+	if (fi.isKnown && !fi.isDepth) return D3DERR_INVALIDCALL;
 	const DXGI_FORMAT dFmt = fi.isDepth ? fi.texFmt : DXGI_FORMAT_R32G8X24_TYPELESS;
 	const UINT msaaCount = ResolveMsaaSampleCount(msType, msQual, dFmt);
 	const bool isMsaa = (msaaCount > 1u);
@@ -401,6 +398,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateDepthStencilSurface(UINT w, U
 	                         D3D11_USAGE_DEFAULT, D3D11_BIND_DEPTH_STENCIL, 0u, 0u };
 	ID3D11Texture2D *tex = nullptr;
 	const HRESULT hrTex = dev->CreateTexture2D(&td, nullptr, &tex);
+	if (FullLogOn())
+		FullLog("CreateDepthStencilSurface %ux%u mips=%u samples=%u fmt=0x%X hr=0x%08X", td.Width, td.Height, td.MipLevels, td.SampleDesc.Count, static_cast<unsigned>(fmt), static_cast<unsigned>(hrTex));
 	if (loss.Observe(dev, hrTex)) return D3DERR_DEVICELOST;
 	if (FAILED(hrTex) || !tex) return TextureCreateError(hrTex);
 	D3D11_DEPTH_STENCIL_VIEW_DESC dsvd{};
@@ -413,7 +412,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateDepthStencilSurface(UINT w, U
 		LogWarn("CreateDepthStencilSurface: CreateDepthStencilView failed hr=0x%08X", static_cast<unsigned>(hrDsv));
 		tex->Release(); return TextureCreateError(hrDsv);
 	}
-	D3DSURFACE_DESC sd{ fmt, D3DRTYPE_SURFACE, D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, isMsaa ? msType : D3DMULTISAMPLE_NONE, isMsaa ? msQual : 0u, td.Width, td.Height };
+	const D3DMULTISAMPLE_TYPE msaaType = static_cast<D3DMULTISAMPLE_TYPE>(D3DMultisampleTypeFromCount(msaaCount));
+	D3DSURFACE_DESC sd{ fmt, D3DRTYPE_SURFACE, D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, msaaType, isMsaa ? msQual : 0u, td.Width, td.Height };
 	*pp = new D11Surface9(this, nullptr, tex, nullptr, dsv, nullptr, 0, sd, false);
 	dsv->Release(); tex->Release();
 	return D3D_OK;
@@ -425,6 +425,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateOffscreenPlainSurface(UINT w,
 	if (!pp) return D3DERR_INVALIDCALL;
 	*pp = nullptr;
 	if (pShared && !*pShared) return D3DERR_INVALIDCALL;
+	if (const HRESULT dimHr = RejectOversizeDim("CreateOffscreenPlainSurface", w, h); FAILED(dimHr)) return dimHr;
 	D3DSURFACE_DESC sd{ fmt, D3DRTYPE_SURFACE, 0, pool, D3DMULTISAMPLE_NONE, 0, (std::max)(1u, w), (std::max)(1u, h) };
 	const FormatInfo fi = GetFormatInfo(fmt, false, sd.Width, sd.Height);
 	if (!fi.isKnown && fmt != D3DFMT_UNKNOWN)
@@ -603,6 +604,12 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetRenderTargetData(IDirect3DSurfac
 HRESULT ProxyD3D11Device9::CopyRenderTargetData(D11Surface9 *s, D11Surface9 *d, uintptr_t cpuCaller)
 {
 	if (!s || !d || s == d || !s->D3DTex()) return D3DERR_INVALIDCALL;
+	// The rows are copied as they are. D3D9 refuses even A8R8G8B8 with X8R8G8B8, whose alpha is undefined.
+	if (s->Desc().Format != d->Desc().Format) return D3DERR_INVALIDCALL;
+	// Same rule for the size: the fallback below copies min(src, dst) rows and used to report D3D_OK, so a
+	// smaller destination got a silent top-left crop and a bigger one kept whatever was under the copy.
+	if (!SameSurfaceSize(s->Desc().Width, s->Desc().Height, d->Desc().Width, d->Desc().Height))
+		return D3DERR_INVALIDCALL;
 
 	// Lazy GPU-backed GetRenderTargetData for offscreen RTs (e.g. SA-MP/Arizona 512x512 SetObjectMaterialText,
 	// plates, previews): copy RT -> shadow GPU texture on GPU with ZERO synchronous Readback/Drain stalls!
@@ -656,6 +663,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateVertexDeclaration(CONST D3DVE
                                                                      IDirect3DVertexDeclaration9 **pp)
 {
 	if (!pp || !elems) return D3DERR_INVALIDCALL;
+	// No D3DDECL_END() inside the window the constructor scans: it used to copy whatever memory followed the
+	// caller's array into an input layout that describes data nobody wrote.
+	if (VertexDeclElementCount(elems, kMaxVertexDeclElements) == 0u) return D3DERR_INVALIDCALL;
 	*pp = new D11VertexDecl9(this, elems);
 	return D3D_OK;
 }
@@ -685,6 +695,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateVertexShader(CONST DWORD *fun
 		}
 	}
 	const bool transpiled = TranspileD3D9Shader(m_presenter.Device(), func, n, ts);
+	if (FullLogOn()) FullLog("VS_CREATE dwords=%zu hash=0x%016llX ok=%d", n, static_cast<unsigned long long>(ts.hash), transpiled ? 1 : 0);
 	if (!transpiled && ShouldLogAnomaly(Diag().shaderFail, 16u))
 		LogWarn("CreateVertexShader: D3D9 shader transpile failed (dwords=%zu, hash=0x%016llX) -> FFP fallback", n, static_cast<unsigned long long>(ts.hash));
 	if (trace) LogInfo("DIAG: VS%u transpile returned ok=%d", trace, transpiled);
@@ -705,6 +716,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreatePixelShader(CONST DWORD *func
 	// Keep workers out of shader creation during device bootstrap under a launcher.
 	const bool canOverlap = m_presenter.MeasuredRenderFps() > 0.0f && !m_presenter.IsDeviceRemoved();
 	const bool transpiled = TranspileD3D9Shader(m_presenter.Device(), func, n, ts, canOverlap);
+	if (FullLogOn()) FullLog("PS_CREATE dwords=%zu hash=0x%016llX ok=%d", n, static_cast<unsigned long long>(ts.hash), transpiled ? 1 : 0);
 	if (!transpiled && ShouldLogAnomaly(Diag().shaderFail, 16u))
 		LogWarn("CreatePixelShader: D3D9 shader transpile failed (dwords=%zu, hash=0x%016llX) -> FFP fallback", n, static_cast<unsigned long long>(ts.hash));
 	if (trace) LogInfo("DIAG: PS%u transpile returned ok=%d", trace, transpiled);
@@ -751,6 +763,7 @@ bool ProxyD3D11Device9::RecordOrQueueBuffer(AsyncUploadKind kind, Buffer *owner,
 template<class Buffer>
 bool ProxyD3D11Device9::SubmitBufferUpload(Buffer *owner, ID3D11Buffer *buf, uint32_t off, const void *data, uint32_t size)
 {
+	if (m_presenter.IsDeviceRemoved()) return true;
 	ApiLockGuard lock(&m_apiLock);
 	FlushArenaIfNearFull(size);
 	auto &cmd = Cmd();
@@ -768,6 +781,7 @@ bool ProxyD3D11Device9::RecordUploadTex2D(D11Surface9 *owner, ID3D11Texture2D *t
                                           uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                                           const void *data, uint32_t rowPitch, bool isBC)
 {
+	if (owner) owner->DropBackup();
 	const uint8_t texFl = (isBC ? 1u : 0u) |
 	                      ((owner && x == 0u && y == 0u && w == owner->Desc().Width && h == owner->Desc().Height) ? 2u : 0u) |
 	                      ((!isBC && owner && owner->Desc().Format == D3DFMT_A8R8G8B8) ? 4u : 0u);
@@ -778,8 +792,16 @@ bool ProxyD3D11Device9::RecordUploadTex2D(D11Surface9 *owner, ID3D11Texture2D *t
 		op.kind = AsyncUploadKind::Tex2D; op.owner = owner; op.tex = tex;
 		op.a = subres; op.b = x; op.c = y; op.d = (w & 0xFFFFu) | (h << 16u); op.e = rowPitch;
 		op.f0 = texFl;
-		if (!op.bytes.allocate(bytes, false)) { LogWarn("Async texture allocation failed (%u bytes)", bytes); return false; }
-		memcpy(op.bytes.data(), data, bytes);
+		// The next dynamic DISCARD can detach without preserving pixels. Other producers (including GDI)
+		// still need a private copy because the source may change immediately after the call.
+		auto &cpu = owner->CpuBuf();
+		if (bytes >= 65536u && (texFl & 2u) && (owner->Desc().Usage & D3DUSAGE_DYNAMIC) &&
+		    owner->WasLockedDiscard() && !owner->IsMainBackBuffer() && data == cpu.data() && bytes == cpu.size()) {
+			op.bytes.shareFrom(cpu);
+		} else {
+			if (!op.bytes.allocate(bytes, false)) { LogWarn("Async texture allocation failed (%u bytes)", bytes); return false; }
+			memcpy(op.bytes.data(), data, bytes);
+		}
 		return m_asyncUploads.PushRetainingOwner(std::move(op), *owner, bytes);
 	}
 	if (!DrainAsyncUploads()) return false;
@@ -790,6 +812,7 @@ bool ProxyD3D11Device9::SubmitTextureUpload(D11Surface9 *owner, ID3D11Texture2D 
                                             uint32_t x, uint32_t y, uint32_t w, uint32_t h, const void *data,
                                             uint32_t rowPitch, uint32_t bytes, uint8_t texFl, RawByteBuf *queued)
 {
+	if (m_presenter.IsDeviceRemoved()) return true;
 	const bool isBC = (texFl & 1u) != 0;
 	if (owner && owner->OwnerTex() && m_curCmd && owner->OwnerTex()->m_lastRetainFrame == m_curCmd->FrameSeq() &&
 	    !TryRenameTexForMidFrameOverwrite(owner, tex, subres, x, y, w, h)) {
@@ -797,7 +820,7 @@ bool ProxyD3D11Device9::SubmitTextureUpload(D11Surface9 *owner, ID3D11Texture2D 
 		m_replayBlocks.current |= ReplayBlockTrace::Texture;
 	}
 	ApiLockGuard lock(&m_apiLock);
-	const bool firstStatic = owner && !owner->WasUploadedOnce() && !owner->IsGpuWritten() &&
+	const bool firstStatic = !m_savedMainCmd && owner && !owner->WasUploadedOnce() && !owner->IsGpuWritten() &&
 	                         !owner->IsMainBackBuffer() && ((owner->Desc().Usage & (D3DUSAGE_DYNAMIC | D3DUSAGE_RENDERTARGET)) == 0);
 	if (firstStatic && m_presenter.EnqueueStaticTexUpload(owner, tex, subres, x, y, w, h, data, rowPitch, bytes, isBC)) {
 		if (!m_savedMainCmd && owner) {
@@ -818,12 +841,14 @@ bool ProxyD3D11Device9::SubmitTextureUpload(D11Surface9 *owner, ID3D11Texture2D 
 		}
 	};
 	const auto *srcU8 = static_cast<const uint8_t *>(data);
-	// Retain the queue's private copy until execution. Only consult mutable surface storage on direct uploads.
+	// Retain the queued snapshot until execution. Only consult surface storage on direct uploads.
 	RawByteBuf *backing = queued;
 	if (!backing && owner && bytes >= 65536u && !owner->IsMainBackBuffer() && !owner->IsGpuWritten() && !owner->HasInflightUploads()) {
 		auto &cpu = owner->CpuBuf();
 		const uintptr_t off = reinterpret_cast<uintptr_t>(data) - reinterpret_cast<uintptr_t>(cpu.data());
-		if (off <= cpu.size() && bytes <= cpu.size() - off) backing = &cpu;
+		// Never pin a multi-MB surface buffer for a small partial-height strip: retaining the whole CPU buffer
+		// forces the next LockRect to copy-on-write duplicate the entire surface (#258 / #398209).
+		if (off <= cpu.size() && bytes <= cpu.size() - off && bytes * 2u >= cpu.size()) backing = &cpu;
 	}
 	if (backing && bytes >= 65536u) {
 		if (auto *blk = backing->retainShare()) {
@@ -856,24 +881,28 @@ bool ProxyD3D11Device9::RecordUploadTex2DConverted(D11Surface9 *owner, ID3D11Tex
                                                    D3DFORMAT srcFmt, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                                                    const uint8_t *src, int srcPitch)
 {
-	const uint32_t rowPitch = w * 4u, bytes = rowPitch * h; const uint8_t texFl = static_cast<uint8_t>(((srcFmt != D3DFMT_X8B8G8R8 && srcFmt != D3DFMT_A8B8G8R8) ? 4u : 0u) | ((owner && x == 0u && y == 0u && w == owner->Desc().Width && h == owner->Desc().Height) ? 2u : 0u));
+	// V8U8 converts to a signed format and L16 to 16 bits per channel, which cannot be copied from the BGRA8 staging ring.
+	const uint32_t rowPitch = w * UploadTexelBytes(srcFmt), bytes = rowPitch * h; const uint8_t texFl = static_cast<uint8_t>(((srcFmt != D3DFMT_X8B8G8R8 && srcFmt != D3DFMT_A8B8G8R8 && srcFmt != D3DFMT_V8U8 && srcFmt != D3DFMT_L16) ? 4u : 0u) | ((owner && x == 0u && y == 0u && w == owner->Desc().Width && h == owner->Desc().Height) ? 2u : 0u));
 	if (__readfsdword(0x24u) != m_simThreadId) {
 		if (!owner || !tex || !src || bytes == 0) return false;
+		owner->DropBackup();
 		AsyncUploadOp op{};
 		op.kind = AsyncUploadKind::Tex2D; op.owner = owner; op.tex = tex;
 		op.a = subres; op.b = x; op.c = y; op.d = (w & 0xFFFFu) | (h << 16u); op.e = rowPitch; op.f0 = texFl;
 		if (!op.bytes.allocate(bytes, false)) { LogWarn("Async conversion allocation failed (%u bytes)", bytes); return false; }
-		ConvertToBgra8(srcFmt, src, srcPitch, op.bytes.data(), static_cast<int>(rowPitch), w, h);
+		ConvertForUpload(srcFmt, src, srcPitch, op.bytes.data(), static_cast<int>(rowPitch), w, h);
 		return m_asyncUploads.PushRetainingOwner(std::move(op), *owner, bytes);
 	}
 	if (!DrainAsyncUploads()) return false;
+	if (m_presenter.IsDeviceRemoved()) return true;
+	if (owner) owner->DropBackup();
 	if (owner && owner->OwnerTex() && m_curCmd && owner->OwnerTex()->m_lastRetainFrame == m_curCmd->FrameSeq() &&
 	    !TryRenameTexForMidFrameOverwrite(owner, tex, subres, x, y, w, h)) {
 		FlushRetainedIfPending();
 		m_replayBlocks.current |= ReplayBlockTrace::Texture;
 	}
 	ApiLockGuard lock(&m_apiLock);
-	const bool firstStatic = owner && !owner->WasUploadedOnce() && !owner->IsGpuWritten() &&
+	const bool firstStatic = !m_savedMainCmd && owner && !owner->WasUploadedOnce() && !owner->IsGpuWritten() &&
 	                         !owner->IsMainBackBuffer() && ((owner->Desc().Usage & (D3DUSAGE_DYNAMIC | D3DUSAGE_RENDERTARGET)) == 0);
 	if (firstStatic && m_presenter.EnqueueStaticTexUploadConverted(owner, tex, subres, srcFmt, x, y, w, h, src, srcPitch)) {
 		if (!m_savedMainCmd && owner) {
@@ -893,13 +922,13 @@ bool ProxyD3D11Device9::RecordUploadTex2DConverted(D11Surface9 *owner, ID3D11Tex
 		}
 	};
 	if (bytes >= 256u * 1024u && bytes <= 40u * 1024u * 1024u) {
-		if (uint8_t *ext = RawByteBufAlloc(bytes)) { ConvertToBgra8(srcFmt, src, srcPitch, ext, static_cast<int>(rowPitch), w, h); auto &cmd = Cmd(); markUploadWrite(cmd); return EmitPooledTex2D(cmd, owner, tex, subres, x, y, w, h, rowPitch, texFl, ext, bytes); }
+		if (uint8_t *ext = RawByteBufAlloc(bytes)) { ConvertForUpload(srcFmt, src, srcPitch, ext, static_cast<int>(rowPitch), w, h); auto &cmd = Cmd(); markUploadWrite(cmd); return EmitPooledTex2D(cmd, owner, tex, subres, x, y, w, h, rowPitch, texFl, ext, bytes); }
 	}
 	FlushArenaIfNearFull(bytes); auto &cmd = Cmd(); markUploadWrite(cmd);
 	const uint32_t aOff = cmd.AllocArena(nullptr, bytes);
 	uint8_t *dst = (aOff != FrameCmdBuffer::kInvalidArenaOff) ? cmd.ArenaPtrMut(aOff) : nullptr;
 	if (!dst) return false;
-	ConvertToBgra8(srcFmt, src, srcPitch, dst, static_cast<int>(rowPitch), w, h);
+	ConvertForUpload(srcFmt, src, srcPitch, dst, static_cast<int>(rowPitch), w, h);
 	const size_t before = cmd.CmdBytes();
 	cmd.Retain(owner); cmd.Emit(CmdOp::UploadTex2D, CmdUploadTex2D{ tex, subres, x, y, w, h, aOff, rowPitch, texFl, nullptr });
 	return cmd.CmdBytes() != before;
@@ -909,6 +938,7 @@ bool ProxyD3D11Device9::RecordUploadTex2DRows(D11Surface9 *owner, ID3D11Texture2
                                               uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                                               const uint8_t *src, int srcPitch, uint32_t rowBytes)
 {
+	if (owner) owner->DropBackup();
 	const uint32_t bytes = rowBytes * h; const uint8_t texFl = static_cast<uint8_t>(((owner && x == 0u && y == 0u && w == owner->Desc().Width && h == owner->Desc().Height) ? 2u : 0u) | ((owner && owner->Desc().Format == D3DFMT_A8R8G8B8) ? 4u : 0u));
 	if (__readfsdword(0x24u) != m_simThreadId) {
 		if (!owner || !tex || !src || bytes == 0) return false;
@@ -920,6 +950,7 @@ bool ProxyD3D11Device9::RecordUploadTex2DRows(D11Surface9 *owner, ID3D11Texture2
 		return m_asyncUploads.PushRetainingOwner(std::move(op), *owner, bytes);
 	}
 	if (!DrainAsyncUploads()) return false;
+	if (m_presenter.IsDeviceRemoved()) return true;
 	if (owner && owner->OwnerTex() && m_curCmd && owner->OwnerTex()->m_lastRetainFrame == m_curCmd->FrameSeq() &&
 	    !TryRenameTexForMidFrameOverwrite(owner, tex, subres, x, y, w, h)) {
 		FlushRetainedIfPending();
@@ -945,116 +976,6 @@ bool ProxyD3D11Device9::RecordUploadTex2DRows(D11Surface9 *owner, ID3D11Texture2
 	const size_t before = cmd.CmdBytes();
 	cmd.Retain(owner); cmd.Emit(CmdOp::UploadTex2D, CmdUploadTex2D{ tex, subres, x, y, w, h, aOff, rowBytes, texFl, nullptr });
 	return cmd.CmdBytes() != before;
-}
-
-void ProxyD3D11Device9::RecordGenerateMips(D11Texture9 *owner, ID3D11ShaderResourceView *srv)
-{
-	if (__readfsdword(0x24u) != m_simThreadId) {
-		if (!owner || !srv) return;
-		AsyncUploadOp op{};
-		op.kind = AsyncUploadKind::GenMips; op.owner = owner; op.srv = srv;
-		m_asyncUploads.PushRetainingOwner(std::move(op), *owner);
-		return;
-	}
-	ApiLockGuard lock(&m_apiLock);
-	auto &cmd = Cmd();
-	cmd.Retain(owner);
-	CmdGenerateMips c{ srv };
-	cmd.Emit(CmdOp::GenerateMips, c);
-}
-
-void ProxyD3D11Device9::RecordGenerateMips(D11CubeTexture9 *owner, ID3D11ShaderResourceView *srv)
-{
-	if (!owner || !srv) return;
-	ApiLockGuard lock(&m_apiLock);
-	auto &cmd = Cmd();
-	cmd.Retain(owner);
-	CmdGenerateMips c{ srv };
-	cmd.Emit(CmdOp::GenerateMips, c);
-}
-
-bool ProxyD3D11Device9::DrainAsyncUploads()
-{
-	if (!m_asyncUploads.HasPending())
-		return true;
-	bool retried;
-	do {
-		auto ops = m_asyncUploads.Take(&retried, !m_curCmd || m_curCmd->CanReplay());
-		if (ops.empty()) return !retried;
-		for (auto &op : ops) {
-			if (!op.owner) continue;
-			switch (op.kind) {
-			case AsyncUploadKind::Vb: {
-				auto *vb = static_cast<D11VertexBuffer9 *>(op.owner);
-				if (!SubmitBufferUpload(vb, op.buf, op.a, op.bytes.data(), static_cast<uint32_t>(op.bytes.size()))) {
-					m_asyncUploads.Retry(ops);
-					return false;
-				}
-				vb->ReleasePrivate();
-				break;
-			}
-			case AsyncUploadKind::Ib: {
-				auto *ib = static_cast<D11IndexBuffer9 *>(op.owner);
-				if (!SubmitBufferUpload(ib, op.buf, op.a, op.bytes.data(), static_cast<uint32_t>(op.bytes.size()))) {
-					m_asyncUploads.Retry(ops);
-					return false;
-				}
-				ib->ReleasePrivate();
-				break;
-			}
-			case AsyncUploadKind::Tex2D: {
-				auto *s = static_cast<D11Surface9 *>(op.owner);
-				const bool bc = (op.f0 & 1u) != 0;
-				const uint32_t h = op.d >> 16u;
-				const uint32_t rows = bc ? (h + 3u) / 4u : h;
-				if (static_cast<uint64_t>(rows) * op.e == op.bytes.size()) {
-					if (!SubmitTextureUpload(s, op.tex, op.a, op.b, op.c, op.d & 0xFFFFu, h, op.bytes.data(),
-					                    op.e, static_cast<uint32_t>(op.bytes.size()), op.f0, &op.bytes)) {
-						m_asyncUploads.Retry(ops);
-						return false;
-					}
-				} else
-					LogWarn("Async texture upload size mismatch (%u rows, pitch %u, %zu bytes)", rows, op.e, op.bytes.size());
-				s->ReleasePrivate();
-				break;
-			}
-			case AsyncUploadKind::GenMips: {
-				auto *t = static_cast<D11Texture9 *>(op.owner);
-				RecordGenerateMips(t, op.srv);
-				t->ReleasePrivate();
-				break;
-			}
-			case AsyncUploadKind::TrimCpu: {
-				auto *s = static_cast<D11Surface9 *>(op.owner);
-				DeferTrimCpuBuf(s, op.e);
-				s->ReleasePrivate();
-				break;
-			}
-			}
-			op.owner = nullptr;
-		}
-		m_asyncUploads.Recycle(ops, retried);
-	} while (retried);
-	return true;
-}
-
-void ProxyD3D11Device9::DiscardAsyncUploads()
-{
-	bool retried;
-	do {
-		auto ops = m_asyncUploads.Take(&retried);
-		for (auto &op : ops) {
-			if (!op.owner) continue;
-			switch (op.kind) {
-			case AsyncUploadKind::Vb:      static_cast<D11VertexBuffer9 *>(op.owner)->ReleasePrivate(); break;
-			case AsyncUploadKind::Ib:      static_cast<D11IndexBuffer9 *>(op.owner)->ReleasePrivate(); break;
-			case AsyncUploadKind::Tex2D:
-			case AsyncUploadKind::TrimCpu: static_cast<D11Surface9 *>(op.owner)->ReleasePrivate(); break;
-			case AsyncUploadKind::GenMips: static_cast<D11Texture9 *>(op.owner)->ReleasePrivate(); break;
-			}
-		}
-		m_asyncUploads.Recycle(ops, retried);
-	} while (retried);
 }
 
 HRESULT STDMETHODCALLTYPE D11SwapChain9::QueryInterface(REFIID riid, void **ppv)
@@ -1116,6 +1037,14 @@ HRESULT STDMETHODCALLTYPE D11SwapChain9::GetPresentParameters(D3DPRESENT_PARAMET
 	return D3D_OK;
 }
 
+void ProxyD3D11Device9::UpdatePendingCpuTrimBudget(uint32_t freeVaMb)
+{
+	const uint64_t next = ComputePendingCpuTrimMaxBytes(freeVaMb, kLowVaCritThresholdMB, kLowVaSoftThresholdMB);
+	m_pendingCpuTrimBudgetBytes.store(next, std::memory_order_relaxed);
+	if (m_pendingCpuTrimBytes > next)
+		FlushPendingCpuTrims(next == 0ull ? 0u : 1u, next == 0ull);
+}
+
 void ProxyD3D11Device9::DeferTrimCpuBuf(D11Surface9 *surf, uint32_t bytes)
 {
 	if (!surf) return;
@@ -1126,16 +1055,18 @@ void ProxyD3D11Device9::DeferTrimCpuBuf(D11Surface9 *surf, uint32_t bytes)
 		return;
 	}
 	ApiLockGuard lock(&m_apiLock);
-	// Keep transient CPU staging buffers alive across streaming bursts (so CPU mipmap generation /
-	// Arizona LockRect(RO) checks never stall via ReadbackSurfaceToCpu), while capping total queued
-	// transient RAM at 96 MB (evicting only the oldest FIFO entries needed to fit).
-	constexpr uint64_t kMaxTransientBytes = 96ull * 1024ull * 1024ull;
-	if (m_pendingCpuTrimBytes + bytes > kMaxTransientBytes && !m_pendingCpuTrims.empty()) {
+	// Keep transient CPU staging buffers alive across streaming bursts on healthy VA (96 MB),
+	// shrinking dynamically to 16 MB under soft VA pressure and 0 MB under critical VA (#349).
+	const uint64_t maxTransientBytes = m_pendingCpuTrimBudgetBytes.load(std::memory_order_relaxed);
+	const bool forceDrop = (maxTransientBytes == 0ull);
+	if (forceDrop && surf->TryTrimCpuBufIfTransient(true))
+		return;
+	if (m_pendingCpuTrimBytes + bytes > maxTransientBytes && !m_pendingCpuTrims.empty()) {
 		size_t write = 0;
 		for (size_t i = 0; i < m_pendingCpuTrims.size(); ++i) {
 			const PendingCpuTrim e = m_pendingCpuTrims[i];
-			const bool wantDrop = (m_pendingCpuTrimBytes + bytes > kMaxTransientBytes);
-			if (wantDrop && (!e.surf || e.surf->TryTrimCpuBufIfTransient(false))) {
+			const bool wantDrop = forceDrop || (m_pendingCpuTrimBytes + bytes > maxTransientBytes);
+			if (wantDrop && (!e.surf || e.surf->TryTrimCpuBufIfTransient(forceDrop))) {
 				if (e.surf) e.surf->ReleasePrivate();
 				m_pendingCpuTrimBytes = (m_pendingCpuTrimBytes >= e.bytes) ? (m_pendingCpuTrimBytes - e.bytes) : 0;
 			} else {
@@ -1150,23 +1081,28 @@ void ProxyD3D11Device9::DeferTrimCpuBuf(D11Surface9 *surf, uint32_t bytes)
 	m_pendingCpuTrimBytes += bytes;
 }
 
-void ProxyD3D11Device9::FlushPendingCpuTrims(uint64_t minAgeFrames)
+void ProxyD3D11Device9::FlushPendingCpuTrims(uint64_t minAgeFrames, bool syncBackup)
 {
 	if (m_pendingCpuTrims.empty()) return;
 	const uint64_t now = m_frameId.load(std::memory_order_relaxed);
-	// Budget per-frame deallocations during normal play so leaving a dense area never spikes heap/VirtualFree.
-	const bool budgeted = (minAgeFrames > 0u);
-	constexpr uint32_t kMaxFreesPerFrame = 16u;
-	constexpr uint64_t kMaxFreeBytesPerFrame = 8ull * 1024ull * 1024ull;
+	const uint64_t budgetBytes = m_pendingCpuTrimBudgetBytes.load(std::memory_order_relaxed);
+	const bool critical = (budgetBytes == 0ull);
+	const bool overBudget = (m_pendingCpuTrimBytes > budgetBytes);
+	// Budget per-frame deallocations during healthy play so leaving a dense area never spikes heap/VirtualFree,
+	// while draining rapidly when transient bytes exceed the VA-pressure budget (#349).
+	const bool budgeted = (minAgeFrames > 0u) && !critical;
+	const uint64_t effMinAge = overBudget ? (std::min)(minAgeFrames, 1ull) : minAgeFrames;
+	const uint32_t maxFreesPerFrame = overBudget ? 128u : 16u;
+	const uint64_t maxFreeBytesPerFrame = overBudget ? (32ull * 1024ull * 1024ull) : (8ull * 1024ull * 1024ull);
 	uint32_t freedCount = 0u;
 	uint64_t freedBytes = 0u;
 	size_t write = 0;
 	for (size_t i = 0; i < m_pendingCpuTrims.size(); ++i) {
 		const PendingCpuTrim e = m_pendingCpuTrims[i];
-		const bool canFree = !budgeted || (now >= e.frame + minAgeFrames &&
-		                                   freedCount < kMaxFreesPerFrame &&
-		                                   freedBytes < kMaxFreeBytesPerFrame);
-		if (canFree && (!e.surf || e.surf->TryTrimCpuBufIfTransient(!budgeted))) {
+		const bool canFree = !budgeted || (now >= e.frame + effMinAge &&
+		                                   freedCount < maxFreesPerFrame &&
+		                                   freedBytes < maxFreeBytesPerFrame);
+		if (canFree && (!e.surf || e.surf->TryTrimCpuBufIfTransient(syncBackup || critical))) {
 			if (e.surf) e.surf->ReleasePrivate();
 			m_pendingCpuTrimBytes = (m_pendingCpuTrimBytes >= e.bytes) ? (m_pendingCpuTrimBytes - e.bytes) : 0;
 			++freedCount;
@@ -1188,7 +1124,8 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 	DrainAsyncUploads();
 	if (!surf || !surf->D3DTex()) return false;
 	// Decoded BGRA8 has four times the rows of its block storage and would run past the CPU buffer.
-	if (surf->NeedsCpuConv() && IsBlockCompressedD3D9Format(surf->Desc().Format)) return false;
+	// L16 is stored with 8 bytes per texel. Both formats keep their CPU pixels.
+	if (surf->NeedsCpuConv() && (IsBlockCompressedD3D9Format(surf->Desc().Format) || surf->Desc().Format == D3DFMT_L16)) return false;
 	const bool dbgAct = IsDebugSessionActive();
 	if (dbgAct)
 		DebugSessionRecordReadback(reason, surf->Desc().Width, surf->Desc().Height,
@@ -1196,7 +1133,7 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 	if (ShouldLogAnomaly(Diag().readbackCnt, 12u)) {
 		const uint32_t rbCnt = Diag().readbackCnt.load(std::memory_order_relaxed);
 		char caller[256] = "-";
-		if (dbgAct && rbCnt <= 4u) FormatExternalCaller(caller, sizeof(caller));
+		if (dbgAct && rbCnt <= 4u) FormatExternalCaller(caller, sizeof(caller), _AddressOfReturnAddress());
 		const UINT lvls = surf->OwnerTex() ? surf->OwnerTex()->Levels() : 1u;
 		LogInfo("ReadbackSurfaceToCpu #%u [%s]: %ux%u fmt=0x%X usage=0x%X pool=%u sub=%u/%u gpuW=%d mainBB=%d dirtyM=%d caller=%s",
 		        rbCnt, reason ? reason : "?",
@@ -1231,15 +1168,26 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 		if (detach && !replacement.allocate(out.CpuBuf().size(), false)) return false;
 	}
 	auto *pixels = detach ? replacement.data() : out.CpuBuf().data();
-	const uint32_t w = surf->Desc().Width;
-	const uint32_t h = surf->Desc().Height;
+	const uint32_t w = surf->Desc().Width, h = surf->Desc().Height;
 	const bool convertReadback = NeedsReadbackConversion(surf->Desc().Format, surf->NeedsCpuConv());
-	std::vector<uint8_t> convTmp;
+	RawByteBuf convScratch; // nothrow allocation, same policy as RestoreFromCpu
 	uint8_t *rbDst = pixels;
 	uint32_t rbPitch = static_cast<uint32_t>(out.CpuPitch());
 	if (convertReadback) {
-		convTmp.resize(static_cast<size_t>(w) * h * 4u);
-		rbDst   = convTmp.data();
+		const uint64_t need = static_cast<uint64_t>(w) * h * 4u;
+		const uint64_t freeVaBytes = static_cast<uint64_t>(SentinelQueryFreeVaMB()) << 20;
+		// A converted readback of a surface at the caps is a gigabyte (16384x16384 BGRA). The growth cannot succeed
+		// in a 32-bit process and /EHs-c- turns that into a terminate with no log line, so refuse it as the upload
+		// side does and let the caller take its normal failure path.
+		if (need == 0u || need > SIZE_MAX || (freeVaBytes > 0u && need > freeVaBytes / 2u)) {
+			if (ShouldLogAnomaly(Diag().texCreateFail, 256u))
+				LogWarn("readback of %ux%u fmt=0x%X needs a %llu MB conversion copy with %llu MB of address space left, refusing",
+				        w, h, static_cast<unsigned>(surf->Desc().Format),
+				        static_cast<unsigned long long>(need >> 20), static_cast<unsigned long long>(freeVaBytes >> 20));
+			return false;
+		}
+		if (!convScratch.allocate(static_cast<size_t>(need), false)) return false;
+		rbDst = convScratch.data();
 		rbPitch = w * 4u;
 	}
 
@@ -1264,6 +1212,7 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 	} else if (TryReadbackFromOffscreenIso(surf, w, h, rbPitch, rbDst, ok, times)) {
 		path = SurfaceReadPath::Isolated;
 	} else if (needFlush) {
+		if (m_offscreenDirty) FlushOffscreenCmdIfDirty();
 		path = SurfaceReadPath::Submit;
 		struct SyncRbCtx {
 			D3D11Presenter  *pres;
@@ -1325,14 +1274,28 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 	LARGE_INTEGER finish{};
 	if (times && QueryPerformanceCounter(&finish)) {
 		const auto frame = CurrentFrameId();
+		if (FullLogOn())
+			FullLog("READBACK [%s] %ux%u fmt=0x%X pool=%u path=%u ok=%d us=%llu", reason ? reason : "?", w, h, static_cast<unsigned>(surf->Desc().Format),
+			        static_cast<unsigned>(surf->Desc().Pool), static_cast<unsigned>(path), ok ? 1 : 0, FullLogElapsedUs(start.QuadPart, finish.QuadPart));
 		const auto phases = rageId ? stamps.SplitSubmit(start.QuadPart, finish.QuadPart) : ReadbackPhaseTicks{};
 		m_dbgReads.Record(frame, start.QuadPart, finish.QuadPart, stamps, ReadbackKind::Surface, ok, path, w, h, phases);
 		if (phases.valid) DebugSessionRecordReadbackPhases(rageId, frame, submittedSeq, w, h, ok, phases);
+		static LARGE_INTEGER s_qpcFreq{};
+		if (s_qpcFreq.QuadPart == 0) QueryPerformanceFrequency(&s_qpcFreq);
+		static SlowReadbackLog s_slowReads;
+		if (g_cfg.logEnabled && s_qpcFreq.QuadPart > 0) {
+			const double ms = static_cast<double>(finish.QuadPart - start.QuadPart) * 1000.0 / static_cast<double>(s_qpcFreq.QuadPart);
+			if (s_slowReads.Take(ms, GetTickCount())) {
+				char caller[256], phaseUs[96];
+				FormatExternalCaller(caller, sizeof(caller), _AddressOfReturnAddress());
+				FormatReadbackPhasesUs(phases, 1000000.0 / static_cast<double>(s_qpcFreq.QuadPart), phaseUs, sizeof(phaseUs));
+				LogInfo("SLOW_READBACK: %.1fms [%s] %ux%u fmt=0x%X pool=%u path=%u frame=%llu slow=%u phasesUs=%s caller=%s",
+				        ms, reason ? reason : "?", w, h, static_cast<unsigned>(surf->Desc().Format), static_cast<unsigned>(surf->Desc().Pool),
+				        static_cast<unsigned>(path), static_cast<unsigned long long>(frame), s_slowReads.Slow(), phaseUs[0] ? phaseUs : "n/a", caller);
+			}
+		}
 	}
-	if (ok && convertReadback) {
-		ConvertFromBgra8(surf->Desc().Format, convTmp.data(), static_cast<int>(w * 4u),
-		                 pixels, out.CpuPitch(), w, h);
-	}
+	if (ok && convertReadback) ConvertFromBgra8(surf->Desc().Format, rbDst, static_cast<int>(w * 4u), pixels, out.CpuPitch(), w, h);
 	if (ok && detach) out.CpuBuf().swap(replacement);
 	return ok;
 }

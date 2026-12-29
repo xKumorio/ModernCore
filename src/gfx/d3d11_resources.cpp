@@ -6,9 +6,11 @@
 #include "xrgb_pixels.h"
 #include "surface_dc.h"
 #include "../core/debug_diag.h"
+#include "../core/log.h"
 #include "../core/debug_activity.h"
 #include "../core/debug_session.h"
 #include "../core/sentinel.h"
+#include "../core/srw_seh_guard.h"
 #include <intrin.h>
 
 #include <algorithm>
@@ -81,13 +83,10 @@ void RawByteBufRecycle(uint8_t *p, size_t n) noexcept
 		AcquireSRWLockExclusive(&g_rawPoolLock);
 		// Respect dynamic VA-pressure limit; under critical VA (limit == 0), never hoard staging buffers.
 		const size_t limit = g_rawPoolLimitBytes;
-		while (g_rawPoolCnt > 0u && (g_rawPoolCnt >= kRawPoolCap || g_rawPoolBytes + n > limit)) {
-			evict[evictCnt++] = g_rawPool[0].ptr;
-			g_rawPoolBytes -= g_rawPool[0].sz;
-			for (size_t j = 1; j < g_rawPoolCnt; ++j) g_rawPool[j - 1] = g_rawPool[j];
-			--g_rawPoolCnt;
-		}
-		if (limit > 0u && g_rawPoolCnt < kRawPoolCap && g_rawPoolBytes + n <= limit) {
+		// An oversized return cannot enter the pool. Keep reusable buffers for the next UI upload.
+		while (n <= limit && g_rawPoolCnt > 0u && (g_rawPoolCnt >= kRawPoolCap || g_rawPoolBytes + n > limit))
+			evict[evictCnt++] = TakeRawSlot(0).ptr;
+		if (g_rawPoolCnt < kRawPoolCap && g_rawPoolBytes + n <= limit) {
 			g_rawPool[g_rawPoolCnt++] = { p, n };
 			g_rawPoolBytes += n;
 			p = nullptr;
@@ -126,9 +125,6 @@ void RawByteBufTrim() noexcept
 	for (size_t i = 0; i < evictCnt; ++i) delete[] evict[i];
 }
 
-namespace {
-std::atomic<uint64_t> g_nextTexUniqueId{ 1ull };
-} // namespace
 
 // -----------------------------------------------------------------------------
 // DeferredReleaseQueue
@@ -138,9 +134,10 @@ void DeferredReleaseQueue::Enqueue(IUnknown *obj, uint64_t retireFrame)
 {
 	if (!obj)
 		return;
-	AcquireSRWLockExclusive(&m_lock);
-	m_entries.push_back({ obj, retireFrame });
-	ReleaseSRWLockExclusive(&m_lock);
+	WithSrwExclusiveSeh(&m_lock, [&] {
+		m_entries.push_back({ obj, retireFrame });
+		m_pendingCount.store(m_entries.size(), std::memory_order_relaxed);
+	});
 }
 
 void DeferredReleaseQueue::FlushUpTo(uint64_t completedFrame, size_t maxRelease)
@@ -153,22 +150,23 @@ void DeferredReleaseQueue::FlushUpTo(uint64_t completedFrame, size_t maxRelease)
 			? (maxRelease - released) : _countof(ready);
 		if (limit == 0u) break;
 		bool moreReady = false;
-		AcquireSRWLockExclusive(&m_lock);
-		size_t write = 0;
-		for (size_t i = 0; i < m_entries.size(); ++i) {
-			if (m_entries[i].retireFrame <= completedFrame) {
-				if (batchCount < limit) {
-					ready[batchCount++] = m_entries[i].obj;
+		WithSrwExclusiveSeh(&m_lock, [&] {
+			size_t write = 0;
+			for (size_t i = 0; i < m_entries.size(); ++i) {
+				if (m_entries[i].retireFrame <= completedFrame) {
+					if (batchCount < limit) {
+						ready[batchCount++] = m_entries[i].obj;
+					} else {
+						moreReady = true;
+						m_entries[write++] = m_entries[i];
+					}
 				} else {
-					moreReady = true;
 					m_entries[write++] = m_entries[i];
 				}
-			} else {
-				m_entries[write++] = m_entries[i];
 			}
-		}
-		m_entries.resize(write);
-		ReleaseSRWLockExclusive(&m_lock);
+			m_entries.resize(write);
+			m_pendingCount.store(write, std::memory_order_relaxed);
+		});
 		for (size_t i = 0; i < batchCount; ++i)
 			ready[i]->Release();
 		released += batchCount;
@@ -180,12 +178,13 @@ void DeferredReleaseQueue::FlushUpTo(uint64_t completedFrame, size_t maxRelease)
 void DeferredReleaseQueue::FlushAll()
 {
 	std::vector<IUnknown *> all;
-	AcquireSRWLockExclusive(&m_lock);
-	all.reserve(m_entries.size());
-	for (const auto &e : m_entries)
-		all.push_back(e.obj);
-	m_entries.clear();
-	ReleaseSRWLockExclusive(&m_lock);
+	WithSrwExclusiveSeh(&m_lock, [&] {
+		all.reserve(m_entries.size());
+		for (const auto &e : m_entries)
+			all.push_back(e.obj);
+		m_entries.clear();
+		m_pendingCount.store(0u, std::memory_order_relaxed);
+	});
 
 	for (IUnknown *o : all)
 		o->Release();
@@ -211,16 +210,22 @@ D11Surface9::D11Surface9(ProxyD3D11Device9 *dev, IUnknown *ownerContainer, ID3D1
 	if (m_rtv) m_rtv->AddRef();
 	if (m_dsv) m_dsv->AddRef();
 	if (m_srv) m_srv->AddRef();
-	// The GPU holds decoded BGRA8 here, the original blocks cannot be read back.
-	m_keepCpuBuf = m_needsCpuConv && IsBlockCompressedD3D9Format(m_desc.Format);
+	// The GPU holds decoded BGRA8 here, the original blocks or 16-bit levels cannot be read back.
+	m_keepCpuBuf = m_needsCpuConv && (IsBlockCompressedD3D9Format(m_desc.Format) || m_desc.Format == D3DFMT_L16);
 	if (m_dsv && m_srv && m_tex && m_dev)
 		m_roDsv = m_dev->CreateLevelDsv(m_tex, m_desc.Format, m_subresource, true);
-	if (!m_owner && !m_isMainBB && !m_isMainDS && !m_internalOwned && m_dev)
+	if (!m_owner && !m_isMainBB && !m_isMainDS && !m_internalOwned && m_dev) {
 		m_dev->AddRef();
+		if (m_tex && (m_desc.Usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)) != 0u) {
+			m_liveStandalone = true;
+			m_dev->RegisterLiveSurf(this);
+		}
+	}
 }
 
 D11Surface9::~D11Surface9()
 {
+	DropBackup();
 	delete m_privData;
 	m_privData = nullptr;
 	if (m_dc) {
@@ -232,6 +237,7 @@ D11Surface9::~D11Surface9()
 		m_dcBmp = nullptr;
 	}
 	if (m_dev) {
+		if (m_liveStandalone) m_dev->UnregisterLiveSurf(this);
 		if (m_shadowDeviceGen != 0u) m_dev->UnregisterLiveShadowSurf(this);
 		if (m_pooledShadow && m_tex && !m_rtv && !m_dsv && m_shadowDeviceGen == m_dev->DeviceGen()) {
 			m_dev->RecycleShadowTex(m_tex, m_srv, m_desc.Width, m_desc.Height, m_shadowFmt);
@@ -356,6 +362,7 @@ void D11Surface9::MarkGpuWritten()
 {
 	m_gpuWritten    = true;
 	m_needsFullInit = false;
+	DropBackup();
 	if (m_ownerTex)
 		m_ownerTex->MarkMipUploaded(m_subresource);
 }
@@ -492,22 +499,30 @@ namespace {
 
 uint32_t EstimateTex2DBytes(UINT w, UINT h, UINT mips, DXGI_FORMAT fmt)
 {
-	uint64_t base = 0;
-	if (fmt == DXGI_FORMAT_BC1_UNORM || fmt == DXGI_FORMAT_BC1_UNORM_SRGB) {
-		base = static_cast<uint64_t>((std::max)(1u, (w + 3u) / 4u)) * ((std::max)(1u, (h + 3u) / 4u)) * 8ull;
-	} else if (fmt == DXGI_FORMAT_BC2_UNORM || fmt == DXGI_FORMAT_BC3_UNORM ||
-	           fmt == DXGI_FORMAT_BC2_UNORM_SRGB || fmt == DXGI_FORMAT_BC3_UNORM_SRGB) {
-		base = static_cast<uint64_t>((std::max)(1u, (w + 3u) / 4u)) * ((std::max)(1u, (h + 3u) / 4u)) * 16ull;
-	} else if (fmt == DXGI_FORMAT_B5G6R5_UNORM || fmt == DXGI_FORMAT_B5G5R5A1_UNORM || fmt == DXGI_FORMAT_B4G4R4A4_UNORM ||
-	           fmt == DXGI_FORMAT_R8G8_UNORM || fmt == DXGI_FORMAT_R16_FLOAT || fmt == DXGI_FORMAT_R16_UNORM) {
-		base = static_cast<uint64_t>(w) * h * 2ull;
-	} else if (fmt == DXGI_FORMAT_R8_UNORM || fmt == DXGI_FORMAT_A8_UNORM) {
-		base = static_cast<uint64_t>(w) * h;
-	} else {
-		base = static_cast<uint64_t>(w) * h * 4ull;
+	const bool bc1 = fmt == DXGI_FORMAT_BC1_UNORM || fmt == DXGI_FORMAT_BC1_UNORM_SRGB;
+	const bool bc = bc1 || fmt == DXGI_FORMAT_BC2_UNORM || fmt == DXGI_FORMAT_BC2_UNORM_SRGB ||
+	                fmt == DXGI_FORMAT_BC3_UNORM || fmt == DXGI_FORMAT_BC3_UNORM_SRGB;
+	uint32_t unit = 4;
+	if (bc) unit = bc1 ? 8u : 16u;
+	else if (fmt == DXGI_FORMAT_R32G32B32A32_FLOAT) unit = 16;
+	else if (fmt == DXGI_FORMAT_R16G16B16A16_FLOAT || fmt == DXGI_FORMAT_R16G16B16A16_UNORM ||
+	         fmt == DXGI_FORMAT_R32G32_FLOAT) unit = 8;
+	else if (fmt == DXGI_FORMAT_B5G6R5_UNORM || fmt == DXGI_FORMAT_B5G5R5A1_UNORM ||
+	         fmt == DXGI_FORMAT_B4G4R4A4_UNORM || fmt == DXGI_FORMAT_R8G8_UNORM ||
+	         fmt == DXGI_FORMAT_R8G8_SNORM || fmt == DXGI_FORMAT_R16_FLOAT || fmt == DXGI_FORMAT_R16_UNORM) unit = 2;
+	else if (fmt == DXGI_FORMAT_R8_UNORM || fmt == DXGI_FORMAT_A8_UNORM) unit = 1;
+
+	// Partial chains and narrow mips do not follow the 4/3 rule. Each BC tail level owns at least one block.
+	uint64_t bytes = 0;
+	for (UINT level = 0; level < mips; ++level) {
+		const uint64_t cols = bc ? (w + 3u) / 4u : w;
+		const UINT rows = bc ? (h + 3u) / 4u : h;
+		bytes += cols * rows * unit;
+		if (w <= 1u && h <= 1u) break;
+		w = (std::max)(1u, w >> 1u);
+		h = (std::max)(1u, h >> 1u);
 	}
-	if (mips > 1u) base += base / 3ull;
-	return (base > 0x7FFFFFFFull) ? 0x7FFFFFFFu : static_cast<uint32_t>((std::max)(base, 64ull));
+	return static_cast<uint32_t>((std::clamp)(bytes, 64ull, 0x7FFFFFFFull));
 }
 
 bool SameTex2DKey(const ProxyD3D11Device9::Tex2DPoolKey &a, const ProxyD3D11Device9::Tex2DPoolKey &b)
@@ -579,39 +594,51 @@ void ProxyD3D11Device9::RecyclePooledTex(const Tex2DPoolKey &key, ID3D11Texture2
                                          ID3D11ShaderResourceView *srv, ID3D11ShaderResourceView *srvMip0)
 {
 	const uint32_t est = EstimateTex2DBytes(key.w, key.h, key.mips, key.texFmt);
-	const uint64_t maxBytes = m_texPoolBudgetBytes.load(std::memory_order_relaxed);
-	if (!tex || !srv || !m_presenter.Device() || maxBytes == 0ull || est > maxBytes || est > 4u * 1024u * 1024u) {
+	if (!tex || !srv || !m_presenter.Device() || est > 4u * 1024u * 1024u) {
 		DeferRelease(srvMip0);
 		DeferRelease(srv);
 		DeferRelease(tex);
 		return;
 	}
-	const uint64_t retire = m_frameId.load(std::memory_order_relaxed) + 5ull;
+	const uint64_t retire = m_frameId.load(std::memory_order_relaxed) + static_cast<uint64_t>(D3D11Presenter::kNumSlots) + 1ull;
 	Tex2DPoolEntry evicted[16];
 	size_t evictCount = 0;
 	for (;;) {
 		evictCount = 0;
 		bool inserted = false;
-		AcquireSRWLockExclusive(&m_texPoolLock);
-		while (!m_tex2dPool.empty() && evictCount < _countof(evicted) &&
-		       (m_tex2dPool.size() >= kTex2DPoolMaxEntries || m_texPoolBytes + est > maxBytes)) {
-			// Evict oldest-retire entry (lowest retireFrame).
-			size_t best = 0;
-			for (size_t i = 1; i < m_tex2dPool.size(); ++i) {
-				if (m_tex2dPool[i].retireFrame < m_tex2dPool[best].retireFrame) best = i;
+		bool tooLarge = false;
+		WithSrwExclusiveSeh(&m_texPoolLock, [&] {
+			// Trimming may lower the budget while a producer waits or releases an eviction batch.
+			const uint64_t maxBytes = m_texPoolBudgetBytes.load(std::memory_order_relaxed);
+			if (est > maxBytes) {
+				tooLarge = true;
+				return;
 			}
-			evicted[evictCount++] = m_tex2dPool[best];
-			m_texPoolBytes = (m_texPoolBytes >= m_tex2dPool[best].estBytes) ? (m_texPoolBytes - m_tex2dPool[best].estBytes) : 0;
-			m_tex2dPool[best] = m_tex2dPool.back();
-			m_tex2dPool.pop_back();
+			while (!m_tex2dPool.empty() && evictCount < _countof(evicted) &&
+			       (m_tex2dPool.size() >= kTex2DPoolMaxEntries || m_texPoolBytes + est > maxBytes)) {
+				// Evict oldest-retire entry (lowest retireFrame).
+				size_t best = 0;
+				for (size_t i = 1; i < m_tex2dPool.size(); ++i) {
+					if (m_tex2dPool[i].retireFrame < m_tex2dPool[best].retireFrame) best = i;
+				}
+				evicted[evictCount++] = m_tex2dPool[best];
+				m_texPoolBytes = (m_texPoolBytes >= m_tex2dPool[best].estBytes) ? (m_texPoolBytes - m_tex2dPool[best].estBytes) : 0;
+				m_tex2dPool[best] = m_tex2dPool.back();
+				m_tex2dPool.pop_back();
+			}
+			if (m_tex2dPool.empty() ||
+			    (m_tex2dPool.size() < kTex2DPoolMaxEntries && m_texPoolBytes + est <= maxBytes)) {
+				m_tex2dPool.push_back({ key, tex, srv, srvMip0, retire, est });
+				m_texPoolBytes += est;
+				inserted = true;
+			}
+		});
+		if (tooLarge) {
+			DeferRelease(srvMip0);
+			DeferRelease(srv);
+			DeferRelease(tex);
+			return;
 		}
-		if (m_tex2dPool.empty() ||
-		    (m_tex2dPool.size() < kTex2DPoolMaxEntries && m_texPoolBytes + est <= maxBytes)) {
-			m_tex2dPool.push_back({ key, tex, srv, srvMip0, retire, est });
-			m_texPoolBytes += est;
-			inserted = true;
-		}
-		ReleaseSRWLockExclusive(&m_texPoolLock);
 		for (size_t i = 0; i < evictCount; ++i) {
 			DeferRelease(evicted[i].srvMip0);
 			DeferRelease(evicted[i].srv);
@@ -672,7 +699,16 @@ ID3D11RenderTargetView *D11Surface9::EnsureRtv()
 bool D11Surface9::EnsureCpuBuf(bool zeroInit)
 {
 	const uint32_t pitch = CalcMipRowPitch(m_desc.Format, m_desc.Width);
-	const uint32_t size  = CalcMipSliceSize(m_desc.Format, m_desc.Width, m_desc.Height);
+	uint32_t size = 0;
+	// The slice size must fit 32 bits: 65536x65540 A8R8G8B8 needs 17 180 000 256 bytes, which pitch * height
+	// used to wrap to 1 MB while LockRect still reported a 65536-pixel row. Every caller already handles a
+	// refusal here, because a plain allocation failure takes the same path.
+	if (!CalcMipSliceSize(m_desc.Format, m_desc.Width, m_desc.Height, size)) {
+		if (ShouldLogAnomaly(Diag().texCreateFail, 128u))
+			LogWarn("surface %ux%u fmt=0x%X has no representable CPU size, refusing the buffer", m_desc.Width,
+			        m_desc.Height, static_cast<unsigned>(m_desc.Format));
+		return false;
+	}
 	if (m_cpuBuf.size() != size && !m_cpuBuf.allocate(size, zeroInit)) return false;
 	m_cpuPitch = static_cast<int>(pitch);
 	return !m_cpuBuf.empty();
@@ -686,8 +722,49 @@ bool D11Surface9::TryTrimCpuBufIfTransient(bool forceDrop)
 		return false;
 	}
 	m_trimQueued = false;
-	if ((m_desc.Usage & D3DUSAGE_DYNAMIC) == 0 && !m_isMainBB && !m_keepCpuBuf)
-		m_cpuBuf.clear();
+	if ((m_desc.Usage & D3DUSAGE_DYNAMIC) == 0 && !m_isMainBB && !m_keepCpuBuf) {
+		if (forceDrop || !TrySaveBackupAsync()) {
+			SaveBackup();
+			m_cpuBuf.clear();
+		}
+	}
+	return true;
+}
+
+void D11Surface9::SaveBackup()
+{
+	// A saved copy is dropped on every write, so a valid one still matches the buffer.
+	if (m_uploadedOnce && !m_gpuWritten && !m_cpuBuf.empty() && !m_backup.Valid() && (m_ownerTex || m_ownerCube) && TextureBackupEnabled())
+		StoreTextureBackup(m_backup, m_cpuBuf.data(), m_cpuBuf.size());
+}
+
+bool D11Surface9::TrySaveBackupAsync()
+{
+	if (!m_uploadedOnce || m_gpuWritten || m_cpuBuf.empty() || m_backup.Valid() ||
+	    (!m_ownerTex && !m_ownerCube) || !TextureBackupEnabled())
+		return false;
+	auto *blk = m_cpuBuf.retainShare();
+	if (!blk) return false;
+	AddRefPrivate();
+	AsyncTextureBackupJob job{};
+	job.dst          = &m_backup;
+	job.gen          = &m_backupGen;
+	job.expectedGen  = m_backupGen.load(std::memory_order_acquire);
+	job.data         = blk->ptr;
+	job.bytes        = blk->sz;
+	job.dataToken    = blk;
+	job.releaseData  = [](void *p) { static_cast<RawByteBuf::SharedBlock *>(p)->Release(); };
+	job.owner        = this;
+	job.releaseOwner = [](void *p) { static_cast<D11Surface9 *>(p)->ReleasePrivate(); };
+	job.kind         = TextureBackupKind::Texture;
+	const uint32_t freeVa = m_dev ? m_dev->LastFreeVaMb() : 0u;
+	const size_t queueCap = ComputeAsyncBackupQueueBudget(freeVa, kLowVaCritThresholdMB);
+	if (!QueueTextureBackupAsync(job, queueCap)) {
+		blk->Release();
+		ReleasePrivate();
+		return false;
+	}
+	m_cpuBuf.clear();
 	return true;
 }
 
@@ -803,11 +880,31 @@ HRESULT STDMETHODCALLTYPE D11Surface9::UnlockRect()
 	// uploading CPU pixels back to GPU when a caller locks with Flags == 0 (e.g. Amazing 496x94 plates).
 	if (HasReadShadow() && !m_lockReadOnly)
 		RetireReadShadow();
-	if (m_lockReadOnly || !m_dev || !m_tex) {
+	if (m_lockReadOnly || !m_dev) {
 		m_lockReadOnly = false;
 		if (m_tex && (m_desc.Usage & D3DUSAGE_DYNAMIC) == 0 && !m_isMainBB && !m_keepCpuBuf) {
-			if (!HasInflightUploads()) m_cpuBuf.clear();
+			if (!HasInflightUploads()) { SaveBackup(); m_cpuBuf.clear(); }
 			else if (!m_trimQueued && m_dev) { m_trimQueued = true; m_dev->DeferTrimCpuBuf(this, static_cast<uint32_t>(m_cpuBuf.size())); }
+		}
+		return D3D_OK;
+	}
+	// While the D3D11 device is lost (or for CPU-backed MANAGED textures created during TDR),
+	// keep/backup the newly written CPU pixels for Reset()->RestoreFromCpu() instead of copying
+	// megabytes into dead-device command arenas and tripping FlushArenaIfNearFull (#530824).
+	if (!m_tex || m_dev->IsDeviceRemoved()) {
+		DropBackup();
+		m_gpuWritten    = false;
+		m_uploadedOnce  = true;
+		m_needsFullInit = false;
+		m_hasLockRect   = false;
+		if (m_ownerTex) {
+			m_ownerTex->MarkMipUploaded(m_subresource);
+			if (m_subresource == 0 && m_ownerTex->HasAutoGenMips())
+				m_ownerTex->MarkAllMipsUploaded();
+		}
+		if ((m_desc.Usage & D3DUSAGE_DYNAMIC) == 0 && !m_isMainBB && !m_keepCpuBuf && !HasInflightUploads()) {
+			SaveBackup();
+			if (m_backup.Valid()) m_cpuBuf.clear();
 		}
 		return D3D_OK;
 	}
@@ -929,6 +1026,7 @@ HRESULT STDMETHODCALLTYPE D11Surface9::GetDC(HDC *phdc)
 {
 	if (!phdc) return D3DERR_INVALIDCALL;
 	*phdc = nullptr;
+	if (m_tex && m_desc.Format == D3DFMT_L16) return D3DERR_INVALIDCALL; // GDI has no 16-bit gray, as in D3D9.
 	if (FAILED(EnsureSurfaceDc(m_dc, m_dcBmp, m_dcBits, m_desc.Width, m_desc.Height))) return E_FAIL;
 	// Preserve existing surface pixels into the GDI DIB before returning HDC.
 	const bool plain = !m_tex && IsGdiFormat(m_desc.Format);
@@ -1015,404 +1113,6 @@ HRESULT STDMETHODCALLTYPE D11Surface9::ReleaseDC(HDC hdc)
 		}
 	}
 	return D3D_OK;
-}
-
-// -----------------------------------------------------------------------------
-// D11Texture9
-// -----------------------------------------------------------------------------
-
-const void *D11Texture9::s_vtbl = nullptr;
-
-D11Texture9::D11Texture9(ProxyD3D11Device9 *dev, ID3D11Texture2D *tex, ID3D11ShaderResourceView *srv,
-                         UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool, bool needsCpuConv,
-                         ID3D11ShaderResourceView *srvMip0, bool autoGenMips, bool canGenMips)
-	: m_dev(dev), m_tex(tex), m_srv(srv), m_srvMip0(srvMip0), m_w(w), m_h(h), m_levels(levels),
-	  m_usage(usage), m_fmt(fmt), m_pool(pool), m_autoGenMips(autoGenMips), m_canGenMips(canGenMips),
-	  m_uniqueId(g_nextTexUniqueId.fetch_add(1ull, std::memory_order_relaxed))
-{
-	if (!s_vtbl) s_vtbl = *reinterpret_cast<const void * const *>(this);
-	UpdateValidMipCount();
-	if (m_dev) { m_dev->AddRef(); m_dev->RegisterLiveTexture(this); }
-	if (m_tex) m_tex->AddRef();
-	if (m_srv) m_srv->AddRef();
-	if (m_srvMip0) m_srvMip0->AddRef();
-
-	m_isDepth = ((usage & D3DUSAGE_DEPTHSTENCIL) != 0) || GetFormatInfo(fmt, false).isDepth;
-	m_surfs.resize(levels, nullptr);
-	for (UINT lvl = 0; lvl < levels; ++lvl) {
-		D3DSURFACE_DESC sd{};
-		sd.Format = fmt;
-		sd.Type   = D3DRTYPE_SURFACE;
-		sd.Usage  = usage;
-		sd.Pool   = pool;
-		sd.Width  = (std::max)(1u, w >> lvl);
-		sd.Height = (std::max)(1u, h >> lvl);
-
-		ID3D11RenderTargetView *rtv = nullptr;
-		ID3D11DepthStencilView *dsv = nullptr;
-		if ((usage & D3DUSAGE_RENDERTARGET) && m_dev && m_tex)
-			rtv = m_dev->CreateLevelRtv(m_tex, fmt, lvl);
-		else if (m_isDepth && m_dev && m_tex)
-			dsv = m_dev->CreateLevelDsv(m_tex, fmt, lvl, false);
-
-		auto *s = new D11Surface9(m_dev, static_cast<IDirect3DTexture9 *>(this), m_tex,
-		                          rtv, dsv, m_srv, lvl, sd, needsCpuConv);
-		s->SetOwnerTex(this);
-		if (rtv) rtv->Release();
-		if (dsv) dsv->Release();
-		m_surfs[lvl] = s;
-	}
-}
-
-void D11Texture9::DropWorldMips(bool immediate)
-{
-	if (!m_worldMips.srv) return;
-	s_worldMipBytes.fetch_sub(WorldMipBytes(), std::memory_order_relaxed);
-	if (!immediate && m_dev) m_dev->DeferRelease(m_worldMips.srv); else m_worldMips.srv->Release();
-	m_worldMips = {};
-}
-
-D11Texture9::~D11Texture9()
-{
-	DropWorldMips();
-	delete m_privData;
-	m_privData = nullptr;
-	for (D11Surface9 *s : m_surfs)
-		delete s;
-	m_surfs.clear();
-	if (m_dev) {
-		m_dev->UnregisterLiveTexture(this);
-		m_dev->RecordRetainedEvictTex(m_uniqueId);
-		if (m_poolable && m_tex && m_srv) {
-			ProxyD3D11Device9::Tex2DPoolKey pk{ m_w, m_h, m_levels, m_dxgiTexFmt, m_dxgiSrvFmt,
-			                                    m_bindFlags, m_miscFlags, m_srvMip0 != nullptr };
-			m_dev->RecyclePooledTex(pk, m_tex, m_srv, m_srvMip0);
-			m_tex = nullptr; m_srv = nullptr; m_srvMip0 = nullptr;
-		} else {
-			m_dev->DeferRelease(m_srvMip0);
-			m_dev->DeferRelease(m_srv);
-			m_dev->DeferRelease(m_tex);
-		}
-		m_dev->Release();
-	} else {
-		if (m_srvMip0) m_srvMip0->Release();
-		if (m_srv) m_srv->Release();
-		if (m_tex) m_tex->Release();
-	}
-}
-
-HRESULT STDMETHODCALLTYPE D11Texture9::QueryInterface(REFIID riid, void **ppv)
-{
-	if (!ppv) return E_POINTER;
-	if (riid == IID_IUnknown || riid == IID_IDirect3DResource9 ||
-	    riid == IID_IDirect3DBaseTexture9 || riid == IID_IDirect3DTexture9) {
-		*ppv = static_cast<IDirect3DTexture9 *>(this);
-		AddRef();
-		return S_OK;
-	}
-	*ppv = nullptr;
-	return E_NOINTERFACE;
-}
-
-ULONG STDMETHODCALLTYPE D11Texture9::AddRef() { return m_refs.AddRefPublic(); }
-ULONG STDMETHODCALLTYPE D11Texture9::Release()
-{
-	bool del = false;
-	const ULONG r = m_refs.ReleasePublic(del);
-	if (del) delete this;
-	return r;
-}
-void D11Texture9::AddRefPrivate()  { m_refs.AddRefPrivate(); }
-void D11Texture9::ReleasePrivate() { if (m_refs.ReleasePrivate()) delete this; }
-
-HRESULT STDMETHODCALLTYPE D11Texture9::GetDevice(IDirect3DDevice9 **pp)
-{
-	if (!pp) return D3DERR_INVALIDCALL;
-	*pp = m_dev;
-	if (m_dev) m_dev->AddRef();
-	return D3D_OK;
-}
-
-void D11Texture9::GenerateMipSubLevels()
-{
-	if (m_dev && m_srv && m_autoGenMips) {
-		m_dev->RecordGenerateMips(this, m_srv);
-		MarkAllMipsUploaded();
-	}
-}
-
-HRESULT STDMETHODCALLTYPE D11Texture9::GetLevelDesc(UINT Level, D3DSURFACE_DESC *pDesc)
-{
-	if (Level >= m_surfs.size() || !pDesc) return D3DERR_INVALIDCALL;
-	return m_surfs[Level]->GetDesc(pDesc);
-}
-
-HRESULT STDMETHODCALLTYPE D11Texture9::GetSurfaceLevel(UINT Level, IDirect3DSurface9 **pp)
-{
-	if (Level >= m_surfs.size() || !pp) return D3DERR_INVALIDCALL;
-	*pp = m_surfs[Level];
-	m_surfs[Level]->AddRef();
-	return D3D_OK;
-}
-
-HRESULT STDMETHODCALLTYPE D11Texture9::LockRect(UINT Level, D3DLOCKED_RECT *pLockedRect, CONST RECT *pRect, DWORD Flags)
-{
-	if (Level >= m_surfs.size()) return D3DERR_INVALIDCALL;
-	return m_surfs[Level]->LockRect(pLockedRect, pRect, Flags);
-}
-
-HRESULT STDMETHODCALLTYPE D11Texture9::UnlockRect(UINT Level)
-{
-	if (Level >= m_surfs.size()) return D3DERR_INVALIDCALL;
-	return m_surfs[Level]->UnlockRect();
-}
-
-static void RestoreFromCpu(ID3D11DeviceContext *ctx, ID3D11Texture2D *tex, UINT sub, D11Surface9 &s,
-                           const FormatInfo &fi, std::vector<uint8_t> &convTmp)
-{
-	if (s.CpuBuf().empty()) return;
-	const uint8_t *src = s.CpuBuf().data();
-	UINT pitch = static_cast<UINT>(s.CpuPitch());
-	if (!fi.isBlockCompressed && s.NeedsCpuConv()) {
-		const UINT w = s.Desc().Width, h = s.Desc().Height;
-		convTmp.resize(static_cast<size_t>(w) * h * 4u);
-		ConvertToBgra8(s.Desc().Format, src, s.CpuPitch(), convTmp.data(), static_cast<int>(w * 4u), w, h);
-		src = convTmp.data();
-		pitch = w * 4u;
-	}
-	ctx->UpdateSubresource(tex, sub, nullptr, src, pitch, 0u);
-}
-
-bool D11Texture9::RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ctx)
-{
-	if (m_srvMip0) m_wantSrvMip0 = true;
-	const bool hadSrvMip0 = m_wantSrvMip0;
-	DropWorldMips(/*immediate=*/true);
-	for (D11Surface9 *s : m_surfs)
-		if (s) s->ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);
-	if (m_srvMip0) { m_srvMip0->Release(); m_srvMip0 = nullptr; }
-	if (m_srv)     { m_srv->Release();     m_srv     = nullptr; }
-	if (m_tex)     { m_tex->Release();     m_tex     = nullptr; }
-	m_poolable = false;
-	if (!dev) return false;
-	const bool isRT = (m_usage & D3DUSAGE_RENDERTARGET) != 0;
-	const FormatInfo fi = GetFormatInfo(m_fmt, isRT, m_w, m_h);
-	D3D11_TEXTURE2D_DESC td{};
-	td.Width      = (std::max)(1u, m_w);
-	td.Height     = (std::max)(1u, m_h);
-	td.MipLevels  = (std::max)(1u, m_levels);
-	td.ArraySize  = 1u;
-	td.Format     = fi.texFmt;
-	td.SampleDesc = { 1u, 0u };
-	td.Usage      = D3D11_USAGE_DEFAULT;
-	td.BindFlags  = D3D11_BIND_SHADER_RESOURCE;
-	if (m_isDepth || fi.isDepth) td.BindFlags |= D3D11_BIND_DEPTH_STENCIL;
-	else if (isRT || m_canGenMips) td.BindFlags |= D3D11_BIND_RENDER_TARGET;
-	if (m_canGenMips) td.MiscFlags |= D3D11_RESOURCE_MISC_GENERATE_MIPS;
-
-	ID3D11Texture2D *newTex = nullptr;
-	if (FAILED(dev->CreateTexture2D(&td, nullptr, &newTex)) || !newTex) {
-		td.MiscFlags &= ~D3D11_RESOURCE_MISC_GENERATE_MIPS;
-		if (!isRT && !m_isDepth && !fi.isDepth) td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-		if (FAILED(dev->CreateTexture2D(&td, nullptr, &newTex)) || !newTex) return false;
-	}
-	D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
-	sd.Format = fi.srvFmt; sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; sd.Texture2D.MipLevels = td.MipLevels;
-	ID3D11ShaderResourceView *newSrv = nullptr, *newSrvMip0 = nullptr;
-	if (FAILED(dev->CreateShaderResourceView(newTex, &sd, &newSrv)) || !newSrv) {
-		newTex->Release(); return false;
-	}
-	if (hadSrvMip0) {
-		sd.Texture2D.MipLevels = 1u;
-		dev->CreateShaderResourceView(newTex, &sd, &newSrvMip0);
-	}
-	if (ctx) {
-		std::vector<uint8_t> convTmp;
-		for (UINT lvl = 0; lvl < m_surfs.size(); ++lvl)
-			if (m_surfs[lvl]) RestoreFromCpu(ctx, newTex, lvl, *m_surfs[lvl], fi, convTmp);
-		if (m_canGenMips && td.MipLevels > 1u && newSrv && !m_surfs.empty() && m_surfs[0] && !m_surfs[0]->CpuBuf().empty())
-			ctx->GenerateMips(newSrv);
-	}
-	for (UINT lvl = 0; lvl < m_surfs.size(); ++lvl) {
-		D11Surface9 *s = m_surfs[lvl];
-		if (!s) continue;
-		ID3D11RenderTargetView *rtv = (isRT && m_dev) ? m_dev->CreateLevelRtv(newTex, m_fmt, lvl) : nullptr;
-		ID3D11DepthStencilView *dsv = (m_isDepth && m_dev) ? m_dev->CreateLevelDsv(newTex, m_fmt, lvl, false) : nullptr;
-		s->ResetDeviceViews(newTex, rtv, dsv, newSrv);
-		if (rtv) rtv->Release();
-		if (dsv) dsv->Release();
-	}
-	m_tex = newTex; m_srv = newSrv; m_srvMip0 = newSrvMip0;
-	++m_contentRev;
-	return true;
-}
-
-// -----------------------------------------------------------------------------
-// D11CubeTexture9
-// -----------------------------------------------------------------------------
-
-D11CubeTexture9::D11CubeTexture9(ProxyD3D11Device9 *dev, ID3D11Texture2D *tex, ID3D11ShaderResourceView *srv,
-                                 UINT edge, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool, bool needsCpuConv,
-                                 bool autoGenMips)
-	: m_dev(dev), m_tex(tex), m_srv(srv), m_edge(edge), m_levels(levels),
-	  m_usage(usage), m_fmt(fmt), m_pool(pool), m_autoGenMips(autoGenMips),
-	  m_uniqueId(g_nextTexUniqueId.fetch_add(1ull, std::memory_order_relaxed))
-{
-	if (m_dev) { m_dev->AddRef(); m_dev->RegisterLiveCube(this); }
-	if (m_tex) m_tex->AddRef();
-	if (m_srv) m_srv->AddRef();
-
-	m_surfs.resize(6u * levels, nullptr);
-	for (UINT face = 0; face < 6u; ++face) {
-		for (UINT lvl = 0; lvl < levels; ++lvl) {
-			D3DSURFACE_DESC sd{};
-			sd.Format = fmt;
-			sd.Type   = D3DRTYPE_SURFACE;
-			sd.Usage  = usage;
-			sd.Pool   = pool;
-			sd.Width  = (std::max)(1u, edge >> lvl);
-			sd.Height = (std::max)(1u, edge >> lvl);
-			const UINT subres = face * levels + lvl;
-			ID3D11RenderTargetView *rtv = nullptr;
-			if ((usage & D3DUSAGE_RENDERTARGET) != 0 && m_dev && m_tex)
-				rtv = m_dev->CreateLevelRtv(m_tex, fmt, subres);
-			auto *s = new D11Surface9(m_dev, static_cast<IDirect3DCubeTexture9 *>(this), m_tex,
-			                          rtv, nullptr, m_srv, subres, sd, needsCpuConv);
-			if (rtv) rtv->Release();
-			s->SetOwnerCube(this);
-			m_surfs[subres] = s;
-		}
-	}
-}
-
-D11CubeTexture9::~D11CubeTexture9()
-{
-	delete m_privData;
-	m_privData = nullptr;
-	for (D11Surface9 *s : m_surfs) delete s;
-	m_surfs.clear();
-	if (m_dev) {
-		m_dev->UnregisterLiveCube(this);
-		m_dev->RecordRetainedEvictTex(m_uniqueId);
-		m_dev->DeferRelease(m_srv);
-		m_dev->DeferRelease(m_tex);
-		m_dev->Release();
-	}
-}
-
-HRESULT STDMETHODCALLTYPE D11CubeTexture9::QueryInterface(REFIID riid, void **ppv)
-{
-	if (!ppv) return E_POINTER;
-	if (riid == IID_IUnknown || riid == IID_IDirect3DResource9 ||
-	    riid == IID_IDirect3DBaseTexture9 || riid == IID_IDirect3DCubeTexture9) {
-		*ppv = static_cast<IDirect3DCubeTexture9 *>(this);
-		AddRef();
-		return S_OK;
-	}
-	*ppv = nullptr;
-	return E_NOINTERFACE;
-}
-
-ULONG STDMETHODCALLTYPE D11CubeTexture9::AddRef() { return m_refs.AddRefPublic(); }
-ULONG STDMETHODCALLTYPE D11CubeTexture9::Release()
-{
-	bool del = false;
-	const ULONG r = m_refs.ReleasePublic(del);
-	if (del) delete this;
-	return r;
-}
-
-bool D11CubeTexture9::RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ctx)
-{
-	for (D11Surface9 *s : m_surfs)
-		if (s) s->ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);
-	if (m_srv) { m_srv->Release(); m_srv = nullptr; }
-	if (m_tex) { m_tex->Release(); m_tex = nullptr; }
-	if (!dev) return false;
-	const bool isRT = (m_usage & D3DUSAGE_RENDERTARGET) != 0;
-	const FormatInfo fi = GetFormatInfo(m_fmt, isRT, m_edge, m_edge);
-	D3D11_TEXTURE2D_DESC td{};
-	td.Width      = (std::max)(1u, m_edge);
-	td.Height     = (std::max)(1u, m_edge);
-	td.MipLevels  = (std::max)(1u, m_levels);
-	td.ArraySize  = 6u;
-	td.Format     = fi.texFmt;
-	td.SampleDesc = { 1u, 0u };
-	td.Usage      = D3D11_USAGE_DEFAULT;
-	td.BindFlags  = D3D11_BIND_SHADER_RESOURCE | ((isRT || m_autoGenMips) ? D3D11_BIND_RENDER_TARGET : 0u);
-	td.MiscFlags  = D3D11_RESOURCE_MISC_TEXTURECUBE | (m_autoGenMips ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0u);
-	ID3D11Texture2D *newTex = nullptr;
-	if (FAILED(dev->CreateTexture2D(&td, nullptr, &newTex)) || !newTex) return false;
-	D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
-	sd.Format = fi.srvFmt; sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE; sd.TextureCube.MipLevels = td.MipLevels;
-	ID3D11ShaderResourceView *newSrv = nullptr;
-	if (FAILED(dev->CreateShaderResourceView(newTex, &sd, &newSrv)) || !newSrv) {
-		newTex->Release(); return false;
-	}
-	if (ctx) {
-		std::vector<uint8_t> convTmp;
-		bool restoredBaseLevel = false;
-		for (UINT i = 0; i < m_surfs.size(); ++i) {
-			auto *surface = m_surfs[i];
-			if (!surface || surface->CpuBuf().empty()) continue;
-			RestoreFromCpu(ctx, newTex, i, *surface, fi, convTmp);
-			restoredBaseLevel |= i % td.MipLevels == 0u;
-		}
-		if (m_autoGenMips && td.MipLevels > 1u && restoredBaseLevel)
-			ctx->GenerateMips(newSrv);
-	}
-	for (UINT i = 0; i < m_surfs.size(); ++i) {
-		D11Surface9 *s = m_surfs[i];
-		if (!s) continue;
-		ID3D11RenderTargetView *rtv = (isRT && m_dev) ? m_dev->CreateLevelRtv(newTex, m_fmt, i) : nullptr;
-		s->ResetDeviceViews(newTex, rtv, nullptr, newSrv);
-		if (rtv) rtv->Release();
-	}
-	m_tex = newTex; m_srv = newSrv;
-	return true;
-}
-void D11CubeTexture9::AddRefPrivate()  { m_refs.AddRefPrivate(); }
-void D11CubeTexture9::ReleasePrivate() { if (m_refs.ReleasePrivate()) delete this; }
-
-HRESULT STDMETHODCALLTYPE D11CubeTexture9::GetDevice(IDirect3DDevice9 **pp)
-{
-	if (!pp) return D3DERR_INVALIDCALL;
-	*pp = m_dev;
-	if (m_dev) m_dev->AddRef();
-	return D3D_OK;
-}
-
-void D11CubeTexture9::GenerateMipSubLevels()
-{
-	if (m_dev && m_srv && m_autoGenMips)
-		m_dev->RecordGenerateMips(this, m_srv);
-}
-
-HRESULT STDMETHODCALLTYPE D11CubeTexture9::GetLevelDesc(UINT Level, D3DSURFACE_DESC *pDesc)
-{
-	if (Level >= m_levels || !pDesc) return D3DERR_INVALIDCALL;
-	return m_surfs[Level]->GetDesc(pDesc);
-}
-
-HRESULT STDMETHODCALLTYPE D11CubeTexture9::GetCubeMapSurface(D3DCUBEMAP_FACES Face, UINT Level, IDirect3DSurface9 **pp)
-{
-	D11Surface9 *s = pp ? AccessibleSurface(Face, Level) : nullptr;
-	if (!s) return D3DERR_INVALIDCALL;
-	*pp = s;
-	s->AddRef();
-	return D3D_OK;
-}
-
-HRESULT STDMETHODCALLTYPE D11CubeTexture9::LockRect(D3DCUBEMAP_FACES Face, UINT Level, D3DLOCKED_RECT *pLockedRect, CONST RECT *pRect, DWORD Flags)
-{
-	D11Surface9 *s = AccessibleSurface(Face, Level);
-	return s ? s->LockRect(pLockedRect, pRect, Flags) : D3DERR_INVALIDCALL;
-}
-
-HRESULT STDMETHODCALLTYPE D11CubeTexture9::UnlockRect(D3DCUBEMAP_FACES Face, UINT Level)
-{
-	D11Surface9 *s = AccessibleSurface(Face, Level);
-	return s ? s->UnlockRect() : D3DERR_INVALIDCALL;
 }
 
 } // namespace mc::gfx

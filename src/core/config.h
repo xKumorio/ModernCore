@@ -10,6 +10,7 @@ struct Config {
 	bool     enabled              = true;
 	bool     allowTearing         = true;
 	bool     asyncPresent         = true;
+	bool     gpuPace              = true;  // Hold the RenderThread until the GPU finishes earlier frames (0 = never wait: uncapped FPS, ~1-2 frames more latency)
 	bool     borderless           = false;
 	bool     exclusiveFullscreen  = false; // True Exclusive Fullscreen (SetFullscreenState(TRUE); /mc fse)
 	bool     fontAtlas            = true;
@@ -24,6 +25,7 @@ struct Config {
 	bool     decoupledTick        = true;
 	bool     rawInput1000Hz       = true;  // Passive RawInput 1000-8000 Hz observer + LMB/RMB/+C click latching
 	bool     cameraInterp         = true;  // True 3D GPU Reprojection: 0.0ms RawInput camera + GPU Sub-Tick Motion (ON by default; /mc cam)
+	bool     cameraPoseDelay      = true;  // Camera glides from the previous pose over a Sim tick; 0 = newest pose, no lag (/mc ab delay, not saved)
 	bool     worldMips            = true;  // mips for buildings drawn outside the retained path (/mc ab mip, not saved)
 	bool     worldTextGpu         = true;  // M5 Tier-2 GPU 3D labels + parallel LOS
 	bool     refPoolFix           = true;  // Dynamic CReferences pool expansion + sliced prune (up to -30% CPU in crowds)
@@ -34,6 +36,7 @@ struct Config {
 	bool     arizonaHdr           = true;  // Arizona RP ONLY: 1 = as set in the client, 0 = hold its HDR exposure off (/mc hdr)
 	bool     replayKeepTargets    = true;  // In-between frames leave finished off-screen targets alone, 0 = draw all of them again (/mc keep)
 	bool     arizonaCpuOpt        = true;  // Arizona RP ONLY: MinGW SJLJ TEB TLS fast-path + main-thread WinAPI caches
+	bool     textureBackup        = false; // Page-file copies of textures for TDR recovery from the start of the session
 	static constexpr uint8_t kMaxHudToggleKeys = 3u;
 	bool     hudEnabled           = true;  // M6 Telemetry HUD (HudToggleKey / /mc hud)
 	uint32_t hudToggleVk          = 0x7Bu; // VK_F12 default (primary/last key of combo; 0 = disabled)
@@ -49,7 +52,8 @@ struct Config {
 	uint32_t autoDumpFrame        = 0;     // optional INI developer key: auto-trigger 1-frame dump at frame N
 	bool     logEnabled           = true;
 	bool     startupDiagnostics   = false;
-	bool     telemetry            = true;  // Anonymous crashes, FPS & 3-min background diagnostics (0 = completely off)
+	bool     fullLog              = false; // Every tick, frame, resource and window event appended to ModernCore.log (/mc log)
+	bool     telemetry            = true;  // Anonymous crashes, FPS & 3-min background diagnostics (0 = automatic reports off; manual /mc debug still sends)
 	uint8_t  language             = 0u;    // 0 = Russian (default), 1 = English, 2 = Chinese
 };
 
@@ -88,18 +92,31 @@ void SetHudToggleCombo(const uint32_t *vks, uint8_t count);
 
 // True only when decoupled sub-tick interpolation / 3D reprojection is actually active
 // (CameraInterp enabled, SimHz > 0, and Render FPS cap is uncapped or above SimHz).
+inline constexpr bool IsSubTickInterpActive(uint32_t simHz, uint32_t capFps, bool cameraInterp) noexcept
+{
+	return cameraInterp && simHz != 0u && (capFps == 0u || capFps > simHz);
+}
+
 inline bool IsSubTickInterpActive()
 {
-	if (!g_cfg.cameraInterp || g_cfg.simHz == 0u)
-		return false;
-	const uint32_t cap = GetMaxFps();
-	return (cap == 0u || cap > g_cfg.simHz);
+	return IsSubTickInterpActive(g_cfg.simHz, GetMaxFps(), g_cfg.cameraInterp);
 }
 
 // Camera hooks serve both features, so turning raw input off must not drop them for camera interpolation.
 inline bool WantsCameraHooks(const Config &cfg)
 {
 	return cfg.cameraInterp || cfg.rawInput1000Hz;
+}
+
+// Resolves effective SimHz before ComputeSimPacing:
+// - Normal SA-MP: CameraInterp=0 with cap <= simHz drops SimHz to 0 (true 1:1 FPS lockstep).
+// - Amazing Online (#243): never unpace SimHz above user's cap when CameraInterp=0 (avoids breaching 200 FPS ceiling).
+inline constexpr uint32_t ResolveEffectiveSimHz(uint32_t simHz, uint32_t capFps,
+                                                bool cameraInterp, bool hasAmazing) noexcept
+{
+	if (simHz == 0u) return 0u;
+	if (cameraInterp || (capFps > 0u && simHz > capFps) || hasAmazing) return simHz;
+	return 0u;
 }
 
 // Resolves Sim-to-Render pacing:

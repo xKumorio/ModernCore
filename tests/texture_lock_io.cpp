@@ -151,6 +151,20 @@ bool TestRasterCopy(ID3D11Device *warp, ID3D11DeviceContext *ctx, const std::vec
 	calls[28] ^= 1;
 	env.hasSAMPFUNCS = false;
 	gated &= !resolve();
+	// #240/#258: Generic bounded stack scan recognizes wrapped GetRenderTargetData from any hook (e.g. arizona.asi/core.asi).
+	uintptr_t wrappedStack[64]{};
+	wrappedStack[0] = module + 0x12345u;
+	wrappedStack[18] = caller;
+	wrappedStack[19] = uintptr_t(dev);
+	wrappedStack[20] = uintptr_t(src);
+	wrappedStack[21] = uintptr_t(dst);
+	auto scanRead = [&](const void *site, void *out, size_t size) {
+		if (site == wrappedStack && size <= sizeof(wrappedStack)) { memcpy(out, site, size); return true; }
+		return read(site, out, size);
+	};
+	gated &= (mc::ScannedRasterRead(uintptr_t(wrappedStack), uintptr_t(src), uintptr_t(dst), env, scanRead) == caller);
+	wrappedStack[20] = uintptr_t(dst);
+	gated &= (mc::ScannedRasterRead(uintptr_t(wrappedStack), uintptr_t(src), uintptr_t(dst), env, scanRead) == 0);
 	const HRESULT hr = (dev->*Copy::value)(src, dst, origin);
 	SetEvent(wake);
 	renderer.join();

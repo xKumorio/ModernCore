@@ -190,7 +190,7 @@ struct ShaderCase {
 	const char *profile;
 };
 
-void RunSuite1_Shaders(ID3D11Device *dev, std::string &outFfpVsSrc, std::string &outHbaoSrc, std::string &outHbaoMsSrc)
+void RunSuite1_Shaders(ID3D11Device *dev, std::string &outFfpVsSrc, std::string &outHbaoSrc, std::string &outHbaoPostSrc, std::string &outHbaoMsSrc)
 {
 	printf("\n======================================================================\n");
 	printf("[SUITE 1] REAL MODERNCORE HLSL COLD-START COMPILE AUDIT\n");
@@ -208,16 +208,18 @@ void RunSuite1_Shaders(ID3D11Device *dev, std::string &outFfpVsSrc, std::string 
 	std::string retP1B = ExtractHlslBlock(retFile, "kRetainedHlslPart1B");
 	std::string retP2  = ExtractHlslBlock(retFile, "kRetainedHlslPart2");
 	std::string retAll = retP1A + "\n" + retP1B + "\n" + retP2;
-	std::string hbao = ExtractHlslBlock(hbaoFile, "kHbaoHlsl");
-	std::string hbaoMs = ExtractHlslBlock(hbaoFile, "kHbaoMsHlsl");
+	std::string hbao     = ExtractHlslBlock(hbaoFile, "kHbaoHlsl");
+	std::string hbaoPost = ExtractHlslBlock(hbaoFile, "kHbaoPostHlsl");
+	std::string hbaoMs   = ExtractHlslBlock(hbaoFile, "kHbaoMsHlsl");
 
-	outFfpVsSrc  = ffpVs;
-	outHbaoSrc   = hbao;
-	outHbaoMsSrc = hbaoMs;
+	outFfpVsSrc    = ffpVs;
+	outHbaoSrc     = hbao;
+	outHbaoPostSrc = hbaoPost;
+	outHbaoMsSrc   = hbaoMs;
 
 	Check(!ffpVs.empty() && !ffpPs.empty(), "Extracted FFP VS/PS HLSL from d3d11_shaders.cpp");
 	Check(!retP1A.empty() && !retP1B.empty() && !retP2.empty(), "Extracted Retained HLSL from retained_shaders.cpp");
-	Check(!hbao.empty() && !hbaoMs.empty(), "Extracted HBAO+ & HBAO+ MSAA HLSL from hbao_pass.cpp");
+	Check(!hbao.empty() && !hbaoPost.empty() && !hbaoMs.empty(), "Extracted Compute GTAO & MSAA HLSL from hbao_pass.cpp");
 
 	std::vector<ShaderCase> cases = {
 		{ "VsFfp3D", ffpVs, "VsFfp3D", "vs_5_0" },
@@ -250,16 +252,12 @@ void RunSuite1_Shaders(ID3D11Device *dev, std::string &outFfpVsSrc, std::string 
 		{ "CsCullSuperBuckets", retAll, "CsCullSuperBuckets", "cs_5_0" },
 		{ "CsPackMergedRefs", retAll, "CsPackMergedRefs", "cs_5_0" },
 		{ "CsPackStaticRefs", retAll, "CsPackStaticRefs", "cs_5_0" },
-		{ "HbaoVsFull", hbao, "VsFull", "vs_4_0" },
-		{ "HbaoPsLinZ", hbao, "PsLinZ", "ps_4_0" },
-		{ "HbaoPsDownZ", hbao, "PsDownZ", "ps_4_0" },
-		{ "HbaoPsHbaoMed", hbao, "PsHbaoMed", "ps_4_0" },
-		{ "HbaoPsHbaoHi", hbao, "PsHbaoHi", "ps_4_0" },
-		{ "HbaoPsBlur", hbao, "PsBlur", "ps_4_0" },
-		{ "HbaoPsBlurApply", hbao, "PsBlurApply", "ps_4_0" },
-		{ "HbaoPsApply", hbao, "PsApply", "ps_4_0" },
-		{ "HbaoPsLinZMs", hbaoMs, "PsLinZMs", "ps_4_1" },
-		{ "HbaoPsApplyMs", hbaoMs, "PsApplyMs", "ps_4_1" },
+		{ "HbaoVsFull",             hbaoPost, "VsFull",             "vs_5_0" },
+		{ "HbaoCsPrefilterDepth",   hbao,     "CsPrefilterDepth",   "cs_5_0" },
+		{ "HbaoCsPrefilterDepthMs", hbaoMs,   "CsPrefilterDepthMs", "cs_5_0" },
+		{ "HbaoCsGtao",             hbao,     "CsGtao",             "cs_5_0" },
+		{ "HbaoCsDenoise",          hbaoPost, "CsDenoise",          "cs_5_0" },
+		{ "HbaoPsApply",            hbaoPost, "PsApply",            "ps_5_0" },
 	};
 
 	struct Res { std::string name; double ms; size_t dxbc; int warns; };
@@ -698,7 +696,7 @@ void RunSuite3_CefUploadAndLockRect(ID3D11Device *dev, ID3D11DeviceContext *ctx,
 // =============================================================================
 // SUITE 4: Real GPU MSAA 1x/2x/4x/8x + HBAO+ MSAA + StretchRect Stress
 // =============================================================================
-void RunSuite4_MsaaAndHbao(ID3D11Device *dev, ID3D11DeviceContext *ctx, const std::string &hbaoSrc, const std::string &hbaoMsSrc)
+void RunSuite4_MsaaAndHbao(ID3D11Device *dev, ID3D11DeviceContext *ctx, const std::string &hbaoSrc, const std::string &hbaoPostSrc, const std::string &hbaoMsSrc)
 {
 	printf("\n======================================================================\n");
 	printf("[SUITE 4] REAL GPU MSAA 1x/2x/4x/8x + HBAO+ MSAA + STRETCHRECT (1080p)\n");
@@ -726,45 +724,63 @@ void RunSuite4_MsaaAndHbao(ID3D11Device *dev, ID3D11DeviceContext *ctx, const st
 	dev->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &sps);
 	vsb->Release(); psb->Release();
 
-	// Compile real HBAO+ VsFull, PsLinZ, PsLinZMs, PsApply, PsApplyMs
-	auto compVs = [&](const char *e, const char *p) {
-		ID3DBlob *b = nullptr; D3DCompile(hbaoSrc.data(), hbaoSrc.size(), e, nullptr, nullptr, e, p, 0, 0, &b, nullptr);
+	// Compile real Compute GTAO prefilter + composite shaders
+	auto compVs = [&](const std::string &src, const char *e, const char *p) {
+		ID3DBlob *b = nullptr; D3DCompile(src.data(), src.size(), e, nullptr, nullptr, e, p, 0, 0, &b, nullptr);
 		ID3D11VertexShader *s = nullptr; if (b) { dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &s); b->Release(); } return s;
 	};
 	auto compPs = [&](const std::string &src, const char *e, const char *p) {
 		ID3DBlob *b = nullptr; D3DCompile(src.data(), src.size(), e, nullptr, nullptr, e, p, 0, 0, &b, nullptr);
 		ID3D11PixelShader *s = nullptr; if (b) { dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &s); b->Release(); } return s;
 	};
-	ID3D11VertexShader *hVs = compVs("VsFull", "vs_4_0");
-	ID3D11PixelShader *hLin1 = compPs(hbaoSrc, "PsLinZ", "ps_4_0"), *hLinMs = compPs(hbaoMsSrc, "PsLinZMs", "ps_4_1");
-	ID3D11PixelShader *hApp1 = compPs(hbaoSrc, "PsApply", "ps_4_0"), *hAppMs = compPs(hbaoMsSrc, "PsApplyMs", "ps_4_1");
-	Check(hVs && hLin1 && hLinMs && hApp1 && hAppMs, "All HBAO+ 1x & MSAA shaders created on RTX");
-	if (!svs || !sps || !hVs || !hLin1 || !hLinMs || !hApp1 || !hAppMs) return;
+	auto compCs = [&](const std::string &src, const char *e, const char *p) {
+		ID3DBlob *b = nullptr; D3DCompile(src.data(), src.size(), e, nullptr, nullptr, e, p, 0, 0, &b, nullptr);
+		ID3D11ComputeShader *s = nullptr; if (b) { dev->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &s); b->Release(); } return s;
+	};
+	ID3D11VertexShader *hVs = compVs(hbaoPostSrc, "VsFull", "vs_5_0");
+	ID3D11ComputeShader *hPf1 = compCs(hbaoSrc, "CsPrefilterDepth", "cs_5_0");
+	ID3D11ComputeShader *hPfMs = compCs(hbaoMsSrc, "CsPrefilterDepthMs", "cs_5_0");
+	ID3D11PixelShader *hApp = compPs(hbaoPostSrc, "PsApply", "ps_5_0");
+	Check(hVs && hPf1 && hPfMs && hApp, "All Compute GTAO 1x & MSAA shaders created on RTX");
+	if (!svs || !sps || !hVs || !hPf1 || !hPfMs || !hApp) return;
 
-	struct HbaoCb { float p[16]; };
-	HbaoCb hcb{}; hcb.p[0] = 1.0f / 1920.0f; hcb.p[1] = 1.0f / 1080.0f; hcb.p[2] = 0.9f; hcb.p[3] = 300.0f;
-	hcb.p[4] = 1.0f; hcb.p[5] = 0.8f; hcb.p[6] = 1.2f; hcb.p[7] = 1.0f;
+	const UINT W = 1920, H = 1080;
+	struct BenchHbaoCb {
+		float invProjXY[2]; float projOffsetXY[2]; float revZParams[2];
+		float aoSize[2]; float invAoSize[2]; float fullSize[2]; float invFullSize[2];
+		uint32_t fullSizeU[2]; uint32_t aoSizeU[2];
+		float radiusMeters; float aoPower; float aoFloor; float maxRadFrac;
+		float fadeStart; float fadeEnd; float isHalfRes; float pad0[3];
+	};
+	BenchHbaoCb hcb{};
+	hcb.invProjXY[0] = 1.0f; hcb.invProjXY[1] = 1.0f;
+	hcb.revZParams[0] = 0.35f; hcb.revZParams[1] = 0.00035f;
+	hcb.aoSize[0] = float(W / 2); hcb.aoSize[1] = float(H / 2);
+	hcb.invAoSize[0] = 2.0f / float(W); hcb.invAoSize[1] = 2.0f / float(H);
+	hcb.fullSize[0] = float(W); hcb.fullSize[1] = float(H);
+	hcb.invFullSize[0] = 1.0f / float(W); hcb.invFullSize[1] = 1.0f / float(H);
+	hcb.fullSizeU[0] = W; hcb.fullSizeU[1] = H;
+	hcb.aoSizeU[0] = W / 2; hcb.aoSizeU[1] = H / 2;
+	hcb.fadeStart = 70.0f; hcb.fadeEnd = 150.0f; hcb.isHalfRes = 1.0f;
 	D3D11_BUFFER_DESC cbd{ sizeof(hcb), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
 	D3D11_SUBRESOURCE_DATA csd{ &hcb, 0, 0 };
 	ID3D11Buffer *cbHbao = nullptr; dev->CreateBuffer(&cbd, &csd, &cbHbao);
-
-	D3D11_SAMPLER_DESC smd{}; smd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; smd.AddressU = smd.AddressV = smd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-	ID3D11SamplerState *smp = nullptr; dev->CreateSamplerState(&smd, &smp);
 
 	D3D11_DEPTH_STENCIL_DESC dsd{}; dsd.DepthEnable = TRUE; dsd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL; dsd.DepthFunc = D3D11_COMPARISON_GREATER_EQUAL;
 	ID3D11DepthStencilState *dsOn = nullptr; dev->CreateDepthStencilState(&dsd, &dsOn);
 	dsd.DepthEnable = FALSE; dsd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
 	ID3D11DepthStencilState *dsOff = nullptr; dev->CreateDepthStencilState(&dsd, &dsOff);
 
-	const UINT W = 1920, H = 1080;
 	D3D11_TEXTURE2D_DESC resD{ W, H, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0 };
-	D3D11_TEXTURE2D_DESC aoD{ W / 2, H / 2, 1, 1, DXGI_FORMAT_R16G16_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0 };
-	ID3D11Texture2D *resTex = nullptr, *aoTex = nullptr;
-	ID3D11RenderTargetView *aoRtv = nullptr; ID3D11ShaderResourceView *aoSrv = nullptr;
+	D3D11_TEXTURE2D_DESC linD{ W, H, 4, 1, DXGI_FORMAT_R32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0, 0 };
+	ID3D11Texture2D *resTex = nullptr, *linTex = nullptr;
+	ID3D11UnorderedAccessView *linUav[4]{};
 	dev->CreateTexture2D(&resD, nullptr, &resTex);
-	dev->CreateTexture2D(&aoD, nullptr, &aoTex);
-	dev->CreateRenderTargetView(aoTex, nullptr, &aoRtv);
-	dev->CreateShaderResourceView(aoTex, nullptr, &aoSrv);
+	dev->CreateTexture2D(&linD, nullptr, &linTex);
+	for (UINT m = 0; m < 4; ++m) {
+		D3D11_UNORDERED_ACCESS_VIEW_DESC ud{}; ud.Format = DXGI_FORMAT_R32_FLOAT; ud.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D; ud.Texture2D.MipSlice = m;
+		dev->CreateUnorderedAccessView(linTex, &ud, &linUav[m]);
+	}
 
 	const UINT samples[4] = { 1, 2, 4, 8 };
 	for (UINT sc : samples) {
@@ -792,14 +808,15 @@ void RunSuite4_MsaaAndHbao(ID3D11Device *dev, ID3D11DeviceContext *ctx, const st
 		GpuTimer gt; gt.Init(dev, ctx);
 		const int N = 200;
 		D3D11_VIEWPORT vpFull{ 0, 0, static_cast<float>(W), static_cast<float>(H), 0, 1 };
-		D3D11_VIEWPORT vpHalf{ 0, 0, static_cast<float>(W / 2), static_cast<float>(H / 2), 0, 1 };
 		float blk[4] = { 0, 0, 0, 1 };
+		ID3D11ShaderResourceView *nullSrv = nullptr;
+		ID3D11UnorderedAccessView *nullUavs[4]{};
 
 		// Warmup
 		ctx->OMSetRenderTargets(1, &cRtv, dDsv); ctx->RSSetViewports(1, &vpFull); ctx->RSSetState(rs);
 		ctx->OMSetDepthStencilState(dsOn, 0); ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 		ctx->VSSetShader(svs, nullptr, 0); ctx->PSSetShader(sps, nullptr, 0);
-		ctx->DrawInstanced(3 * 80, 2500, 0, 0); // 200,000 tris/frame!
+		ctx->DrawInstanced(3 * 80, 2500, 0, 0);
 
 		gt.Begin();
 		for (int i = 0; i < N; ++i) {
@@ -811,20 +828,17 @@ void RunSuite4_MsaaAndHbao(ID3D11Device *dev, ID3D11DeviceContext *ctx, const st
 			ctx->VSSetShader(svs, nullptr, 0); ctx->PSSetShader(sps, nullptr, 0);
 			ctx->DrawInstanced(3 * 80, 2500, 0, 0); // 200,000 tris
 
-			// HBAO+ LinearizeZ (1x or MSAA)
-			ctx->OMSetRenderTargets(1, &aoRtv, nullptr);
-			ctx->RSSetViewports(1, &vpHalf);
-			ctx->OMSetDepthStencilState(dsOff, 0);
-			ctx->VSSetShader(hVs, nullptr, 0);
-			ctx->PSSetShader((sc > 1) ? hLinMs : hLin1, nullptr, 0);
-			ctx->PSSetConstantBuffers(0, 1, &cbHbao);
-			ctx->PSSetShaderResources(0, 1, &dSrv);
-			ctx->PSSetSamplers(0, 1, &smp);
-			ctx->Draw(3, 0);
+			// Compute GTAO 4-mip Linear-Z Prefilter (1x or MSAA nearest resolve)
+			ctx->OMSetRenderTargets(0, nullptr, nullptr);
+			ctx->CSSetShader((sc > 1) ? hPfMs : hPf1, nullptr, 0);
+			ctx->CSSetConstantBuffers(0, 1, &cbHbao);
+			ctx->CSSetShaderResources(0, 1, &dSrv);
+			ctx->CSSetUnorderedAccessViews(0, 4, linUav, nullptr);
+			ctx->Dispatch((W + 15u) / 16u, (H + 15u) / 16u, 1u);
+			ctx->CSSetUnorderedAccessViews(0, 4, nullUavs, nullptr);
+			ctx->CSSetShaderResources(0, 1, &nullSrv);
 
 			// Resolve MSAA -> 1x backbuffer (exact PresentBackbuffer path)
-			ID3D11ShaderResourceView *nullSrv = nullptr;
-			ctx->PSSetShaderResources(0, 1, &nullSrv);
 			if (sc > 1) ctx->ResolveSubresource(resTex, 0, cTex, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
 			else        ctx->CopyResource(resTex, cTex);
 		}
@@ -835,9 +849,10 @@ void RunSuite4_MsaaAndHbao(ID3D11Device *dev, ID3D11DeviceContext *ctx, const st
 
 		gt.Release(); rs->Release(); dSrv->Release(); dDsv->Release(); cRtv->Release(); dTex->Release(); cTex->Release();
 	}
-	aoSrv->Release(); aoRtv->Release(); aoTex->Release(); resTex->Release();
-	dsOn->Release(); dsOff->Release(); smp->Release(); cbHbao->Release();
-	hVs->Release(); hLin1->Release(); hLinMs->Release(); hApp1->Release(); hAppMs->Release();
+	for (UINT m = 0; m < 4; ++m) if (linUav[m]) linUav[m]->Release();
+	linTex->Release(); resTex->Release();
+	dsOn->Release(); dsOff->Release(); cbHbao->Release();
+	hVs->Release(); hPf1->Release(); hPfMs->Release(); hApp->Release();
 	svs->Release(); sps->Release();
 }
 
@@ -1257,11 +1272,11 @@ int main()
 	       thFeat.DriverCommandLists ? 1 : 0, thFeat.DriverConcurrentCreates ? 1 : 0,
 	       optFeat.CopyWithOverlap ? 1 : 0, optFeat.MapNoOverwriteOnDynamicConstantBuffer ? 1 : 0);
 
-	std::string ffpVsSrc, hbaoSrc, hbaoMsSrc;
-	RunSuite1_Shaders(dev, ffpVsSrc, hbaoSrc, hbaoMsSrc);
+	std::string ffpVsSrc, hbaoSrc, hbaoPostSrc, hbaoMsSrc;
+	RunSuite1_Shaders(dev, ffpVsSrc, hbaoSrc, hbaoPostSrc, hbaoMsSrc);
 	RunSuite2_VsFfpRhwGpuProof(dev, ctx, ffpVsSrc);
 	RunSuite3_CefUploadAndLockRect(dev, ctx, ctx1, optFeat.DiscardAPIsSeenByDriver != FALSE);
-	RunSuite4_MsaaAndHbao(dev, ctx, hbaoSrc, hbaoMsSrc);
+	RunSuite4_MsaaAndHbao(dev, ctx, hbaoSrc, hbaoPostSrc, hbaoMsSrc);
 	RunSuite5_DrawSubmissionWar(dev, ctx, thFeat.DriverCommandLists != FALSE);
 	RunSuite6_MillionIterFuzzer();
 	RunSuite7_CpuHotPaths();

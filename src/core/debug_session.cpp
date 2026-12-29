@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "debug_session.h"
+#include "core/version.h"
 #include "debug_cpu_profiler.h"
 #include "debug_latency.h"
 #include "debug_jitter.h"
@@ -369,7 +370,7 @@ DWORD WINAPI FinalizeSessionWorkerProc(LPVOID param)
 
 	out += "================================================================================\n";
 	_snprintf_s(line, sizeof(line), _TRUNCATE,
-	            "ModernCore 1.4 beta Forensic Debug Session (%.2fs / target %us) | Build %s %s\n",
+	            MC_VERSION_TITLE " Forensic Debug Session (%.2fs / target %us) | Build %s %s\n",
 	            durSec, snap.targetSec, __DATE__, __TIME__);
 	out += line;
 	out += MC_BUILD_LINE "\n";

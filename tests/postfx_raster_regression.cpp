@@ -48,6 +48,15 @@ int main()
 	const auto again = ApplyPostFxRaster(next, 2560, 1440, [&] { ++rebuilds; return Size{4096, 2048}; });
 	Check(again == Result::kRebuilt && rebuilds == 4, "A second reset must validate its own camera extent");
 
+	// Issue #351: Arizona/SilentPatch startup can leave pRasterFrontBuffer stuck at 2x2 while copying 1366x768.
+	const auto tiny = DecidePostFxRaster(1366, 768, 1366, 768, 2, 2);
+	Check(tiny == Action::kRebuild, "2x2 PostFx raster on 1366x768 must be rebuilt");
+	const auto rebuiltTiny = ApplyPostFxRaster(tiny, 1366, 768, [&] { ++rebuilds; return Size{2048, 1024}; });
+	Check(rebuiltTiny == Result::kRebuilt && rebuilds == 5, "2x2 PostFx raster rebuilds to 2048x1024");
+	Check(mc::sim::IsUndersizedMainCopyStretch(2u, 2u, 1366, 768), "1366x768 copy into 2x2 target triggers PostFx sync");
+	Check(!mc::sim::IsUndersizedMainCopyStretch(2048u, 1024u, 1366, 768), "2048x1024 copy target covers 1366x768");
+	Check(!mc::sim::IsUndersizedMainCopyStretch(640u, 360u, 640, 360), "Intentional 640x360 bloom downsample must not trigger");
+
 	if (g_fails == 0) {
 		printf("[PASS] postfx_raster_regression: color filter copy follows the video mode\n");
 		return 0;

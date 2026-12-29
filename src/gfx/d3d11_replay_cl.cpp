@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_cmd_stream.h"
+#include "rhw_reproj_policy.h"
 #include "d3d_util.h"
 #include "../core/local_live_pose_iface.h"
 #include "../input/camera_1000hz.h"
@@ -171,6 +172,7 @@ void D3D11Executor::Shutdown()
 {
 	m_dynBufStats.clear();
 	m_owedUploads.clear();
+	m_deviceLostHr = S_OK;
 	ShutdownReplayCl();
 	ReleaseTexUploadStaging();
 	ReleaseSmallOffSnaps();
@@ -190,7 +192,7 @@ void D3D11Executor::Shutdown()
 
 	auto rel = [](auto *&p) { if (p) { p->Release(); p = nullptr; } };
 	rel(m_cbVsFrame); rel(m_cbVsDraw); rel(m_cbVsTex); rel(m_cbPsFfp);
-	rel(m_cbShaderVs); rel(m_cbShaderPs); rel(m_cbVsMeta); rel(m_cbPsMeta); rel(m_cbPsFog); rel(m_cbPsFogOff); rel(m_cbRing); rel(m_cbBlitRect); rel(m_cbBlitFullUv);
+	rel(m_cbShaderVs); rel(m_cbShaderPs); rel(m_cbVsMeta); rel(m_cbPsMeta); rel(m_vsIntCb.cb); rel(m_psIntCb.cb); m_vsIntCb = {}; m_psIntCb = {}; rel(m_cbPsFog); rel(m_cbPsFogOff); rel(m_cbRing); rel(m_cbBlitRect); rel(m_cbBlitFullUv);
 	rel(m_upVb); rel(m_upIb); rel(m_fanIb); rel(m_dummyVb);
 	rel(m_blitSmp); rel(m_blitPointSmp); rel(m_blitBlend); rel(m_clearNoColor); rel(m_cursorBlend);
 	rel(m_hudCompBlend); rel(m_cfFoldBlend);
@@ -198,6 +200,7 @@ void D3D11Executor::Shutdown()
 	rel(m_curRtRes); rel(m_ctx1); rel(m_gammaLutSrv); rel(m_gammaLutTex);
 	ReleaseHudLayers();
 	ReleaseSimColorSnapshots();
+	ReleasePreFrameBufBackups();
 	if (m_retainedReady) { m_retained.Shutdown(); m_retainedReady = false; }
 	m_hbao.Shutdown(); m_world2d.Shutdown();
 	m_worldText.Shutdown();
@@ -236,6 +239,8 @@ void D3D11Executor::InvalidateReplayCache()
 	InvalidateReplayCl();
 	if (m_retainedReady) m_retained.InvalidateCache();
 	ClearBufRecords();
+	for (auto &b : m_preFrameBackups) b.active = false;
+	m_lastSimUnsafeForReplay = false;
 	m_upCache.clear();
 	m_dynPrimCache.clear();
 	m_dynIdxCache.clear();
@@ -245,11 +250,12 @@ void D3D11Executor::InvalidateReplayCache()
 	m_dynIdxReplayCursor  = 0;
 	m_lastCoalesceIdx     = SIZE_MAX;
 	m_canCoalesceDynPrim  = false;
-	m_cbReplayCache.clear(); m_vsReprojUploadedGen = 0u; m_vsReprojMotionId = 0u;
+	m_cbReplayCache.clear(); m_vsReprojUploadedGen = 0u; m_vsReprojMotionId = 0u; m_vsReprojDepthBias = 0.0f; m_vsReprojLiveEnabled = false;
 	m_cbReplayValid       = false;
 	m_cbReplayCursor      = 0;
 	m_cachedMtSeq         = UINT64_MAX;
 	m_cachedMtRtv         = nullptr;
+	m_cachedMtAoActive    = false;
 	m_hudLayers[0].valid  = false;
 	m_hudLayers[1].valid  = false;
 	m_hudCapturing        = false;
@@ -281,7 +287,8 @@ ID3D11Buffer *D3D11Executor::GetImmutableMetaCb(uint32_t a, uint32_t b, uint32_t
 }
 
 void D3D11Executor::UploadVsReprojCb(ID3D11DeviceContext *ctx, ID3D11Buffer *dstCb, const D3DMATRIX &simView, const D3DMATRIX &simProj,
-                                     const D3DMATRIX &liveView, float projScale, const D3DMATRIX *motionMat, uint32_t *outMaps)
+                                     const D3DMATRIX &liveView, float projScale, const D3DMATRIX *motionMat, uint32_t *outMaps,
+                                     float depthBiasF)
 {
 	if (!ctx || !dstCb) return;
 	// RenderThread-only cache of (simVPInv, liveVP) so moving-entity draws reuse Gauss-Jordan inversion!
@@ -333,14 +340,16 @@ void D3D11Executor::UploadVsReprojCb(ID3D11DeviceContext *ctx, ID3D11Buffer *dst
 		if (finiteCb) { cb[16] = 1.0f; cb[17] = simProj._33; cb[18] = simProj._43; }
 		else { const float id[20] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1, 0,0,0,0 }; memcpy(cb, id, sizeof(cb)); }
 	}
+	cb[19] = isfinite(depthBiasF) ? depthBiasF : 0.0f;
 	MapWriteDiscardCl(ctx, dstCb, cb, sizeof(cb), outMaps);
 }
 
 void D3D11Executor::BindCustomVsReproj(bool /*isReplay*/, bool forRhw, uint32_t primCount)
 {
-	if (!m_replayLiveView) {
-		if (m_cbVsReprojIdent && m_boundVsReprojCb != m_cbVsReprojIdent) { m_ctx->VSSetConstantBuffers(3, 1, &m_cbVsReprojIdent); m_boundVsReprojCb = m_cbVsReprojIdent; }
-		return;
+	float depthBiasF = 0.0f;
+	if (!forRhw) {
+		memcpy(&depthBiasF, &m_rs[D3DRS_DEPTHBIAS], 4);
+		if (!isfinite(depthBiasF)) depthBiasF = 0.0f;
 	}
 	const bool isPersp = fabsf(m_proj._34) > 0.5f && fabsf(m_proj._44) < 0.5f;
 	const bool isIdV   = fabsf(m_view._11 - 1.0f) < 1e-4f && fabsf(m_view._22 - 1.0f) < 1e-4f &&
@@ -351,28 +360,43 @@ void D3D11Executor::BindCustomVsReproj(bool /*isReplay*/, bool forRhw, uint32_t 
 	                      (m_fvf == 0x142u || m_fvf == 0x102u) && (!m_curRtRes || m_texRes[0] != m_curRtRes));
 	const bool onMainRt = (!m_execMainRtv || m_curRtv == m_execMainRtv);
 	const bool onMainCamOff = !onMainRt && m_world2d.MatchesMain3DCam(m_curRtW, m_curRtH, m_view, m_proj);
+	const bool hasTrackedMotion = (!forRhw && m_curPassthroughMotionId != 0u && m_retainedReady);
 	const bool want = (m_replayLiveView != nullptr) && (onMainRt || onMainCamOff) && isPersp && !isIdV &&
-	                  (forRhw ? (!m_w2dSuppress && m_radarMode == 0u && ((m_rs[D3DRS_ZENABLE] != 0u && m_rs[D3DRS_ZFUNC] != D3DCMP_ALWAYS) || (m_rs[D3DRS_ALPHABLENDENABLE] != 0u && m_rs[D3DRS_DESTBLEND] == D3DBLEND_ONE))) : (m_curDsv != nullptr && (isRealZTest || isSky3d || onMainCamOff)));
-	ID3D11Buffer *target = want ? m_cbVsReprojLive : m_cbVsReprojIdent;
-	if (want) {
+	                  (forRhw ? ShouldReprojRhwDraw(m_w2dSuppress, m_radarMode, m_sawRhwZMask, m_rs[D3DRS_ZENABLE], m_rs[D3DRS_ZFUNC], m_rs[D3DRS_ALPHABLENDENABLE], m_rs[D3DRS_DESTBLEND])
+	                          : (m_curDsv != nullptr && (isRealZTest || isSky3d || onMainCamOff || hasTrackedMotion)));
+	ID3D11Buffer *target = (want || depthBiasF != 0.0f) ? m_cbVsReprojLive : m_cbVsReprojIdent;
+	if (!want && depthBiasF != 0.0f) {
+		if (m_recordingReplayCl) {
+			FfpVsDrawCB dummy{}; dummy.mWorldInvT1[3] = depthBiasF;
+			target = ResolveReplayClPassMotionSlot(0u, m_view, dummy, 3u);
+			if (!target) return;
+		} else if (m_vsReprojLiveEnabled || m_vsReprojUploadedGen != m_repFrameGen ||
+		           memcmp(&m_vsReprojDepthBias, &depthBiasF, 4u) != 0) {
+			const float cb[20] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1, 0,0,0, depthBiasF };
+			MapWriteDiscardCl(m_ctx, m_cbVsReprojLive, cb, sizeof(cb), &m_curRepMapCnt);
+			m_vsReprojUploadedGen = m_repFrameGen; m_vsReprojMotionId = 0u;
+			m_vsReprojDepthBias = depthBiasF; m_vsReprojLiveEnabled = false;
+		}
+	} else if (want) {
 		const bool hasMot = (!forRhw && m_curPassthroughMotionId != 0u && m_retainedReady);
 		if (m_recordingReplayCl) {
 			if (hasMot) {
-				FfpVsDrawCB dummy{}; dummy.mWorld = m_proj;
+				FfpVsDrawCB dummy{}; dummy.mWorld = m_proj; dummy.mWorldInvT1[3] = depthBiasF;
 				target = ResolveReplayClPassMotionSlot(m_curPassthroughMotionId, m_view, dummy, 1u);
 				if (!target) return;
 			} else {
 				uint32_t camIdx = kMaxClReprojCams;
 				for (uint32_t i = 0u; i < m_clReprojCamCount; ++i) {
 					if (memcmp(&m_clReprojSimView[i], &m_view, sizeof(D3DMATRIX)) == 0 &&
-					    memcmp(&m_clReprojSimProj[i], &m_proj, sizeof(D3DMATRIX)) == 0) {
+					    memcmp(&m_clReprojSimProj[i], &m_proj, sizeof(D3DMATRIX)) == 0 &&
+					    memcmp(&m_clReprojDepthBias[i], &depthBiasF, 4u) == 0) {
 						camIdx = i; break;
 					}
 				}
 				if (camIdx == kMaxClReprojCams) {
 					if (m_clReprojCamCount >= kMaxClReprojCams) { AbortReplayCl("reprojCam"); return; }
 					camIdx = m_clReprojCamCount++;
-					m_clReprojSimView[camIdx] = m_view; m_clReprojSimProj[camIdx] = m_proj;
+					m_clReprojSimView[camIdx] = m_view; m_clReprojSimProj[camIdx] = m_proj; m_clReprojDepthBias[camIdx] = depthBiasF;
 					if (camIdx > 0u && !m_cbVsReprojClSlots[camIdx])
 						m_cbVsReprojClSlots[camIdx] = CreateDynCbCl(m_dev, 80u);
 				}
@@ -381,7 +405,8 @@ void D3D11Executor::BindCustomVsReproj(bool /*isReplay*/, bool forRhw, uint32_t 
 			}
 		} else {
 			const uint32_t effMid = hasMot ? m_curPassthroughMotionId : 0u;
-			if (m_vsReprojUploadedGen != m_repFrameGen || m_vsReprojMotionId != effMid ||
+			if (!m_vsReprojLiveEnabled || m_vsReprojUploadedGen != m_repFrameGen || m_vsReprojMotionId != effMid ||
+			    memcmp(&m_vsReprojDepthBias, &depthBiasF, 4u) != 0 ||
 			    memcmp(&m_vsReprojSimView, &m_view, sizeof(D3DMATRIX)) != 0 || memcmp(&m_vsReprojSimProj, &m_proj, sizeof(D3DMATRIX)) != 0) {
 				GpuMotionDelta md{}; D3DMATRIX mm{}; bool useMm = false;
 				if (effMid != 0u && m_retained.GetMotionDelta(effMid, md)) {
@@ -391,8 +416,9 @@ void D3D11Executor::BindCustomVsReproj(bool /*isReplay*/, bool forRhw, uint32_t 
 						mm = ApplyMotionToWorldMat(id, md, effU); useMm = true;
 					}
 				}
-				UploadVsReprojCb(m_ctx, m_cbVsReprojLive, m_view, m_proj, *m_replayLiveView, m_replayProjScale, useMm ? &mm : nullptr, &m_curRepMapCnt);
-				m_vsReprojUploadedGen = m_repFrameGen; m_vsReprojMotionId = effMid; m_vsReprojSimView = m_view; m_vsReprojSimProj = m_proj;
+				UploadVsReprojCb(m_ctx, m_cbVsReprojLive, m_view, m_proj, *m_replayLiveView, m_replayProjScale, useMm ? &mm : nullptr, &m_curRepMapCnt, depthBiasF);
+				m_vsReprojUploadedGen = m_repFrameGen; m_vsReprojMotionId = effMid; m_vsReprojDepthBias = depthBiasF;
+				m_vsReprojLiveEnabled = true; m_vsReprojSimView = m_view; m_vsReprojSimProj = m_proj;
 			}
 		}
 	}
@@ -661,7 +687,8 @@ ID3D11Buffer *D3D11Executor::ResolveReplayClPassMotionSlot(uint32_t motionId, co
 	for (uint32_t i = 0; i < m_clPassMotionSlotCount; ++i) {
 		const auto &s = m_clPassMotionSlots[i];
 		if (s.kind != kind || s.motionId != motionId || memcmp(&s.rawWorld, &rawWorld, sizeof(D3DMATRIX)) != 0) continue;
-		if (kind == 1u) { if (memcmp(&s.baseDcb.mWorld, &baseDcb.mWorld, sizeof(D3DMATRIX)) == 0) return m_cbPassMotionSlots[i]; continue; }
+		if (kind == 1u) { if (memcmp(&s.baseDcb.mWorld, &baseDcb.mWorld, sizeof(D3DMATRIX)) == 0 && memcmp(&s.baseDcb.mWorldInvT1[3], &baseDcb.mWorldInvT1[3], 4u) == 0) return m_cbPassMotionSlots[i]; continue; }
+		if (kind == 3u) { if (memcmp(&s.baseDcb.mWorldInvT1[3], &baseDcb.mWorldInvT1[3], 4u) == 0) return m_cbPassMotionSlots[i]; continue; }
 		if (kind == 2u && simCamPos && memcmp(s.simCamPos, simCamPos, 12) != 0) continue;
 		if (memcmp(reinterpret_cast<const uint8_t *>(&s.baseDcb) + tailOff, reinterpret_cast<const uint8_t *>(&baseDcb) + tailOff, tailSz) == 0)
 			return m_cbPassMotionSlots[i];
@@ -714,7 +741,7 @@ bool D3D11Executor::UploadReplayClCbs(const D3DMATRIX *liveViewOverride, float p
 	if (m_clReprojCamCount > 0u && liveViewOverride) {
 		for (uint32_t i = 0u; i < m_clReprojCamCount; ++i) {
 			ID3D11Buffer *dstCb = (i == 0u) ? m_cbVsReprojLive : m_cbVsReprojClSlots[i];
-			if (dstCb) UploadVsReprojCb(m_ctx, dstCb, m_clReprojSimView[i], m_clReprojSimProj[i], *liveViewOverride, projScale, nullptr, &outMaps);
+			if (dstCb) UploadVsReprojCb(m_ctx, dstCb, m_clReprojSimView[i], m_clReprojSimProj[i], *liveViewOverride, projScale, nullptr, &outMaps, m_clReprojDepthBias[i]);
 		}
 	}
 	if (m_world2d.HasFrameTags() && liveViewOverride)
@@ -739,6 +766,13 @@ bool D3D11Executor::UploadReplayClCbs(const D3DMATRIX *liveViewOverride, float p
 
 	for (uint32_t i = 0; i < m_clPassMotionSlotCount; ++i) {
 		const auto &s = m_clPassMotionSlots[i];
+		if (s.kind == 3u) {
+			if (firstUpload) {
+				const float cb[20] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1, 0,0,0, s.baseDcb.mWorldInvT1[3] };
+				MapWriteDiscardCl(m_ctx, m_cbPassMotionSlots[i], cb, sizeof(cb), &outMaps);
+			}
+			continue;
+		}
 		if (s.kind == 1u) {
 			if (!liveViewOverride) continue;
 			GpuMotionDelta md{}; D3DMATRIX mm{}; bool useMm = false;
@@ -749,7 +783,7 @@ bool D3D11Executor::UploadReplayClCbs(const D3DMATRIX *liveViewOverride, float p
 					mm = ApplyMotionToWorldMat(id, md, effU); useMm = true;
 				}
 			}
-			UploadVsReprojCb(m_ctx, m_cbPassMotionSlots[i], s.rawWorld, s.baseDcb.mWorld, *liveViewOverride, projScale, useMm ? &mm : nullptr, &outMaps);
+			UploadVsReprojCb(m_ctx, m_cbPassMotionSlots[i], s.rawWorld, s.baseDcb.mWorld, *liveViewOverride, projScale, useMm ? &mm : nullptr, &outMaps, s.baseDcb.mWorldInvT1[3]);
 			continue;
 		}
 		D3DMATRIX effWorld = s.rawWorld;

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "ped_skin_batch.h"
+#include "geometry_cache.h"
 #include "ped_skin_pack.h"
 #include "rw_quat_math.h"
 #include "vertex_alpha.h"
@@ -92,12 +93,22 @@ PedSkinBatcher &PedSkinBatcher::Instance()
 
 PedSkinBatcher::PedSkinBatcher()
 {
-	m_vbFree.push_back({ 0u, mc::gfx::RetainedGpuRenderer::kSkinVbMaxVerts });
-	m_ibFree.push_back({ 0u, mc::gfx::RetainedGpuRenderer::kSkinIbMaxIndices });
+	m_vbFree.push_back({ 0u, m_maxVerts });
+	m_ibFree.push_back({ 0u, m_maxIndices });
 	m_draws.reserve(512);
 	m_jobs.reserve(256);
 	m_snapMats.reserve(8192);
 	m_boneFloat4s.reserve(8192 * 3 * 4);
+}
+
+void PedSkinBatcher::SetCapacity(uint32_t maxVerts, uint32_t maxIndices, uint32_t maxBoneFloat4s)
+{
+	if (maxVerts == 0u || maxIndices == 0u || maxBoneFloat4s == 0u) return;
+	if (m_maxVerts == maxVerts && m_maxIndices == maxIndices && m_maxBoneFloat4s == maxBoneFloat4s) return;
+	m_maxVerts       = maxVerts;
+	m_maxIndices     = maxIndices;
+	m_maxBoneFloat4s = maxBoneFloat4s;
+	ClearCache();
 }
 
 bool PedSkinBatcher::AllocSpan(std::vector<Span> &freeList, uint32_t count, uint32_t &outOffset)
@@ -169,8 +180,8 @@ void PedSkinBatcher::ClearCache()
 	m_frameDeltas.clear();
 	m_framePatchId = UINT64_MAX;
 	m_vbFree.clear(); m_ibFree.clear(); m_vbDeferred.clear(); m_ibDeferred.clear();
-	m_vbFree.push_back({ 0u, mc::gfx::RetainedGpuRenderer::kSkinVbMaxVerts });
-	m_ibFree.push_back({ 0u, mc::gfx::RetainedGpuRenderer::kSkinIbMaxIndices });
+	m_vbFree.push_back({ 0u, m_maxVerts });
+	m_ibFree.push_back({ 0u, m_maxIndices });
 	ResetFrame();
 }
 
@@ -280,7 +291,12 @@ const CachedSkinnedGeometry *PedSkinBatcher::GetOrExtract(mc::gfx::ProxyD3D11Dev
 		}
 	}, &vctx);
 
+	uint32_t maxExpanded = 0u;
+	if (!ComputeBoundedExpandedIndices(*mh, m_maxIndices, maxExpanded))
+		return nullptr;
+
 	m_scratchIndices.clear();
+	m_scratchIndices.reserve(maxExpanded);
 	const rw::RpMesh *rwMeshes = rw::FirstMesh(mh);
 	const bool isStrip = (mh->flags & rw::kRpMeshHeaderTristrip) != 0;
 	const bool isFan   = (mh->flags & rw::kRpMeshHeaderTrifan) != 0;
@@ -411,7 +427,7 @@ bool PedSkinBatcher::CaptureSkinnedAtomic(mc::gfx::ProxyD3D11Device9 *dev, rw::R
 		return false;
 	}
 	// Reserve 2x3 = 6 float4s/bone so curr+prev bone palettes fit cleanly in one batch.
-	if ((m_totalBones + nBones) * 6u > mc::gfx::RetainedGpuRenderer::kMaxBoneFloat4s ||
+	if ((m_totalBones + nBones) * 6u > m_maxBoneFloat4s ||
 	    m_draws.size() + atomic->geometry->mesh->numMeshes > mc::gfx::RetainedGpuRenderer::kMaxDrawsPerBatch) {
 		Flush(dev);
 	}
@@ -500,7 +516,7 @@ bool PedSkinBatcher::CaptureSkinnedAtomic(mc::gfx::ProxyD3D11Device9 *dev, rw::R
 	const bool softPass = IsSkinSoftPass(first, atomic, curFid, rs.alphaRef, rs.alphaFuncLess, rs.zWrite, compatibleBlend);
 	const SkinHardPass next = rs.alphaFuncGreaterEqual && rs.zWrite && compatibleBlend
 		? SkinHardPass{ atomic, curFid, rs.alphaRef + static_cast<uint32_t>(rs.alphaFuncActive) } : SkinHardPass{};
-	if (!rs.zEnable || rs.stencilEnable || (rs.colorWriteMask & 0xFu) != 0xFu || (rs.alphaFuncUnsupported && !softPass)) {
+	if (rs.nonLinearFog || !rs.zEnable || rs.stencilEnable || (rs.colorWriteMask & 0xFu) != 0xFu || (rs.alphaFuncUnsupported && !softPass)) {
 		if (trace) ++trace->poseFallback;
 		m_snapMats.resize(srcMatOff);
 		return false;
@@ -824,7 +840,7 @@ void PedSkinBatcher::Flush(mc::gfx::ProxyD3D11Device9 *dev)
 
 	if (subTick) {
 		const uint64_t curFrame = dev->CurrentFrameId();
-		const uint32_t maxBones = mc::gfx::RetainedGpuRenderer::kMaxBoneFloat4s / 3u;
+		const uint32_t maxBones = m_maxBoneFloat4s / 3u;
 		const uint8_t curBuf = static_cast<uint8_t>(curFrame & 1u);
 		if (m_posesFrameId[curBuf] != curFrame) {
 			m_posesBuf[curBuf].clear();

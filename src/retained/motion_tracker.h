@@ -41,15 +41,23 @@ public:
 	// Seamless Subtick -> origIdle exit handoff: replaces a local entity's 50 ms delta with the exact
 	// displayed 100+ Hz live pose delta and clears stale prev carry before PatchHandoffUPrev runs.
 	void OverrideDeltaForExitHandoff(uint32_t motionId, const float negDeltaPos[3], const float backQuat[4]);
+	// Refreshes current-frame local ped bones after CPed::Render updates RpHAnimHierarchy so attached
+	// weapons/accessories rendered during/after CPed::Render match exact frame-N bone poses (#429).
+	void RefreshLocalPedBones(uint64_t frameId, const LocalBonePose *bones, uint32_t count, int32_t rHandIdx);
 
 	// Resets frame table on device reset.
 	void ResetAll();
 
-	// Resolves nearest moving entity whose velocity aligns with (corDx, corDy, corDz): dot > 0 and |corDelta - vehDelta| < 0.6 m.
+	// Resolves nearest moving entity whose velocity aligns with (corDx, corDy, corDz) (cos >= 0.70, speed-scaled tolerance).
 	uint32_t FindNearestMovingMotionIdByVelocity(float wx, float wy, float wz,
 	                                             float corDx, float corDy, float corDz, float maxDistSq) const;
+	// Checks whether motionId's rigid-body displacement at worldPos aligns with 1-tick (corDx, corDy, corDz) (uPrev-aware).
+	bool MotionIdMatchesVelocityAtPoint(uint32_t motionId, const float worldPos[3],
+	                                    float corDx, float corDy, float corDz) const;
 	// Reads the current-frame negDeltaPos (prevPos - currPos, uPrev carry-patched after PatchHandoffUPrev) for motionId.
 	bool GetDeltaNegPos(uint32_t motionId, float outNegDelta[3]) const;
+	// Reads the exact rigid-body backward displacement (negDeltaPos + backQuat rotation around pivot) at worldPos.
+	bool GetDeltaNegPosAtPoint(uint32_t motionId, const float worldPos[3], float outNegDelta[3]) const;
 
 	// Fast O(1) check for LeafCapture building-pipe atomics: true if frame is tracked or near local ped/vehicle.
 	bool IsFrameTrackedOrNearLocal(const rw::RwFrame *fr, const float pos[3]) const;
@@ -83,8 +91,11 @@ private:
 		float     dispPad         = 0.0f;
 		float     prevNegDelta[3] = {};
 		float     prevBackQuat[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+		float     rawNegDelta[3]  = {};
+		float     rawBackQuat[4]  = { 0.0f, 0.0f, 0.0f, 1.0f };
 		bool      hasPrevDelta    = false;
 		bool      wheelDelegated  = false;
+		bool      softAttachLocal = false;
 		uintptr_t delegatedKey          = 0;
 		uintptr_t attachedPedKey        = 0;
 		uint64_t  vehicleRootFrame      = 0;
@@ -139,17 +150,24 @@ private:
 	rw::RwFrame                     *m_localPlayerRoot   = nullptr;
 	rw::RwFrame                     *m_localWeaponRoot   = nullptr;
 	rw::RwFrame                     *m_localVehRoot      = nullptr;
+	rw::RwFrame                     *m_localTrailerRoot  = nullptr;
 	bool                             m_localVehSnapped   = false; // [SimThread]
 	uint64_t                         m_prevLocalRootFr   = UINT64_MAX;
 	float                            m_prevLocalRootPos[3] = {};
 	float                            m_localRootNegDp[3]   = {};
-	uint32_t                         m_localBoneCnt        = 0;
-	uint32_t                         m_prevLocalBoneCnt    = 0;
-	int32_t                          m_localRHandIdx       = -1;
-	uint64_t                         m_localBonesFrame     = UINT64_MAX;
-	uint64_t                         m_prevLocalBonesFrame = UINT64_MAX;
+	uint32_t                         m_localBoneCnt             = 0;
+	uint32_t                         m_prevLocalBoneCnt         = 0;
+	int32_t                          m_localRHandIdx            = -1;
+	uint64_t                         m_localBonesFrame          = UINT64_MAX;
+	uint64_t                         m_prevLocalBonesFrame      = UINT64_MAX;
 	LocalBonePose                    m_localBones[kMaxLocalLiveBones]{};
 	LocalBonePose                    m_prevLocalBones[kMaxLocalLiveBones]{};
+	uint32_t                         m_preRenderBoneCnt         = 0;
+	uint32_t                         m_prevPreRenderBoneCnt     = 0;
+	uint64_t                         m_preRenderBonesFrame      = UINT64_MAX;
+	uint64_t                         m_prevPreRenderBonesFrame  = UINT64_MAX;
+	LocalBonePose                    m_preRenderBones[kMaxLocalLiveBones]{};
+	LocalBonePose                    m_prevPreRenderBones[kMaxLocalLiveBones]{};
 	VehSnap                          m_vehSnaps[kMaxVehSnaps]{};
 	VehSnap                          m_prevVehSnaps[kMaxVehSnaps]{};
 	uint32_t                         m_vehSnapCnt = 0u, m_prevVehSnapCnt = 0u;
@@ -157,6 +175,7 @@ private:
 	bool                             m_hasLocalPedPos = false, m_hasLocalVehPos = false, m_inResolveVehAttach = false;
 	int64_t                          m_prevFrameQpc   = 0;
 	float                            m_frameMaxDistSq = 144.0f;
+	float                            m_lastPatchU     = 0.0f;
 };
 
 } // namespace mc::retained

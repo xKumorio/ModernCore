@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_device9.h"
+#include "d3d11_formats.h"
 #include "../core/debug_session.h"
 #include "front_buffer.h"
+#include "../sim/postfx_raster.h"
 #include "../core/config.h"
 #include "../core/debug_diag.h"
 #include "../core/log.h"
@@ -34,11 +36,13 @@ bool ProxyD3D11Device9::OnSetRenderTargetOffscreen(D11Surface9 *newRt)
 		                 (newRt->OwnerTex() && (newRt->OwnerTex()->m_mainCmdWriteFrame == fid ||
 		                                        newRt->OwnerTex()->m_mainCmdReadFrame == fid));
 		if (!m_savedMainCmd) {
-			if (!haz && m_curCmd && m_mainColorDirtyThisFrame) {
+			if (!haz && m_curCmd && (m_mainColorDirtyThisFrame || m_curCmd->CmdBytes() > 0u)) {
 				m_savedMainCmd = m_curCmd;
 				m_curCmd       = &m_offscreenCmd;
-				if (!m_offscreenDirty)
+				if (!m_offscreenDirty) {
 					m_offscreenCmd.Reset(0x80000000u | (++m_offscreenSeq));
+					m_offscreenNeedsStaticDrain = false;
+				}
 				EmitTargets();
 				m_needPodSync = true;
 				ReplayAllStateToCmd();
@@ -79,9 +83,10 @@ void ProxyD3D11Device9::FlushOffscreenCmdIfDirty()
 	if (!m_offscreenDirty)
 		return;
 	if (m_offscreenCmd.CmdBytes() > 0u)
-		m_presenter.ExecuteOffscreenCmdSync(m_offscreenCmd, m_mainColor ? m_mainColor->Rtv() : nullptr);
+		m_presenter.ExecuteOffscreenCmdSync(m_offscreenCmd, m_mainColor ? m_mainColor->Rtv() : nullptr, nullptr, nullptr, m_offscreenNeedsStaticDrain);
 	m_offscreenCmd.Reset(0u);
 	m_offscreenDirty = false;
+	m_offscreenNeedsStaticDrain = false;
 }
 
 void ProxyD3D11Device9::AbortOffscreenIsoToMain()
@@ -113,6 +118,7 @@ void ProxyD3D11Device9::AbortOffscreenIsoToMain()
 		m_presenter.ExecuteOffscreenCmdSync(m_offscreenCmd, m_mainColor ? m_mainColor->Rtv() : nullptr);
 	m_offscreenCmd.Reset(0u);
 	m_offscreenDirty = false;
+	m_offscreenNeedsStaticDrain = false;
 	EmitTargets();
 	m_needPodSync = true;
 	ReplayAllStateToCmd();
@@ -131,10 +137,15 @@ void ProxyD3D11Device9::CheckOffscreenDrawHazard(bool usesVb, bool usesIb)
 	for (int i = 0; i < kSamplerCount; ++i) {
 		if (!m_tex[i]) continue;
 		if (tex2dVt && *reinterpret_cast<const void * const *>(m_tex[i]) == tex2dVt) {
-			if (static_cast<D11Texture9 *>(m_tex[i])->m_mainCmdWriteFrame == fid) {
+			auto *tex2d = static_cast<D11Texture9 *>(m_tex[i]);
+			if (tex2d->m_mainCmdWriteFrame == fid) {
 				AbortOffscreenIsoToMain();
 				return;
 			}
+			if (tex2d->HasInflightUploads())
+				m_offscreenNeedsStaticDrain = true;
+		} else {
+			m_offscreenNeedsStaticDrain = true;
 		}
 	}
 	if (usesVb) {
@@ -160,6 +171,7 @@ bool ProxyD3D11Device9::CheckOffscreenStretchRect(D11Surface9 *src, D11Surface9 
 		return false;
 	}
 	if (!m_savedMainCmd && m_offscreenDirty && src && src->m_offCmdWriteFrame == fid && dst != m_mainColor) {
+		if (src->HasInflightUploads()) m_offscreenNeedsStaticDrain = true;
 		if (dst) {
 			dst->MarkGpuWritten();
 			dst->m_offCmdWriteFrame = fid;
@@ -167,9 +179,11 @@ bool ProxyD3D11Device9::CheckOffscreenStretchRect(D11Surface9 *src, D11Surface9 
 		outCmd = &m_offscreenCmd;
 		return true;
 	}
-	if (m_savedMainCmd && src &&
-	    (src->m_mainCmdWriteFrame == fid || (src->OwnerTex() && src->OwnerTex()->m_mainCmdWriteFrame == fid))) {
-		AbortOffscreenIsoToMain();
+	if (m_savedMainCmd && src) {
+		if (src->m_mainCmdWriteFrame == fid || (src->OwnerTex() && src->OwnerTex()->m_mainCmdWriteFrame == fid))
+			AbortOffscreenIsoToMain();
+		else if (src->HasInflightUploads())
+			m_offscreenNeedsStaticDrain = true;
 	}
 	outCmd = &Cmd();
 	return false;
@@ -188,7 +202,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::StretchRect(IDirect3DSurface9 *src,
 HRESULT ProxyD3D11Device9::RecordStretchRect(D11Surface9 *s, const RECT *srcR, D11Surface9 *d, const RECT *dstR,
                                              D3DTEXTUREFILTERTYPE filter, bool once)
 {
-	FlushRetainedIfPending(); FlushRwDirtyStatesIfPending();
+	FlushRetainedIfPending();
 	if (!DrainAsyncUploads()) return D3DERR_OUTOFVIDEOMEMORY;
 	ApiLockGuard lock(&m_apiLock);
 	if (!s || !d || !s->D3DTex() || !d->D3DTex())
@@ -212,6 +226,11 @@ HRESULT ProxyD3D11Device9::RecordStretchRect(D11Surface9 *s, const RECT *srcR, D
 	const LONG sh = srcR ? (srcR->bottom - srcR->top) : static_cast<LONG>(s->Desc().Height);
 	const LONG dw = dstR ? (dstR->right - dstR->left) : static_cast<LONG>(d->Desc().Width);
 	const LONG dh = dstR ? (dstR->bottom - dstR->top) : static_cast<LONG>(d->Desc().Height);
+	if (s == m_mainColor && IsGta10US() && !m_postFxRasterStretchTried &&
+	    sim::IsUndersizedMainCopyStretch(d->Desc().Width, d->Desc().Height, dw, dh)) {
+		m_postFxRasterPending = true;
+		m_postFxRasterStretchTried = true;
+	}
 	D3D11_TEXTURE2D_DESC sDesc{}, dDesc{};
 	s->D3DTex()->GetDesc(&sDesc); d->D3DTex()->GetDesc(&dDesc);
 	const bool msaaNeedBlit = (sDesc.SampleDesc.Count != dDesc.SampleDesc.Count) &&
@@ -286,14 +305,16 @@ bool ProxyD3D11Device9::TryReadbackFromOffscreenIso(D11Surface9 *surf, uint32_t 
 		ReadbackTimes   *times;
 		bool             ok;
 	} rctx{ &m_presenter, surf->D3DTex(), surf->Subresource(), w, h, rbPitch, rbDst, times, false };
+	const bool needStaticDrain = m_offscreenNeedsStaticDrain || surf->HasInflightUploads();
 	m_presenter.ExecuteOffscreenCmdSync(
 		m_offscreenCmd, m_mainColor ? m_mainColor->Rtv() : nullptr,
 		[](void *u, ID3D11Device *dev, ID3D11DeviceContext *dctx) {
 			auto *c = static_cast<OffRbCtx *>(u);
 			c->ok = c->pres->ExecuteReadbackNow(dev, dctx, c->tex, c->subres, c->w, c->h, c->dst, c->dstPitch, c->times);
-		}, &rctx);
+		}, &rctx, needStaticDrain);
 	m_offscreenCmd.Reset(0x80000000u | (++m_offscreenSeq));
 	m_offscreenDirty = false;
+	m_offscreenNeedsStaticDrain = false;
 	if (m_savedMainCmd) {
 		EmitTargets();
 		m_needPodSync = true;
@@ -371,8 +392,8 @@ void ProxyD3D11Device9::PlaceUserWindow()
 		wx = mi.rcMonitor.left;
 		wy = mi.rcMonitor.top;
 	}
-	SetWindowLongA(m_hwnd, GWL_STYLE, style);
-	SetWindowLongA(m_hwnd, GWL_EXSTYLE, exStyle);
+	SetWindowLongW(m_hwnd, GWL_STYLE, style);
+	SetWindowLongW(m_hwnd, GWL_EXSTYLE, exStyle);
 	SetWindowPos(m_hwnd, HWND_NOTOPMOST, wx, wy, ww, wh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
 	m_userWindowPlaced = true;
 	ClipCursor(nullptr);
@@ -384,7 +405,7 @@ void ProxyD3D11Device9::ApplyWindowModeForPP(const D3DPRESENT_PARAMETERS &pp)
 {
 	if (!m_hwnd || !IsWindow(m_hwnd))
 		return;
-	if (IsIconic(m_hwnd)) ShowWindow(m_hwnd, SW_RESTORE);
+	if (IsIconic(m_hwnd) && m_presenter.IsAppActive()) ShowWindow(m_hwnd, SW_RESTORE);
 	HMONITOR hMon = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
 	MONITORINFOEXA mi{};
 	mi.cbSize = sizeof(mi);
@@ -485,14 +506,14 @@ void ProxyD3D11Device9::ApplyWindowModeForPP(const D3DPRESENT_PARAMETERS &pp)
 		style &= ~(WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_SYSMENU);
 		style |= WS_POPUP | WS_MINIMIZEBOX | WS_VISIBLE;
 		exStyle = (exStyle & ~(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE)) | WS_EX_APPWINDOW;
-		SetWindowLongA(m_hwnd, GWL_STYLE, style);
-		SetWindowLongA(m_hwnd, GWL_EXSTYLE, exStyle);
+		SetWindowLongW(m_hwnd, GWL_STYLE, style);
+		SetWindowLongW(m_hwnd, GWL_EXSTYLE, exStyle);
 		if (!IsIconic(m_hwnd)) {
 			SetWindowPos(m_hwnd, HWND_NOTOPMOST, monRc.left, monRc.top,
 			             static_cast<int>(monW), static_cast<int>(monH),
 			             winFocused ? (SWP_FRAMECHANGED | SWP_SHOWWINDOW) : (SWP_FRAMECHANGED | SWP_NOACTIVATE));
 		}
-	} else if (!m_userWindowed) {
+	} else if (!m_userWindowed && !IsIconic(m_hwnd)) {
 		// Preserve launcher/mod-owned windowed styles when already sized; only rescue unsized 0x0 HWNDs.
 		RECT curCr{};
 		const bool hasValidClient = GetClientRect(m_hwnd, &curCr) &&
@@ -515,8 +536,8 @@ void ProxyD3D11Device9::ApplyWindowModeForPP(const D3DPRESENT_PARAMETERS &pp)
 				wx = monRc.left;
 				wy = monRc.top;
 			}
-			SetWindowLongA(m_hwnd, GWL_STYLE, winStyle);
-			SetWindowLongA(m_hwnd, GWL_EXSTYLE, exStyle);
+			SetWindowLongW(m_hwnd, GWL_STYLE, winStyle);
+			SetWindowLongW(m_hwnd, GWL_EXSTYLE, exStyle);
 			SetWindowPos(m_hwnd, HWND_NOTOPMOST, wx, wy, ww, wh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
 		}
 	}
@@ -532,7 +553,7 @@ void ProxyD3D11Device9::EnsureTaskbarTab(HWND hwnd, const char *reason, bool log
 	const LONG st = static_cast<LONG>(info.dwStyle);
 	const LONG exSt = static_cast<LONG>(info.dwExStyle);
 	if ((exSt & WS_EX_APPWINDOW) == 0 || (exSt & WS_EX_TOOLWINDOW) != 0)
-		SetWindowLongA(hwnd, GWL_EXSTYLE, (exSt & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
+		SetWindowLongW(hwnd, GWL_EXSTYLE, (exSt & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
 	// Run ITaskbarList::AddTab on a tiny 1-shot STA worker so we NEVER initialize/change COM apartment
 	// or pump re-entrant STA messages inside GTA's main thread / WndProc (protects CEF & Radmir).
 	static std::atomic<bool> s_tabBusy{ false };
@@ -649,6 +670,7 @@ bool D3D11Presenter::ReadbackFrontBufferToCpu(ID3D11Texture2D *mainColorTex, uin
 			if (self->m_replaySlot >= 0 && self->m_replayMainRtv) {
 				self->m_exec.Execute(self->m_cmdBufs[self->m_replaySlot], true, nullptr,
 				                     self->m_replayMainRtv, nullptr, nullptr, 1.0f, false, 1.0f, 0.0f);
+				if (self->CheckExecutorDeviceLoss()) return;
 				srcTex = self->ResolveMainReadbackTex(c->mainTex, c->w, c->h);
 				if (srcTex != c->mainTex) srcSub = 0u;
 			} else if (self->m_bbTex && self->m_swapW == c->w && self->m_swapH == c->h) {
@@ -777,6 +799,80 @@ bool ProxyD3D11Device9::TryRenameTexForMidFrameOverwrite(D11Surface9 *owner, ID3
 		if (m_tex[s] == t) cmd.Emit(CmdOp::SetTexture, CmdSetTexture{ s, curSrv, newTex, 0u });
 	}
 	tex = newTex;
+	return true;
+}
+
+void D11Surface9::ResetDeviceViews(ID3D11Texture2D *newTex, ID3D11RenderTargetView *newRtv,
+                                   ID3D11DepthStencilView *newDsv, ID3D11ShaderResourceView *newSrv)
+{
+	if (newTex) newTex->AddRef();
+	if (newRtv) newRtv->AddRef();
+	if (newDsv) newDsv->AddRef();
+	if (newSrv) newSrv->AddRef();
+	if (m_tex)   m_tex->Release();
+	if (m_rtv)   m_rtv->Release();
+	if (m_dsv)   m_dsv->Release();
+	if (m_roDsv) { m_roDsv->Release(); m_roDsv = nullptr; }
+	if (m_srv)   m_srv->Release();
+	m_tex = newTex; m_rtv = newRtv; m_dsv = newDsv; m_srv = newSrv;
+	if (!newTex) {
+		if (m_shadowDeviceGen != 0u && m_dev) m_dev->UnregisterLiveShadowSurf(this);
+		m_pooledShadow = false;
+		m_shadowDeviceGen = 0u;
+	} else if (m_dsv && m_srv && m_dev) {
+		m_roDsv = m_dev->CreateLevelDsv(m_tex, m_desc.Format, m_subresource, true);
+	}
+	m_gpuWritten = false;
+}
+
+bool D11Surface9::RebuildForNewDevice(ID3D11Device *dev)
+{
+	ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);
+	m_sampleCount = 1u;
+	if (!dev || !m_dev) return false;
+	const bool isRt = (m_desc.Usage & D3DUSAGE_RENDERTARGET) != 0u;
+	const bool isDs = (m_desc.Usage & D3DUSAGE_DEPTHSTENCIL) != 0u;
+	if (!isRt && !isDs) return false;
+	const UINT w = (std::max)(1u, m_desc.Width), h = (std::max)(1u, m_desc.Height);
+	const FormatInfo fi = GetFormatInfo(m_desc.Format, isRt, w, h);
+	const DXGI_FORMAT texFmt = isDs ? (fi.isDepth ? fi.texFmt : DXGI_FORMAT_R32G8X24_TYPELESS) : fi.texFmt;
+	const UINT msaaCount = m_dev->ResolveMsaaSampleCount(m_desc.MultiSampleType, m_desc.MultiSampleQuality, texFmt);
+	const bool isMsaa = (msaaCount > 1u);
+	D3D11_TEXTURE2D_DESC td{ w, h, 1u, 1u, texFmt, { msaaCount, 0u }, D3D11_USAGE_DEFAULT,
+	                         isDs ? static_cast<UINT>(D3D11_BIND_DEPTH_STENCIL)
+	                              : static_cast<UINT>(D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE), 0u, 0u };
+	ID3D11Texture2D *tex = nullptr;
+	if (FAILED(dev->CreateTexture2D(&td, nullptr, &tex)) || !tex) return false;
+	if (isDs) {
+		D3D11_DEPTH_STENCIL_VIEW_DESC dsvd{};
+		dsvd.Format = fi.isDepth ? fi.dsvFmt : DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+		dsvd.ViewDimension = isMsaa ? D3D11_DSV_DIMENSION_TEXTURE2DMS : D3D11_DSV_DIMENSION_TEXTURE2D;
+		ID3D11DepthStencilView *dsv = nullptr;
+		if (FAILED(dev->CreateDepthStencilView(tex, &dsvd, &dsv)) || !dsv) { tex->Release(); return false; }
+		ResetDeviceViews(tex, nullptr, dsv, nullptr);
+		m_sampleCount = msaaCount;
+		dsv->Release(); tex->Release();
+		return true;
+	}
+	D3D11_RENDER_TARGET_VIEW_DESC rtvd{};
+	rtvd.Format = (fi.rtvFmt != DXGI_FORMAT_UNKNOWN) ? fi.rtvFmt : fi.texFmt;
+	rtvd.ViewDimension = isMsaa ? D3D11_RTV_DIMENSION_TEXTURE2DMS : D3D11_RTV_DIMENSION_TEXTURE2D;
+	D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
+	srvd.Format = fi.srvFmt;
+	srvd.ViewDimension = isMsaa ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D;
+	if (!isMsaa) srvd.Texture2D.MipLevels = 1u;
+	ID3D11RenderTargetView *rtv = nullptr;
+	ID3D11ShaderResourceView *srv = nullptr;
+	if (FAILED(dev->CreateRenderTargetView(tex, &rtvd, &rtv)) || !rtv ||
+	    FAILED(dev->CreateShaderResourceView(tex, &srvd, &srv)) || !srv) {
+		if (srv) srv->Release();
+		if (rtv) rtv->Release();
+		tex->Release();
+		return false;
+	}
+	ResetDeviceViews(tex, rtv, nullptr, srv);
+	m_sampleCount = msaaCount;
+	srv->Release(); rtv->Release(); tex->Release();
 	return true;
 }
 

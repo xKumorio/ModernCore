@@ -16,9 +16,10 @@ enum class D3D9IgnoredCall : uint8_t {
 	kSetPaletteEntries           = 3u,
 	kSetRenderTargetMrt          = 4u,
 	kSetStreamSourceFreq         = 5u,
-	kSetShaderConstantI          = 6u,
+	kSetRenderTargetNull         = 6u,
 	kSetNPatchMode               = 7u,
 	kDrawPatch                   = 8u,
+	kSetClipStatus               = 9u,
 };
 
 inline const char *D3D9IgnoredCallNote(D3D9IgnoredCall call)
@@ -30,19 +31,24 @@ inline const char *D3D9IgnoredCallNote(D3D9IgnoredCall call)
 	case D3D9IgnoredCall::kSetSoftwareVertexProcessing:
 		return "SetSoftwareVertexProcessing(TRUE) is ignored - the bridge always runs hardware vertex processing";
 	case D3D9IgnoredCall::kSetClipPlane:
-		return "SetClipPlane() is ignored - user clip planes are not applied";
+		return "SetClipPlane() is stored and read back, but not applied - the D3D11 path has no user clip "
+		       "planes, so geometry is never clipped against it";
 	case D3D9IgnoredCall::kSetPaletteEntries:
 		return "SetPaletteEntries() is ignored - palette entries are not applied to paletted textures";
 	case D3D9IgnoredCall::kSetRenderTargetMrt:
 		return "SetRenderTarget(idx >= 1) is unsupported - NumSimultaneousRTs is 1";
+	case D3D9IgnoredCall::kSetRenderTargetNull:
+		return "SetRenderTarget(0, NULL) is rejected - D3D9 has no NULL render target, an unbound target 0 "
+		       "silently discarded every draw until the next SetRenderTarget";
 	case D3D9IgnoredCall::kSetStreamSourceFreq:
-		return "SetStreamSourceFreq(divider != 1) is ignored - D3D9 hardware instancing dividers are not applied";
-	case D3D9IgnoredCall::kSetShaderConstantI:
-		return "Set*ShaderConstantI() is stored for Get* only - runtime integer loop constants are not bound to HLSL";
+		return "SetStreamSourceFreq(bare per-vertex divider > 1) is ignored - D3D11 has no per-vertex frequency divider";
 	case D3D9IgnoredCall::kSetNPatchMode:
 		return "SetNPatchMode(>0) is ignored - N-patch tessellation is not supported";
 	case D3D9IgnoredCall::kDrawPatch:
 		return "DrawRectPatch/DrawTriPatch is ignored - higher-order patches are not supported";
+	case D3D9IgnoredCall::kSetClipStatus:
+		return "SetClipStatus() is ignored - the clip union is a driver transform result the bridge never computes, "
+		       "so GetClipStatus() always reports an empty status";
 	}
 	return "unknown ignored D3D9 call";
 }

@@ -7,20 +7,19 @@
 
 namespace mc::gfx {
 
-// Native D3D11 Variance-Free GTAO/HBAO+ with a Linear-Z pyramid, plane-aware bilateral blur,
-// and depth-aware bilateral upsampling. Zero GTA memory reads; zero VRAM allocated when OFF.
+// Clean-room D3D11 Compute GTAO with 4-mip harmonic Linear-Z pyramid (single dispatch),
+// 2nd-order inverse-depth normal reconstruction, 5x5 geodesic LDS edge-stopping denoiser,
+// MSAA nearest-depth resolve, and depth-aware bilateral upsampling. Zero VRAM when OFF.
 class HbaoPass {
 public:
-	static constexpr uint32_t kLinZMips = 3u; // ComputeGtao clamps the horizon samples to LOD 0..2.
-	static constexpr uint32_t kBlurX = kLinZMips;
-	static constexpr uint32_t kBlurY = kBlurX + 1u;
-	static constexpr uint32_t kCbPasses = kBlurY + 1u;
+	static constexpr uint32_t kLinZMips = 4u; // Mips 0..3 built in a single 16x16 CS dispatch.
 
 	bool Init(ID3D11Device *dev);
 	void Shutdown();
 	void ReleaseRuntimeTargets() { ReleaseTargets(); }
 
-	// Medium uses half-resolution 3x4 sampling and bilateral upsampling. High uses full-resolution 4x5.
+	// Medium runs half-resolution 3x3 GTAO + LDS denoise + full-res bilateral upsample.
+	// High runs full-resolution 3x3 GTAO + LDS denoise + direct 1-tap multiply composite.
 	void Apply(ID3D11DeviceContext *ctx, ID3D11RenderTargetView *colorRtv,
 	           ID3D11DepthStencilView *curDsv, ID3D11ShaderResourceView *depthSrv,
 	           const D3DVIEWPORT9 &vp, uint32_t rtW, uint32_t rtH,
@@ -33,53 +32,47 @@ public:
 
 private:
 	bool EnsureShaders();
-	bool EnsureTargets(uint32_t aoW, uint32_t aoH);
+	bool EnsureTargets(uint32_t rtW, uint32_t rtH, uint32_t aoW, uint32_t aoH);
+	void ReleaseAoTargets();
 	void ReleaseTargets();
 
-	ID3D11Device             *m_dev       = nullptr;
-	bool                      m_shadersOk = false;
-	bool                      m_shaderErr = false;
+	ID3D11Device              *m_dev          = nullptr;
+	bool                       m_shadersOk    = false;
+	bool                       m_shaderErr    = false;
 
-	ID3D11VertexShader       *m_vsFull    = nullptr;
-	ID3D11PixelShader        *m_psLinZ    = nullptr;
-	ID3D11PixelShader        *m_psLinZMs  = nullptr;
-	ID3D11PixelShader        *m_psDownZ   = nullptr;
-	ID3D11PixelShader        *m_psHbaoMed = nullptr;
-	ID3D11PixelShader        *m_psHbaoHi  = nullptr;
-	ID3D11PixelShader        *m_psBlur    = nullptr;
-	ID3D11PixelShader        *m_psBlurApply = nullptr;
-	ID3D11PixelShader        *m_psApply   = nullptr;
-	ID3D11PixelShader        *m_psApplyMs = nullptr;
-	ID3D11Buffer             *m_cbPass[kCbPasses] = {};
-	ID3D11SamplerState       *m_smpPoint  = nullptr;
-	ID3D11SamplerState       *m_smpLinear = nullptr;
-	ID3D11BlendState         *m_blendOff  = nullptr;
-	ID3D11BlendState         *m_blendMul  = nullptr;
-	ID3D11DepthStencilState  *m_dsOff     = nullptr;
-	ID3D11RasterizerState    *m_rsNoCull  = nullptr;
+	ID3D11VertexShader        *m_vsFull        = nullptr;
+	ID3D11ComputeShader       *m_csPrefilter   = nullptr;
+	ID3D11ComputeShader       *m_csPrefilterMs = nullptr;
+	ID3D11ComputeShader       *m_csGtao        = nullptr;
+	ID3D11ComputeShader       *m_csDenoise     = nullptr;
+	ID3D11PixelShader         *m_psApply       = nullptr;
+	ID3D11Buffer              *m_cb           = nullptr;
+	ID3D11BlendState          *m_blendMul     = nullptr;
+	ID3D11DepthStencilState   *m_dsOff        = nullptr;
+	ID3D11RasterizerState     *m_rsNoCull     = nullptr;
 
-	ID3D11Texture2D          *m_linZTex              = nullptr;
-	ID3D11ShaderResourceView *m_linZFullSrv          = nullptr;
-	ID3D11RenderTargetView   *m_linZMipRtv[kLinZMips] = {};
-	ID3D11ShaderResourceView *m_linZMipSrv[kLinZMips] = {};
+	ID3D11Texture2D           *m_linZTex      = nullptr;
+	ID3D11ShaderResourceView  *m_linZFullSrv  = nullptr;
+	ID3D11UnorderedAccessView *m_linZMipUav[kLinZMips] = {};
+	uint32_t                   m_linZW        = 0;
+	uint32_t                   m_linZH        = 0;
 
-	ID3D11Texture2D          *m_aoTexA    = nullptr;
-	ID3D11RenderTargetView   *m_aoRtvA    = nullptr;
-	ID3D11ShaderResourceView *m_aoSrvA    = nullptr;
-	ID3D11Texture2D          *m_aoTexB    = nullptr;
-	ID3D11RenderTargetView   *m_aoRtvB    = nullptr;
-	ID3D11ShaderResourceView *m_aoSrvB    = nullptr;
-	uint32_t                  m_aoW       = 0;
-	uint32_t                  m_aoH       = 0;
+	ID3D11Texture2D           *m_aoTexA       = nullptr; // R8G8_UNORM: .r=raw AO, .g=packed 4x2-bit edges
+	ID3D11ShaderResourceView  *m_aoSrvA       = nullptr;
+	ID3D11UnorderedAccessView *m_aoUavA       = nullptr;
+	ID3D11Texture2D           *m_aoTexB       = nullptr; // R8_UNORM: denoised AO
+	ID3D11ShaderResourceView  *m_aoSrvB       = nullptr;
+	ID3D11UnorderedAccessView *m_aoUavB       = nullptr;
+	uint32_t                   m_aoW          = 0;
+	uint32_t                   m_aoH          = 0;
 
-	D3DVIEWPORT9              m_clVp{};
-	uint32_t                  m_clRtW           = 0;
-	uint32_t                  m_clRtH           = 0;
-	uint32_t                  m_clQuality       = 0;
-	D3DMATRIX                 m_clProj{};
-	float                     m_clFogEnd        = 0.0f;
-	float                     m_clLastProjScale = -1.0f;
-	bool                      m_clIsMsaa        = false;
+	D3DVIEWPORT9               m_clVp{};
+	uint32_t                   m_clRtW           = 0;
+	uint32_t                   m_clRtH           = 0;
+	uint32_t                   m_clQuality       = 0;
+	D3DMATRIX                  m_clProj{};
+	float                      m_clFogEnd        = 0.0f;
+	float                      m_clLastProjScale = -1.0f;
 };
 
 } // namespace mc::gfx

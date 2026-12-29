@@ -30,6 +30,7 @@
 #include <cstring>
 #include <vector>
 
+#include "core/config.h"
 #include "gfx/d3d11_device9.h"
 #include "gfx/d3d11_resources.h"
 
@@ -63,11 +64,13 @@ bool ReadbackGpuBuffer(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Buffer
 	return true;
 }
 
-template<auto member> struct CmdAccess {
-	friend void Bind(mc::gfx::ProxyD3D11Device9 &dev, mc::gfx::FrameCmdBuffer *cmd) { dev.*member = cmd; }
+template<auto cmdMember, auto recentMember> struct CmdAccess {
+	friend void Bind(mc::gfx::ProxyD3D11Device9 &dev, mc::gfx::FrameCmdBuffer *cmd) { dev.*cmdMember = cmd; }
+	friend void TrimUploads(mc::gfx::ProxyD3D11Device9 &dev) { (dev.*recentMember).Trim(); }
 };
 void Bind(mc::gfx::ProxyD3D11Device9 &, mc::gfx::FrameCmdBuffer *);
-template struct CmdAccess<&mc::gfx::ProxyD3D11Device9::m_curCmd>;
+void TrimUploads(mc::gfx::ProxyD3D11Device9 &);
+template struct CmdAccess<&mc::gfx::ProxyD3D11Device9::m_curCmd, &mc::gfx::ProxyD3D11Device9::m_recentUploads>;
 
 template<class T>
 void CheckUploadedBuffer(ID3D11Device *gpu, ID3D11DeviceContext *ctx, T *buf, const char *what)
@@ -124,6 +127,196 @@ void TestUploadedBeforeLoss(ID3D11Device *gpu, ID3D11DeviceContext *ctx)
 	dev->Release();
 }
 
+// Issue #239: static VB/IB must survive VA Guard trimming m_recentUploads and multi-slice partial writes
+// when page-file TextureBackup is active (e.g. Intel UHD 128 MB on Rodina RP).
+void TestPageFileBackupAfterVaTrim(ID3D11Device *gpu, ID3D11DeviceContext *ctx)
+{
+	using namespace mc::gfx;
+	constexpr UINT kBytes = 160u * 1024u;
+	constexpr UINT kHalf  = kBytes / 2u;
+	const bool prevCfg = mc::g_cfg.textureBackup;
+	mc::g_cfg.textureBackup = true;
+
+	auto *dev = new ProxyD3D11Device9(nullptr, nullptr, {}, 0, D3DDEVTYPE_HAL, 0);
+	auto *cmd = new FrameCmdBuffer;
+	cmd->Reset(2);
+	Bind(*dev, cmd);
+
+	D3D11_BUFFER_DESC bd{};
+	bd.ByteWidth = kBytes;
+	bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+	ID3D11Buffer *oldVb = nullptr;
+	Check(SUCCEEDED(gpu->CreateBuffer(&bd, nullptr, &oldVb)), "Backup VB on old device");
+	auto *vb = new D11VertexBuffer9(dev, oldVb, kBytes, D3DUSAGE_WRITEONLY, 0u, D3DPOOL_MANAGED);
+	if (oldVb) oldVb->Release();
+
+	std::vector<uint8_t> wantVb(kBytes), gotVb(kBytes);
+	for (UINT i = 0u; i < kBytes; ++i) wantVb[i] = static_cast<uint8_t>((i * 43u + 17u) & 0xFFu);
+
+	void *p = nullptr;
+	Check(SUCCEEDED(vb->Lock(0u, kHalf, &p, 0u)) && p, "VB slice 0 lock");
+	if (p) std::memcpy(p, wantVb.data(), kHalf);
+	Check(SUCCEEDED(vb->Unlock()), "VB slice 0 unlock");
+
+	// Simulate VA Guard wiping RecentBufferUploads between sub-allocated mesh writes.
+	TrimUploads(*dev);
+
+	p = nullptr;
+	Check(SUCCEEDED(vb->Lock(kHalf, kHalf, &p, 0u)) && p, "VB slice 1 lock after VA trim");
+	if (p) std::memcpy(p, wantVb.data() + kHalf, kHalf);
+	Check(SUCCEEDED(vb->Unlock()), "VB slice 1 unlock");
+
+	// Simulate another VA Guard trim right before TDR.
+	TrimUploads(*dev);
+
+	Check(!vb->RebuildForNewDevice(nullptr) && vb->DataLost(), "VB release marks dataLost before rebuild");
+	Check(vb->RebuildForNewDevice(gpu) && vb->Buf() && !vb->DataLost(), "VB rebuilds from page-file backup after VA trim");
+	Check(ReadbackGpuBuffer(gpu, ctx, vb->Buf(), gotVb.data(), kBytes) && gotVb == wantVb,
+	      "VB preserves both partial slices across VA trim + device loss");
+
+	// Large static IB (>128 KB) must also survive VA Guard trim + device loss.
+	bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+	ID3D11Buffer *oldIb = nullptr;
+	Check(SUCCEEDED(gpu->CreateBuffer(&bd, nullptr, &oldIb)), "Backup IB on old device");
+	auto *ib = new D11IndexBuffer9(dev, oldIb, kBytes, D3DUSAGE_WRITEONLY, D3DFMT_INDEX16, D3DPOOL_MANAGED);
+	if (oldIb) oldIb->Release();
+
+	std::vector<uint8_t> wantIb(kBytes), gotIb(kBytes);
+	for (UINT i = 0u; i < kBytes; ++i) wantIb[i] = static_cast<uint8_t>((i * 19u + 5u) & 0xFFu);
+	p = nullptr;
+	Check(SUCCEEDED(ib->Lock(0u, kBytes, &p, 0u)) && p, "Large IB lock");
+	if (p) std::memcpy(p, wantIb.data(), kBytes);
+	Check(SUCCEEDED(ib->Unlock()), "Large IB unlock");
+	TrimUploads(*dev);
+	Check(!ib->RebuildForNewDevice(nullptr) && ib->DataLost(), "IB release marks dataLost before rebuild");
+	Check(ib->RebuildForNewDevice(gpu) && ib->Buf() && !ib->DataLost(), "IB rebuilds from page-file backup after VA trim");
+	Check(ReadbackGpuBuffer(gpu, ctx, ib->Buf(), gotIb.data(), kBytes) && gotIb == wantIb,
+	      "Large IB preserves indices across VA trim + device loss");
+
+	cmd->ReleaseRetained();
+	Bind(*dev, nullptr);
+	delete cmd;
+	vb->Release();
+	ib->Release();
+	dev->Release();
+	mc::g_cfg.textureBackup = prevCfg;
+}
+
+// Issue #339: RenderWare creates static building VBs with D3DUSAGE_WRITEONLY and performs overlapping
+// non-DISCARD locks that overwrite only the 4-byte prelight color per vertex (_rxD3D9ReInstance).
+// Both recent-upload cache hits and post-trim backup restores MUST preserve untouched position/UV bytes.
+void TestWriteOnlyOverlapPreservesUntouchedFields(ID3D11Device *gpu, ID3D11DeviceContext *ctx)
+{
+	using namespace mc::gfx;
+	constexpr UINT kStride = 32u;
+	constexpr UINT kVerts  = 64u;
+	constexpr UINT kBytes  = kStride * kVerts;
+	const bool prevCfg = mc::g_cfg.textureBackup;
+	mc::g_cfg.textureBackup = true;
+
+	auto *dev = new ProxyD3D11Device9(nullptr, nullptr, {}, 0, D3DDEVTYPE_HAL, 0);
+	auto *cmd = new FrameCmdBuffer;
+	cmd->Reset(3);
+	Bind(*dev, cmd);
+
+	D3D11_BUFFER_DESC bd{};
+	bd.ByteWidth = kBytes;
+	bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+	ID3D11Buffer *gpuVb = nullptr;
+	Check(SUCCEEDED(gpu->CreateBuffer(&bd, nullptr, &gpuVb)), "WriteOnly VB create");
+	auto *vb = new D11VertexBuffer9(dev, gpuVb, kBytes, D3DUSAGE_WRITEONLY, 0u, D3DPOOL_MANAGED);
+	if (gpuVb) gpuVb->Release();
+
+	std::vector<uint8_t> want(kBytes);
+	for (UINT v = 0u; v < kVerts; ++v) {
+		for (UINT b = 0u; b < kStride; ++b)
+			want[v * kStride + b] = static_cast<uint8_t>(((v * 17u + b * 13u + 3u) & 0xFEu) | 1u);
+	}
+
+	// 1. Initial full upload (parks m_cpuBuf into m_recentUploads and saves page-file backup).
+	void *p = nullptr;
+	Check(SUCCEEDED(vb->Lock(0u, kBytes, &p, 0u)) && p, "WriteOnly VB initial lock");
+	if (p) std::memcpy(p, want.data(), kBytes);
+	Check(SUCCEEDED(vb->Unlock()), "WriteOnly VB initial unlock");
+
+	// 2. Overlapping sparse-stride prelight update while still in m_recentUploads (must NOT zero pos/UV).
+	p = nullptr;
+	Check(SUCCEEDED(vb->Lock(0u, kBytes, &p, 0u)) && p, "WriteOnly VB overlap lock (recentUploads)");
+	if (p) {
+		auto *dst = static_cast<uint8_t *>(p);
+		for (UINT v = 0u; v < kVerts; ++v) {
+			const uint32_t newPrelight = 0xFF112233u + v;
+			std::memcpy(dst + v * kStride + 12u, &newPrelight, 4u);
+			std::memcpy(want.data() + v * kStride + 12u, &newPrelight, 4u);
+		}
+		Check(std::memcmp(dst, want.data(), kBytes) == 0,
+		      "WriteOnly VB overlap lock preserves untouched pos/UV from m_recentUploads (#339)");
+	}
+	Check(SUCCEEDED(vb->Unlock()), "WriteOnly VB overlap unlock");
+
+	// 3. Same overlapping partial update on a second VB after TrimUploads evicts m_recentUploads.
+	ID3D11Buffer *gpuVb2 = nullptr;
+	Check(SUCCEEDED(gpu->CreateBuffer(&bd, nullptr, &gpuVb2)), "WriteOnly VB2 create");
+	auto *vb2 = new D11VertexBuffer9(dev, gpuVb2, kBytes, D3DUSAGE_WRITEONLY, 0u, D3DPOOL_MANAGED);
+	if (gpuVb2) gpuVb2->Release();
+	p = nullptr;
+	Check(SUCCEEDED(vb2->Lock(0u, kBytes, &p, 0u)) && p, "WriteOnly VB2 initial lock");
+	if (p) std::memcpy(p, want.data(), kBytes);
+	Check(SUCCEEDED(vb2->Unlock()), "WriteOnly VB2 initial unlock");
+	TrimUploads(*dev);
+
+	p = nullptr;
+	Check(SUCCEEDED(vb2->Lock(0u, kBytes, &p, 0u)) && p, "WriteOnly VB2 overlap lock (post-trim)");
+	if (p) {
+		auto *dst = static_cast<uint8_t *>(p);
+		for (UINT v = 0u; v < kVerts; ++v) {
+			const uint32_t nightPrelight = 0xFF445566u + v;
+			std::memcpy(dst + v * kStride + 12u, &nightPrelight, 4u);
+			std::memcpy(want.data() + v * kStride + 12u, &nightPrelight, 4u);
+		}
+		Check(std::memcmp(dst, want.data(), kBytes) == 0,
+		      "WriteOnly VB overlap lock preserves untouched pos/UV after recentUploads eviction (#339)");
+	}
+	Check(SUCCEEDED(vb2->Unlock()), "WriteOnly VB2 overlap unlock");
+
+	// 4. Same invariant for static D3DUSAGE_WRITEONLY index buffers.
+	bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+	constexpr UINT kIbBytes = 140u * 1024u;
+	bd.ByteWidth = kIbBytes;
+	ID3D11Buffer *gpuIb = nullptr;
+	Check(SUCCEEDED(gpu->CreateBuffer(&bd, nullptr, &gpuIb)), "WriteOnly IB create");
+	auto *ib = new D11IndexBuffer9(dev, gpuIb, kIbBytes, D3DUSAGE_WRITEONLY, D3DFMT_INDEX16, D3DPOOL_MANAGED);
+	if (gpuIb) gpuIb->Release();
+	std::vector<uint8_t> wantIb(kIbBytes);
+	for (UINT i = 0u; i < kIbBytes; ++i) wantIb[i] = static_cast<uint8_t>(((i * 29u + 7u) & 0xFEu) | 1u);
+	p = nullptr;
+	Check(SUCCEEDED(ib->Lock(0u, kIbBytes, &p, 0u)) && p, "WriteOnly IB initial lock");
+	if (p) std::memcpy(p, wantIb.data(), kIbBytes);
+	Check(SUCCEEDED(ib->Unlock()), "WriteOnly IB initial unlock");
+	TrimUploads(*dev);
+
+	p = nullptr;
+	Check(SUCCEEDED(ib->Lock(0u, kIbBytes, &p, 0u)) && p, "WriteOnly IB overlap lock (post-trim)");
+	if (p) {
+		auto *dst = static_cast<uint8_t *>(p);
+		dst[0] = 0xAAu; dst[1] = 0x55u;
+		wantIb[0] = 0xAAu; wantIb[1] = 0x55u;
+		Check(std::memcmp(dst, wantIb.data(), kIbBytes) == 0,
+		      "WriteOnly IB overlap lock preserves untouched indices (#339)");
+	}
+	Check(SUCCEEDED(ib->Unlock()), "WriteOnly IB overlap unlock");
+
+	(void)ctx;
+	cmd->ReleaseRetained();
+	Bind(*dev, nullptr);
+	delete cmd;
+	ib->Release();
+	vb2->Release();
+	vb->Release();
+	dev->Release();
+	mc::g_cfg.textureBackup = prevCfg;
+}
+
 } // namespace
 
 int main()
@@ -174,6 +367,8 @@ int main()
 	ib->Release();
 
 	TestUploadedBeforeLoss(dev.Get(), ctx.Get());
+	TestPageFileBackupAfterVaTrim(dev.Get(), ctx.Get());
+	TestWriteOnlyOverlapPreservesUntouchedFields(dev.Get(), ctx.Get());
 
 	if (g_fails != 0) {
 		std::fprintf(stderr, "device_loss_buffers: %d FAILED\n", g_fails);

@@ -15,6 +15,7 @@
 #pragma comment(lib, "d3d11.lib")
 
 #include "gfx/device_loss_policy.h"
+#include "gfx/live_res_snapshot.h"
 #include "gfx/texture_device_loss.h"
 
 namespace {
@@ -68,6 +69,53 @@ void TestStateMachine()
 	st2.OnResetSucceeded();
 	Check(st2.OnDeviceLost(70000ull), "TDR after 60s healthy window must reset attempt budget");
 	Check(st2.EvaluateCooperativeLevel(70300ull) == D3DERR_DEVICENOTRESET, "Post-window TDR transitions to NotReset");
+
+	// A driver that is still restarting fails several Resets after one loss. None of them is a new loss.
+	DeviceLossRecoveryState st3{};
+	Check(st3.OnDeviceLost(1000ull), "Failed resets: TDR 1");
+	uint64_t now = 1000ull;
+	for (int i = 0; i < 5; ++i) {
+		now += DeviceLossRecoveryState::kCooldownMs;
+		Check(st3.CanAttemptReset(now), "Failed resets: another attempt is allowed after the cooldown");
+		Check(st3.OnResetFailed(now), "Failed resets: a failed Reset keeps recovery possible");
+		Check(st3.EvaluateCooperativeLevel(now) == D3DERR_DEVICELOST, "Failed resets: cooldown restarts");
+	}
+	Check(st3.lossesInWindow == 1u, "Failed resets: only the TDR counts");
+	st3.OnResetSucceeded();
+	Check(st3.OnDeviceLost(now + 1000ull), "Failed resets: TDR 2 still recovers");
+	st3.OnResetSucceeded();
+	Check(!st3.OnDeviceLost(now + 2000ull), "Failed resets: TDR 3 within 60s still gives up");
+	Check(!st3.OnResetFailed(now + 3000ull) && st3.EvaluateCooperativeLevel(now + 9000ull) == D3DERR_DEVICELOST,
+	      "Failed resets: a failed Reset cannot leave PermanentFail");
+
+	// A driver that never comes back: the game retries every cooldown until the budget runs out.
+	DeviceLossRecoveryState dead{};
+	Check(dead.OnDeviceLost(1000ull), "Dead driver: TDR");
+	uint32_t attempts = 0u;
+	uint64_t clock = 1000ull;
+	for (bool retry = true; retry && attempts < 10000u; ++attempts) {
+		clock += DeviceLossRecoveryState::kCooldownMs;
+		if (!dead.CanAttemptReset(clock)) break;
+		retry = dead.OnResetFailed(clock);
+	}
+	Check(attempts >= DeviceLossRecoveryState::kMaxFailedResets && attempts < 200u, "Dead driver: the attempts end");
+	Check(clock - 1000ull >= DeviceLossRecoveryState::kFailedResetMs, "Dead driver: but not before the time budget");
+	Check(dead.phase == DeviceLossPhase::kPermanentFail && !dead.CanAttemptReset(clock + 60000ull) &&
+	      dead.EvaluateCooperativeLevel(clock + 60000ull) == D3DERR_DEVICELOST, "Dead driver: no Reset is asked for any more");
+
+	// A slow driver: failures for 20 s, then success. The next loss starts with a full budget.
+	DeviceLossRecoveryState slow{};
+	slow.OnDeviceLost(1000ull);
+	for (clock = 1250ull; clock < 21000ull; clock += DeviceLossRecoveryState::kCooldownMs)
+		Check(slow.OnResetFailed(clock), "Slow driver: 20 seconds of failures are tolerated");
+	slow.OnResetSucceeded();
+	Check(slow.phase == DeviceLossPhase::kHealthy && slow.failedResets == 0u, "Slow driver: success clears the failures");
+	Check(slow.OnDeviceLost(40000ull) && slow.OnResetFailed(60000ull), "Slow driver: old failures do not count again");
+
+	// A minimized game: few attempts spread over minutes.
+	DeviceLossRecoveryState idle{};
+	idle.OnDeviceLost(1000ull);
+	Check(idle.OnResetFailed(2000ull) && idle.OnResetFailed(600000ull), "Rare attempts: time alone does not end recovery");
 }
 
 void TestTextureLossResetAndWarpCrossDevice()
@@ -111,11 +159,46 @@ void TestTex2DPoolBudgetPolicy()
 	Check(ComputeRawPoolMaxBytes(517u) == (8u << 20), "Soft VA pressure (<550 MB) caps RawByteBuf pool at 8 MB");
 	Check(ComputeRawPoolMaxBytes(216u) == 0u, "Critical VA (<260 MB) disables RawByteBuf caching");
 
+	Check(ComputePendingCpuTrimMaxBytes(2000u) == (96ull << 20), "Healthy VA keeps 96 MB pending CPU trim budget");
+	Check(ComputePendingCpuTrimMaxBytes(0u) == (96ull << 20), "Unknown VA defaults to 96 MB pending CPU trim budget");
+	Check(ComputePendingCpuTrimMaxBytes(493u) == (16ull << 20), "Soft VA (<550 MB) caps pending CPU trims at 16 MB");
+	Check(ComputePendingCpuTrimMaxBytes(152u) == 0ull, "Critical VA (<260 MB) drops pending CPU trim budget to 0");
+
+	Check(ComputeDeferredReleaseBatchLimit(100u, 2000u) == 64u, "Healthy VA small backlog releases 64/frame");
+	Check(ComputeDeferredReleaseBatchLimit(800u, 2000u) == 256u, "Healthy VA burst backlog scales release to 256/frame");
+	Check(ComputeDeferredReleaseBatchLimit(100u, 450u) == 256u, "Soft VA (<550 MB) scales release to 256/frame");
+	Check(ComputeDeferredReleaseBatchLimit(600u, 450u) == 0u, "Soft VA burst backlog drains unlimited");
+	Check(ComputeDeferredReleaseBatchLimit(10u, 152u) == 0u, "Critical VA (<260 MB) drains deferred releases unlimited");
+
 	Check(ComputeTdrDemoteLevel(5u) == 3u, "2 TDRs at L5 skips no-op L4 and demotes to L3 (no Replay)");
 	Check(ComputeTdrDemoteLevel(4u) == 3u, "2 TDRs at L4 demotes to L3");
 	Check(ComputeTdrDemoteLevel(3u) == 2u, "2 TDRs at L3 demotes to L2 (passthrough)");
 	Check(ComputeTdrDemoteLevel(2u) == 1u, "2 TDRs at L2 demotes to L1");
 	Check(ComputeTdrDemoteLevel(1u) == 1u, "L1 stays at L1");
+}
+
+void TestRebuildMidRecoveryLoss()
+{
+	using namespace mc::gfx;
+	// Report #480589: replacement D3D11 device hits DXGI_ERROR_DRIVER_INTERNAL_ERROR mid-texture-rebuild.
+	// Rebuild must abort immediately and NoteDeviceLossIfRemoved must re-enter LostCooldown so a follow-up
+	// Reset 2 ms later cannot take the non-recovery branch and flush pending commands into the dead device.
+	Check(ShouldAbortDeviceLossRebuild(DXGI_ERROR_DRIVER_INTERNAL_ERROR, 1u),
+	      "Mid-rebuild driver internal error must abort texture rebuild immediately");
+	Check(!ShouldAbortDeviceLossRebuild(S_OK, 1u),
+	      "Single non-removal failure must not abort texture rebuild");
+	Check(IsTextureDeviceLoss(DXGI_ERROR_DRIVER_INTERNAL_ERROR),
+	      "0x887A0020 must classify as device loss");
+
+	DeviceLossRecoveryState st{};
+	Check(st.RecordDeviceLossOnce(1000ull), "Initial TDR allows recovery");
+	Check(st.EvaluateCooperativeLevel(1250ull) == D3DERR_DEVICENOTRESET, "Initial TDR reaches NotReset");
+	st.OnResetSucceeded(); // RecreateDeviceAfterLoss succeeded; RebuildLiveResources now runs.
+	Check(st.RecordDeviceLossOnce(2950ull), "Mid-rebuild TDR re-enters LostCooldown cleanly");
+	Check(st.EvaluateCooperativeLevel(2952ull) == D3DERR_DEVICELOST,
+	      "Follow-up Reset 2 ms later must observe LostCooldown");
+	Check(!st.CanAttemptReset(2952ull),
+	      "Follow-up Reset 2 ms later must be blocked until cooldown elapses");
 }
 
 } // namespace
@@ -125,6 +208,7 @@ int main()
 	TestStateMachine();
 	TestTextureLossResetAndWarpCrossDevice();
 	TestTex2DPoolBudgetPolicy();
+	TestRebuildMidRecoveryLoss();
 	if (g_fails != 0) {
 		std::printf("device_loss_recovery: FAILED (%d)\n", g_fails);
 		return 1;

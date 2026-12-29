@@ -169,8 +169,8 @@ float __cdecl HkRwSqrt(float x)
 
 float __cdecl HkRwInvSqrt(float x)
 {
-	if (x <= 0.0f) return 0.0f;
-	return 1.0f / _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(x)));
+	if (!(x > 0.0f)) return 0.0f;
+	return _mm_cvtss_f32(_mm_div_ss(_mm_set_ss(1.0f), _mm_sqrt_ss(_mm_set_ss(x))));
 }
 
 float __cdecl HkRwV2dLength(const Vec2 *v)
@@ -331,24 +331,35 @@ void __cdecl HkRwFrameSyncHierarchyLtm(rw::RwFrame *root)
 
 using RwObjSyncFn = void(__cdecl *)(void *obj);
 
+inline bool IsPlausibleRwPtr(const void *p) noexcept
+{
+	const uintptr_t a = reinterpret_cast<uintptr_t>(p);
+	return a >= 0x10000u && (a & 3u) == 0u;
+}
+
 void UpdateObjSubtreeOverflow(uint8_t *frame, uint32_t pf)
 {
-	while (frame) {
+	while (IsPlausibleRwPtr(frame)) {
 		const uint32_t eff = static_cast<uint32_t>(*(frame + 3)) | pf;
 		if ((eff & 4u) != 0u) {
 			const uint8_t *parent = *reinterpret_cast<const uint8_t *const *>(frame + 4);
-			MulRwMatSse2(reinterpret_cast<RwMat *>(frame + 0x50),
-			             reinterpret_cast<const RwMat *>(frame + 0x10),
-			             reinterpret_cast<const RwMat *>(parent + 0x50));
+			if (IsPlausibleRwPtr(parent)) {
+				MulRwMatSse2(reinterpret_cast<RwMat *>(frame + 0x50),
+				             reinterpret_cast<const RwMat *>(frame + 0x10),
+				             reinterpret_cast<const RwMat *>(parent + 0x50));
+			}
 		}
 		uint8_t *head = frame + 0x90;
-		for (uint8_t *cur = *reinterpret_cast<uint8_t **>(head); cur && cur != head; ) {
+		for (uint8_t *cur = *reinterpret_cast<uint8_t **>(head); IsPlausibleRwPtr(cur) && cur != head; ) {
+			uint8_t *nextCur = *reinterpret_cast<uint8_t **>(cur);
 			uint8_t *obj = cur - 8;
-			(*reinterpret_cast<RwObjSyncFn *>(obj + 0x10))(obj);
-			cur = *reinterpret_cast<uint8_t **>(cur);
+			auto syncFn = *reinterpret_cast<RwObjSyncFn *>(obj + 0x10);
+			if (syncFn) syncFn(obj);
+			cur = nextCur;
 		}
 		*(frame + 3) &= 0xF3u;
-		if (uint8_t *child = *reinterpret_cast<uint8_t **>(frame + 0x98))
+		uint8_t *child = *reinterpret_cast<uint8_t **>(frame + 0x98);
+		if (IsPlausibleRwPtr(child))
 			UpdateObjSubtreeOverflow(child, eff);
 		frame = *reinterpret_cast<uint8_t **>(frame + 0x9C);
 	}
@@ -356,7 +367,7 @@ void UpdateObjSubtreeOverflow(uint8_t *frame, uint32_t pf)
 
 void __cdecl HkRwFrameInternalUpdateObjects(uint8_t *frame, uint32_t flags)
 {
-	if (!frame) return;
+	if (!IsPlausibleRwPtr(frame)) return;
 	struct Work { uint8_t *f; uint32_t pf; };
 	Work stack[64];
 	int sp = 0;
@@ -365,27 +376,31 @@ void __cdecl HkRwFrameInternalUpdateObjects(uint8_t *frame, uint32_t flags)
 		const Work cur = stack[--sp];
 		uint8_t *f = cur.f;
 		uint32_t pf = cur.pf;
-		while (f) {
-			uint8_t *child   = *reinterpret_cast<uint8_t **>(f + 0x98);
-			uint8_t *sibling = *reinterpret_cast<uint8_t **>(f + 0x9C);
-			if (child) _mm_prefetch(reinterpret_cast<const char *>(child), _MM_HINT_T0);
-			else if (sibling) _mm_prefetch(reinterpret_cast<const char *>(sibling), _MM_HINT_T0);
+		while (IsPlausibleRwPtr(f)) {
 			const uint32_t eff = static_cast<uint32_t>(*(f + 3)) | pf;
 			if ((eff & 4u) != 0u) {
 				const uint8_t *parent = *reinterpret_cast<const uint8_t *const *>(f + 4);
-				MulRwMatSse2(reinterpret_cast<RwMat *>(f + 0x50),
-				             reinterpret_cast<const RwMat *>(f + 0x10),
-				             reinterpret_cast<const RwMat *>(parent + 0x50));
+				if (IsPlausibleRwPtr(parent)) {
+					MulRwMatSse2(reinterpret_cast<RwMat *>(f + 0x50),
+					             reinterpret_cast<const RwMat *>(f + 0x10),
+					             reinterpret_cast<const RwMat *>(parent + 0x50));
+				}
 			}
 			uint8_t *head = f + 0x90;
-			for (uint8_t *it = *reinterpret_cast<uint8_t **>(head); it && it != head; ) {
+			for (uint8_t *it = *reinterpret_cast<uint8_t **>(head); IsPlausibleRwPtr(it) && it != head; ) {
+				uint8_t *nextIt = *reinterpret_cast<uint8_t **>(it);
 				uint8_t *obj = it - 8;
-				(*reinterpret_cast<RwObjSyncFn *>(obj + 0x10))(obj);
-				it = *reinterpret_cast<uint8_t **>(it);
+				auto syncFn = *reinterpret_cast<RwObjSyncFn *>(obj + 0x10);
+				if (syncFn) syncFn(obj);
+				it = nextIt;
 			}
 			*(f + 3) &= 0xF3u;
-			if (child) {
-				if (sibling) {
+			// Read child/sibling after obj->sync callbacks in case a callback detached or recycled a frame.
+			uint8_t *child   = *reinterpret_cast<uint8_t **>(f + 0x98);
+			uint8_t *sibling = *reinterpret_cast<uint8_t **>(f + 0x9C);
+			if (IsPlausibleRwPtr(child)) {
+				_mm_prefetch(reinterpret_cast<const char *>(child), _MM_HINT_T0);
+				if (IsPlausibleRwPtr(sibling)) {
 					if (sp < 64) stack[sp++] = { sibling, pf };
 					else UpdateObjSubtreeOverflow(sibling, pf);
 				}
@@ -393,6 +408,8 @@ void __cdecl HkRwFrameInternalUpdateObjects(uint8_t *frame, uint32_t flags)
 				pf = eff;
 				continue;
 			}
+			if (IsPlausibleRwPtr(sibling))
+				_mm_prefetch(reinterpret_cast<const char *>(sibling), _MM_HINT_T0);
 			f = sibling;
 		}
 	}

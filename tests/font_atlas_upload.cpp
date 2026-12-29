@@ -2,38 +2,78 @@
 #include <d3d9.h>
 #include <cstdio>
 #include <vector>
+#include "../src/gfx/font_atlas.h"
 
 #pragma comment(lib, "gdi32.lib")
 
 struct TestTexture {
+	uint32_t width = 1024;
+	uint32_t height = 1024;
 	std::vector<uint32_t> pixels = std::vector<uint32_t>(1024u * 1024u);
 	HRESULT lockResult = D3D_OK;
 	HRESULT unlockResult = D3D_OK;
 	bool nullBits = false;
+	unsigned fullLocks = 0;
 	unsigned regionLocks = 0;
 	unsigned unlocks = 0;
-	void Release() {}
+	unsigned releases = 0;
+	void (*onUnlock)(void *) = nullptr;
+	void *onUnlockContext = nullptr;
+	void Release() { ++releases; }
 	HRESULT LockRect(UINT, D3DLOCKED_RECT *out, const RECT *rect, DWORD)
 	{
-		const bool full = rect->right == 1024;
-		if (!full) ++regionLocks;
+		const bool full = rect->left == 0 && rect->top == 0 &&
+		                  rect->right == static_cast<LONG>(width) && rect->bottom == static_cast<LONG>(height);
+		if (full) ++fullLocks;
+		else ++regionLocks;
 		if (FAILED(lockResult)) return lockResult;
-		out->Pitch = 1024 * sizeof(uint32_t);
-		out->pBits = !full && nullBits ? nullptr : pixels.data() + rect->top * 1024 + rect->left;
+		if (rect->left < 0 || rect->top < 0 ||
+		    rect->right > static_cast<LONG>(width) || rect->bottom > static_cast<LONG>(height))
+			return D3DERR_INVALIDCALL;
+		out->Pitch = static_cast<INT>(width * sizeof(uint32_t));
+		out->pBits = !full && nullBits ? nullptr : pixels.data() + static_cast<size_t>(rect->top) * width + rect->left;
 		return D3D_OK;
 	}
-	HRESULT UnlockRect(UINT) { ++unlocks; return unlockResult; }
+	HRESULT UnlockRect(UINT)
+	{
+		++unlocks;
+		if (const auto notify = onUnlock) {
+			onUnlock = nullptr;
+			notify(onUnlockContext);
+		}
+		return unlockResult;
+	}
 };
 
 struct TestDevice {
 	TestTexture texture;
-	std::vector<UINT> heights;
+	unsigned createCount = 0;
 	bool scissorDisabled = false;
+	TestDevice *inner = nullptr;
+	bool forwardQi = true;
+	bool emitProbeOnCaps = false;
+	HRESULT QueryInterface(REFIID riid, void **ppv)
+	{
+		if (!ppv) return E_POINTER;
+		if (inner && forwardQi) return inner->QueryInterface(riid, ppv);
+		if (!inner && riid == mc::gfx::kIidMcFontAtlasDevice) { *ppv = this; AddRef(); return S_OK; }
+		*ppv = nullptr;
+		return E_NOINTERFACE;
+	}
+	HRESULT GetDeviceCaps(D3DCAPS9 *caps)
+	{
+		if (inner) return inner->GetDeviceCaps(caps);
+		if (emitProbeOnCaps) mc::gfx::ObserveFontAtlasDeviceProbe(this);
+		return D3D_OK;
+	}
 	void AddRef() {}
 	void Release() {}
-	HRESULT CreateTexture(UINT, UINT height, UINT, DWORD, D3DFORMAT, D3DPOOL, TestTexture **out, HANDLE *)
+	HRESULT CreateTexture(UINT w, UINT h, UINT, DWORD, D3DFORMAT, D3DPOOL, TestTexture **out, HANDLE *)
 	{
-		heights.push_back(height);
+		++createCount;
+		texture.width = w;
+		texture.height = h;
+		texture.pixels.assign(static_cast<size_t>(w) * h, 0u);
 		*out = &texture;
 		return D3D_OK;
 	}
@@ -173,18 +213,17 @@ int main()
 		font.DrawTextW(nullptr, L"Line1\nLine2", -1, &drc, DT_NOCLIP, 0xFFFFFFFFu);
 		check(!dev.scissorDisabled, "DrawCachedW must preserve caller D3DRS_SCISSORTESTENABLE");
 	}
-	// A full picture of letters is replaced by one twice as high, and the text after that takes the fast path again.
 	{
-		TestDevice growDev;
-		TestFont growReal;
-		mc::gfx::ProxyID3DXFont growFont(&growDev, &growReal);
-		RECT grc{};
-		const auto draw = [&](wchar_t ch) { return growFont.DrawTextW(nullptr, &ch, 1, &grc, DT_CALCRECT, 0); };
-		for (wchar_t ch = 0x21; ch < 0x530 && growDev.heights.size() < 2u; ++ch) draw(ch);
-		check(growDev.heights.size() == 2u && growDev.heights[0] < 1024u && growDev.heights[1] == growDev.heights[0] * 2u,
-		      "a full picture must be replaced by one twice as high");
-		const unsigned fbBefore = growReal.fallback;
-		check(draw(L'W') > 0 && growReal.fallback == fbBefore, "text after that must not use the native font");
+		const unsigned releases = tex.releases;
+		tex.onUnlockContext = &font;
+		tex.onUnlock = [](void *context) { static_cast<mc::gfx::ProxyID3DXFont *>(context)->OnLostDevice(); };
+		check(measure(L'Q') > 0 && !tex.onUnlock && tex.releases == releases,
+		      "device loss during a glyph upload must leave the in-use atlas alive");
+		check(SUCCEEDED(font.OnResetDevice()), "native font reset must succeed");
+		const unsigned uploads = tex.regionLocks;
+		check(measure(L'Q') > 0 && tex.releases == releases + 1 && tex.regionLocks == uploads + 1,
+		      "the next draw rebuilds the lost atlas and uploads the glyph again");
+		check(measure(L'Q') > 0 && tex.regionLocks == uploads + 1, "the rebuilt glyph must be cached");
 	}
 	// SEH containment prevents d3dx9_25.dll OOM NULL-deref crashes from taking down the game.
 	{
@@ -195,6 +234,158 @@ int main()
 		const int r1 = safeFont.DrawTextW(nullptr, L"Test", -1, &frc, DT_RTLREADING, 0xFFFFFFFFu);
 		const int r2 = safeFont.DrawTextW(nullptr, L"Test", -1, &frc, DT_RTLREADING, 0xFFFFFFFFu);
 		check(r1 > 0 && r2 > 0 && crashingReal.fallback == 1, "SEH catches native DrawTextW crash and latches suppression");
+	}
+	// Right-sized 256x256 initial atlas, zero full-atlas clear upload, whitespace fast-path, and seamless GrowAtlas (#258 / #398209).
+	{
+		TestDevice growDev;
+		TestFont growReal;
+		HFONT bigFont = CreateFontW(-28, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+		                            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+		                            ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Arial");
+		HGDIOBJ prevObj = bigFont ? SelectObject(growReal.dc, bigFont) : nullptr;
+		mc::gfx::ProxyID3DXFont growFont(&growDev, &growReal);
+
+		RECT spRc{ 0, 0, 0, 0 };
+		const int spH = growFont.DrawTextW(nullptr, L"   ", 3, &spRc, DT_CALCRECT, 0xFFFFFFFFu);
+		check(spH > 0 && spRc.right > spRc.left && growDev.createCount == 0 && growDev.texture.regionLocks == 0,
+		      "whitespace fast-path measures advance without creating or locking atlas");
+
+		RECT aRc{ 0, 0, 0, 0 };
+		check(growFont.DrawTextW(nullptr, L"A", 1, &aRc, DT_CALCRECT, 0xFFFFFFFFu) > 0, "first inked glyph succeeds");
+		check(growDev.createCount == 1 && growDev.texture.width == 256u && growDev.texture.height == 256u &&
+		      growDev.texture.fullLocks == 0u, "initial atlas is 256x256 with zero full-atlas clear upload");
+
+		wchar_t many[180];
+		int n = 0;
+		for (wchar_t c = 0x21; c <= 0x7E && n < 179; ++c) many[n++] = c;
+		for (wchar_t c = 0x0410; c <= 0x044F && n < 179; ++c) many[n++] = c;
+		many[n] = L'\0';
+		RECT mRc{ 0, 0, 0, 0 };
+		const int mH = growFont.DrawTextW(nullptr, many, n, &mRc, DT_CALCRECT | DT_NOPREFIX, 0xFFFFFFFFu);
+		bool hasOldHalfPixels = false, hasNewHalfPixels = false;
+		for (uint32_t y = 0; y < 256u && y < growDev.texture.height; ++y) {
+			for (uint32_t x = 0; x < 256u && x < growDev.texture.width; ++x) {
+				if ((growDev.texture.pixels[static_cast<size_t>(y) * growDev.texture.width + x] >> 24) != 0u) {
+					hasOldHalfPixels = true; break;
+				}
+			}
+			if (hasOldHalfPixels) break;
+		}
+		for (uint32_t y = 256u; y < growDev.texture.height; ++y) {
+			for (uint32_t x = 0; x < growDev.texture.width; ++x) {
+				if ((growDev.texture.pixels[static_cast<size_t>(y) * growDev.texture.width + x] >> 24) != 0u) {
+					hasNewHalfPixels = true; break;
+				}
+			}
+			if (hasNewHalfPixels) break;
+		}
+		check(mH > 0 && growReal.fallback == 0u && growDev.createCount >= 2u &&
+		      growDev.texture.width >= 512u && growDev.texture.height >= 512u &&
+		      hasOldHalfPixels && hasNewHalfPixels,
+		      "GrowAtlas seamlessly grows 256->512 preserving existing glyphs and writing new ones");
+		// Batched single-LockRect per atlas phase: 158 glyphs should take <= 4 locks (256 batch + 256->512 copy + 512 batch), not 158!
+		check(growDev.texture.regionLocks <= 6u, "multi-glyph string uploads in batched LockRects instead of per-glyph");
+
+		if (prevObj) SelectObject(growReal.dc, prevObj);
+		if (bigFont) DeleteObject(bigFont);
+	}
+	// Shared FontAtlasCore LRU cache across transient ID3DXFont create->draw->release bursts (#258 / #400093).
+	{
+		TestDevice sharedDev;
+		TestFont sharedReal;
+		mc::gfx::RegisterFontAtlasCacheDevice(&sharedDev);
+		mc::gfx::FontAtlasKey k1{};
+		k1.dev = &sharedDev; k1.height = 24; k1.weight = FW_BOLD; k1.charSet = DEFAULT_CHARSET;
+		mc::gfx::NormalizeFontFaceLower(k1.faceName, L"Arial");
+		mc::gfx::FontAtlasKey k2 = k1;
+		mc::gfx::NormalizeFontFaceLower(k2.faceName, L"arial");
+
+		{
+			mc::gfx::ProxyID3DXFont f1(&sharedDev, &sharedReal, false, &k1);
+			RECT r1{ 0, 0, 400, 100 };
+			const int h1 = f1.DrawTextW(nullptr, L"Hello Market 12345", -1, &r1, DT_CALCRECT, 0xFFFFFFFFu);
+			check(h1 > 0 && sharedDev.createCount == 1u && sharedDev.texture.regionLocks == 1u,
+			      "cold multi-char string creates 1 atlas and uploads all glyphs in 1 LockRect");
+		}
+		check(sharedDev.texture.releases == 0u, "transient font release keeps shared atlas warm in LRU cache");
+		{
+			mc::gfx::ProxyID3DXFont f2(&sharedDev, &sharedReal, false, &k2);
+			RECT r2{ 0, 0, 400, 100 };
+			const int h2 = f2.DrawTextW(nullptr, L"Hello Market 12345", -1, &r2, DT_CALCRECT, 0xFFFFFFFFu);
+			check(h2 > 0 && sharedDev.createCount == 1u && sharedDev.texture.regionLocks == 1u,
+			      "second transient font with same descriptor reuses cached glyphs with 0 creates and 0 LockRects");
+		}
+		mc::gfx::UnregisterFontAtlasCacheDevice(&sharedDev);
+		check(sharedDev.texture.releases == 1u, "device unregister releases cached shared atlas cleanly");
+	}
+	// Proxy-wrapped IDirect3DDevice9 (e.g. SAMPFUNCS -> vorbisfile -> ProxyD3D11Device9, #258/#459727) must unwrap
+	// to the canonical registered device via QueryInterface or GetDeviceCaps probe so FontAtlasCore cache is shared.
+	{
+		TestDevice canonical;
+		canonical.emitProbeOnCaps = true;
+		TestDevice qiProxy;
+		qiProxy.inner = &canonical;
+		qiProxy.forwardQi = true;
+		TestDevice opaqueProxy;
+		opaqueProxy.inner = &canonical;
+		opaqueProxy.forwardQi = false;
+		TestDevice unregisteredDev;
+
+		mc::gfx::RegisterFontAtlasCacheDevice(&canonical);
+		check(mc::gfx::ResolveFontAtlasCacheDevice(&canonical) == &canonical, "canonical registered device resolves directly");
+		check(mc::gfx::ResolveFontAtlasCacheDevice(&qiProxy) == &canonical, "COM-forwarding D3D9 wrapper unwraps via QueryInterface");
+		check(mc::gfx::ResolveFontAtlasCacheDevice(&opaqueProxy) == &canonical, "non-QI-forwarding D3D9 wrapper unwraps via GetDeviceCaps probe");
+		check(mc::gfx::ResolveFontAtlasCacheDevice(&unregisteredDev) == nullptr, "unregistered device returns nullptr");
+		// Verify aliased proxies share the exact same cached FontAtlasCore and create the texture on canonical.
+		TestFont proxyReal;
+		mc::gfx::FontAtlasKey pk{};
+		pk.dev = mc::gfx::ResolveFontAtlasCacheDevice(&qiProxy);
+		pk.height = 36; pk.weight = FW_BOLD; pk.charSet = DEFAULT_CHARSET;
+		mc::gfx::NormalizeFontFaceLower(pk.faceName, L"Arial");
+		{
+			mc::gfx::ProxyID3DXFont pf1(&qiProxy, &proxyReal, false, &pk, static_cast<TestDevice *>(const_cast<void *>(pk.dev)));
+			RECT r{ 0, 0, 400, 100 };
+			check(pf1.DrawTextW(nullptr, L"CR Stall 1", -1, &r, DT_CALCRECT, 0xFFFFFFFFu) > 0, "first wrapped font draws");
+		}
+		{
+			TestDevice *c2 = mc::gfx::ResolveFontAtlasCacheDevice(&opaqueProxy);
+			mc::gfx::FontAtlasKey pk2 = pk;
+			pk2.dev = c2;
+			mc::gfx::ProxyID3DXFont pf2(&opaqueProxy, &proxyReal, false, &pk2, c2);
+			RECT r{ 0, 0, 400, 100 };
+			check(pf2.DrawTextW(nullptr, L"CR Stall 1", -1, &r, DT_CALCRECT, 0xFFFFFFFFu) > 0, "second wrapped font draws");
+		}
+		check(canonical.createCount == 1u && qiProxy.createCount == 0u && opaqueProxy.createCount == 0u &&
+		      canonical.texture.regionLocks == 1u,
+		      "wrapped proxies share one canonical FontAtlasCore with 1 create and 1 LockRect");
+		mc::gfx::UnregisterFontAtlasCacheDevice(&canonical);
+		check(mc::gfx::ResolveFontAtlasCacheDevice(&qiProxy) == nullptr &&
+		      mc::gfx::ResolveFontAtlasCacheDevice(&opaqueProxy) == nullptr &&
+		      canonical.texture.releases == 1u,
+		      "unregistering canonical clears proxy aliases and releases cached atlas");
+	}
+	// Idle native ID3DXFont lending cache avoids repeated D3DXCreateFontIndirect GDI churn on transient bursts (#258/#461245).
+	{
+		TestDevice lendDev;
+		TestFont lendReal;
+		mc::gfx::RegisterFontAtlasCacheDevice(&lendDev);
+		mc::gfx::FontAtlasKey lk{};
+		lk.dev = &lendDev; lk.height = 42; lk.weight = FW_BOLD; lk.charSet = DEFAULT_CHARSET;
+		mc::gfx::NormalizeFontFaceLower(lk.faceName, L"Arial");
+		check(mc::gfx::BorrowCachedRealFont(lk, 1u, &lendDev, 1u) == nullptr, "cold borrow returns null");
+		{
+			mc::gfx::ProxyID3DXFont f1(&lendDev, &lendReal, false, &lk, &lendDev, 1u, 1u, true);
+			RECT r{ 0, 0, 300, 80 };
+			check(f1.DrawTextW(nullptr, L"Plate 777", -1, &r, DT_CALCRECT, 0xFFFFFFFFu) > 0, "initial lent font draws");
+		}
+		auto *borrowed = mc::gfx::BorrowCachedRealFont(lk, 1u, &lendDev, 1u);
+		check(borrowed == &lendReal, "released transient font lends its native ID3DXFont back on matching descriptor");
+		check(mc::gfx::BorrowCachedRealFont(lk, 1u, &lendDev, 1u) == nullptr, "borrowed native ID3DXFont is exclusive while checked out");
+		mc::gfx::ReturnCachedRealFont(lk, 1u, &lendDev, 1u, borrowed);
+		check(mc::gfx::BorrowCachedRealFont(lk, 2u, &lendDev, 1u) == nullptr, "mismatched d3dx9 module slot does not borrow");
+		check(mc::gfx::BorrowCachedRealFont(lk, 1u, &lendDev, 2u) == nullptr, "mismatched mipLevels does not borrow");
+		mc::gfx::UnregisterFontAtlasCacheDevice(&lendDev);
+		check(mc::gfx::BorrowCachedRealFont(lk, 1u, &lendDev, 1u) == nullptr, "unregister releases cached idle native font");
 	}
 	return failures != 0;
 }

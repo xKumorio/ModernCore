@@ -67,11 +67,19 @@ struct DynBufReplayInfo {
 	bool                        simUploadSkipped        = false;
 	bool                        everPromoted            = false;
 	bool                        hasUnpromotedReplayDraw = false;
+	bool                        drawnBeforeUpload       = false;
 	bool                        clDiscardRecorded       = false;
 	BufRef                      owedRef;
 	std::vector<uint8_t>        shadowCpu;
 	std::vector<BufValidSpan>   validSpans;
 	std::vector<BufCachedSlice> cachedSlices;
+};
+
+struct PreFrameBufBackup {
+	ID3D11Buffer *dst    = nullptr;
+	ID3D11Buffer *backup = nullptr;
+	uint32_t      bytes  = 0;
+	bool          active = false;
 };
 
 struct UpDrawSpan {

@@ -28,6 +28,7 @@ struct Fixture {
 	friend void SeedRecovery(Fixture, int16_t, int64_t, int64_t, float);
 	friend void Seed(Fixture, int16_t, int64_t, float, float);
 	friend void SeedSnapped(Fixture, int16_t, int64_t, float);
+	friend bool CheckSubCamLeadAcrossOctaQueue(Fixture);
 };
 template<auto Slots, auto Sub, auto Cached>
 struct Access {
@@ -80,6 +81,47 @@ struct Access {
 		sub.periodQpc = pub == kPub + 311200 ? 200000 : kPeriod;
 		sub.prevTargetPos[0] = start;
 		sub.currTargetPos[0] = end;
+	}
+	friend bool CheckSubCamLeadAcrossOctaQueue(Fixture)
+	{
+		// When RenderThread hits a 20-50ms ExecSlow burst, SimThread can advance 3-6 frames ahead
+		// in the 8-slot presenter queue. BuildLiveView must stay on sub instead of dropping useSub
+		// to 0 and snapping camera backwards to stale s (#258/#486140).
+		auto &cam = Camera1000Hz::Instance();
+		cam.*Cached = UINT64_MAX;
+		auto &s = (cam.*Slots)[1];
+		s = {};
+		s.frameId = 1;
+		s.mode = 18;
+		s.hasTarget = s.subTickAllowed = s.mouseIgnored = true;
+		s.snapped = false;
+		s.publishQpc = kPub - 3 * kPeriod;
+		s.simPeriodQpc = kPeriod;
+		s.prevTargetPos[0] = 0.0f;
+		s.currTargetPos[0] = 1.0f;
+		auto &sub = cam.*Sub;
+		sub = {};
+		sub.valid = sub.mouseIgnored = true;
+		sub.mode = 18;
+		sub.publishQpc = kPub;
+		sub.periodQpc = kPeriod;
+		sub.prevTargetPos[0] = 4.0f;
+		sub.currTargetPos[0] = 6.0f;
+		auto evalX = [&](uint64_t lead, float &outX) -> bool {
+			cam.*Cached = UINT64_MAX;
+			sub.baseFrameId = 1u + lead;
+			D3DMATRIX view{};
+			float alpha{}, scale{}, radar{}, pos[3]{};
+			if (!cam.BuildLiveView(view, alpha, scale, radar, kPub + kPeriod / 2, 1)) return false;
+			mc::input::ExtractViewCamPos(view, pos);
+			outX = pos[0];
+			return true;
+		};
+		float x3 = 0.0f, x6 = 0.0f, x7 = 0.0f;
+		if (!evalX(3u, x3) || fabsf(x3 - 5.0f) > 0.01f) { std::printf("FAIL octa lead+3 got %.3f expected 5.0\n", x3); return false; }
+		if (!evalX(6u, x6) || fabsf(x6 - 5.0f) > 0.01f) { std::printf("FAIL octa lead+6 got %.3f expected 5.0\n", x6); return false; }
+		if (!evalX(7u, x7) || fabsf(x7 - 1.0f) > 0.01f) { std::printf("FAIL octa lead+7 got %.3f expected fallback 1.0\n", x7); return false; }
+		return true;
 	}
 };
 template struct Access<&Camera1000Hz::m_snaps, &Camera1000Hz::m_subCam, &Camera1000Hz::m_rtCachedFrameId>;
@@ -462,6 +504,34 @@ bool CheckSingleFreezeKeepsPedTickOff()
 	       PedTickEngages(200000, [](int) { return int64_t{ 22000 }; });
 }
 
+bool CheckCpuBoundPedLatchNoSelfLockIssue308()
+{
+	// Issue #308 (#401463): once CpuBoundPedLatch engages on a transient spike, subticks themselves
+	// depress full-frame MeasuredSimHz() below 85 Hz on a 94 Hz (10.6 ms) scene. The latch must exit
+	// cleanly after the 2.5 s hold when full frames are <= 11.0 ms instead of self-locking forever,
+	// while still staying locked during genuinely slow alternating 18 ms / 8 ms (77 Hz) crowds.
+	constexpr int64_t kFreq = 1000000LL;
+	mc::sim::CpuBoundPedLatch latch{};
+	int64_t t = 0;
+	for (int i = 0; i < 3; ++i, t += 22000)
+		latch.Update(t, kFreq, 22000, 100u, 100u, 90.0f, false);
+	if (!latch.active) return false;
+	for (int i = 0; i < 120; ++i, t += 13000) {
+		const int64_t work = (i & 1) ? 18000 : 8000;
+		if (!latch.Update(t, kFreq, work, 100u, 100u, 77.0f, false)) return false;
+	}
+	// After the crowd clears to 10.6 ms (94 Hz natural full frames), subticks keep measHz depressed at 82 Hz
+	// while active, and one 500 ms window after exit still reports stale 82 Hz before rebounding to 94 Hz.
+	int64_t exitAt = -1;
+	for (int i = 0; i < 400; ++i, t += 10600) {
+		const float hz = (exitAt < 0 || (t - exitAt) < 500000) ? 82.0f : 94.0f;
+		const bool on = latch.Update(t, kFreq, 10600, 100u, 100u, hz, false);
+		if (!on && exitAt < 0) exitAt = t;
+		if (on && exitAt >= 0) return false; // Must not re-trigger on the stale 500 ms window after exit!
+	}
+	return exitAt >= 0 && !latch.active;
+}
+
 bool CheckPassthroughNoSkeletonLivePose(Fixture f)
 {
 	// Amazing Online / RetainedDynamic=0: Skin=0 so RegisterLocalPedSkeleton is never called (g_reg.clump == nullptr).
@@ -539,6 +609,141 @@ bool CheckPassthroughNoSkeletonLivePose(Fixture f)
 	       skinRejected && exitArmed;
 }
 
+bool CheckAttachPreVsPostRenderCapturePose(Fixture fix)
+{
+	// #429/#444501: Two attachments bound to the same ped bone, one captured BEFORE CPed::Render at P_old
+	// (e.g. Evolve back-weapon positioned in PreRender) and one AFTER CPed::Render at P_fresh, must each keep
+	// their exact capture bone pose in FrameAnchor so GPU replay transforms both to the exact live bone pose.
+	ResetLocalLivePose();
+	mc::sim::g_subtickActive.store(true, std::memory_order_release);
+	g_active.store(true, std::memory_order_release);
+	const uint32_t seq = 41u;
+	g_reg.boneCount = 2u; g_reg.hasCapBones = true; g_reg.clump = reinterpret_cast<const void *>(0x1000u);
+	g_reg.hier = reinterpret_cast<const mc::rw::RpHAnimHierarchy *>(0x2000u);
+	for (uint32_t b = 0; b < 2u; ++b) {
+		g_reg.capBones[b] = {};
+		g_reg.capBones[b].pos[0] = 10.5f; // P_fresh (post-CPed::Render)
+		g_reg.capBones[b].quat[3] = 1.0f;
+		g_reg.capBones[b].scale[0] = g_reg.capBones[b].scale[1] = g_reg.capBones[b].scale[2] = 1.0f;
+	}
+	LocalBonePose preBone{}; preBone.pos[0] = 10.0f; preBone.quat[3] = 1.0f;   // P_old (50 cm behind P_fresh)
+	LocalBonePose postBone{}; postBone.pos[0] = 10.5f; postBone.quat[3] = 1.0f; // P_fresh
+	g_mreg.attachCount = 0u; g_mreg.vehCount = 0u; g_mreg.hasCapVeh = false;
+	RecordLocalAttachMotionId(11u, 1u, &preBone);
+	RecordLocalAttachMotionId(12u, 1u, &postBone);
+	g_preSyncedPed = true; g_preSyncedVeh = true;
+	SyncLocalLivePoseFrameSeq(seq, kPub, kPeriod, false);
+
+	// Live ped bone at mid-period (alpha=0.5 between 10.5 and 11.5 -> live=11.0).
+	g_snap.boneCount = 2u; g_snap.isRootOnly = false; g_snap.hasPrev = true;
+	g_snap.publishQpc = kPub; g_snap.periodQpc = kPeriod; g_snap.pedMaxD2 = 16.0f;
+	for (uint32_t b = 0; b < 2u; ++b) {
+		g_snap.prevNode[b] = {}; g_snap.prevNode[b].pos[0] = 10.5f; g_snap.prevNode[b].quat[3] = 1.0f;
+		g_snap.currNode[b] = {}; g_snap.currNode[b].pos[0] = 11.5f; g_snap.currNode[b].quat[3] = 1.0f;
+	}
+	Seed(fix, 18, kPub, 10.5f, 11.5f);
+	const int64_t mid = kPub + kPeriod / 2;
+	D3DMATRIX view{}; float alpha{}, scale{}, radar{};
+	Camera1000Hz::Instance().BuildLiveView(view, alpha, scale, radar, mid, 1);
+	BeginRtLocalLivePoseFrame(mid, seq);
+	LiveAttachBatch batch{};
+	const bool ok = ReadLocalAttachLiveDeltas(seq, batch, mid);
+	// Attachment 11 (captured at 10.0) must get deltaPos=+1.0 (10.0 + 1.0 = 11.0);
+	// Attachment 12 (captured at 10.5) must get deltaPos=+0.5 (10.5 + 0.5 = 11.0).
+	const bool splitOk = ok && batch.boneCount == 2u && batch.idCount == 2u &&
+	                     batch.ids[0] == 11u && batch.ids[1] == 12u &&
+	                     fabsf(batch.deltas[batch.groupOfId[0]].pivot[0] - 10.0f) < 0.001f &&
+	                     fabsf(batch.deltas[batch.groupOfId[0]].deltaPos[0] - 1.0f) < 0.001f &&
+	                     fabsf(batch.deltas[batch.groupOfId[1]].pivot[0] - 10.5f) < 0.001f &&
+	                     fabsf(batch.deltas[batch.groupOfId[1]].deltaPos[0] - 0.5f) < 0.001f;
+	ResetLocalLivePose();
+	mc::sim::g_subtickActive.store(true, std::memory_order_release);
+	g_active.store(true, std::memory_order_release);
+	g_rtFrameSeq = 0u;
+	return splitOk;
+}
+
+bool CheckTowedTrailerLivePoseAndLink(Fixture fix)
+{
+	// #489040: Towed trailer (+0x4C8) or towing tractor (+0x4C4) must resolve cleanly via
+	// ResolveLinkedTrailerVehicle and advance on the exact same live subtick timeline as the tractor
+	// while keeping its own independent articulated pose, resetting cleanly on trailer swap/unhitch.
+	alignas(16) uint8_t tractorBuf[0x500]{}, trailerBuf[0x500]{}, trailer2Buf[0x500]{}, pedBuf[0x500]{};
+	tractorBuf[0x36u]  = 2u; // ENTITY_TYPE_VEHICLE
+	trailerBuf[0x36u]  = 2u;
+	trailer2Buf[0x36u] = 2u;
+	pedBuf[0x36u]      = 3u; // ENTITY_TYPE_PED
+	const void *pTrailer = trailerBuf;
+	const void *pTractor = tractorBuf;
+	const void *pPed     = pedBuf;
+	memcpy(tractorBuf + 0x4C8u, &pTrailer, sizeof(pTrailer));
+	memcpy(trailerBuf + 0x4C4u, &pTractor, sizeof(pTractor));
+	const bool linkTrailerOk = ResolveLinkedTrailerVehicle(tractorBuf) == trailerBuf;
+	const bool linkTractorOk = ResolveLinkedTrailerVehicle(trailerBuf) == tractorBuf;
+	memcpy(tractorBuf + 0x4C8u, &pTractor, sizeof(pTractor)); // self-link rejected
+	const bool selfRejOk = ResolveLinkedTrailerVehicle(tractorBuf) == nullptr;
+	memcpy(tractorBuf + 0x4C8u, &pPed, sizeof(pPed)); // non-vehicle rejected
+	const bool nonVehRejOk = ResolveLinkedTrailerVehicle(tractorBuf) == nullptr;
+	const bool nullRejOk = ResolveLinkedTrailerVehicle(nullptr) == nullptr;
+
+	// Live pose test: tractor advances +2.0 m along X while articulated trailer advances +1.6 m along X and +0.4 m along Y.
+	ResetLocalLivePose();
+	mc::g_cfg.pedTickHz = 100u;
+	mc::sim::g_subtickActive.store(false, std::memory_order_release);
+	mc::rw::RwFrame vehFr{}, trFr{}, trFr2{};
+	vehFr.ltm.right.x = vehFr.ltm.up.y = vehFr.ltm.at.z = 1.0f;
+	vehFr.ltm.pos.x = 100.0f;
+	trFr.ltm.right.x = trFr.ltm.up.y = trFr.ltm.at.z = 1.0f;
+	trFr.ltm.pos.x = 88.0f; trFr.ltm.pos.y = 10.0f; // 12 m behind tractor cab!
+	trFr2.ltm.right.x = trFr2.ltm.up.y = trFr2.ltm.at.z = 1.0f;
+	trFr2.ltm.pos.x = 200.0f;
+
+	g_mreg.vehRoot = &vehFr; g_mreg.hasCapVeh = SampleFramePose(&vehFr, g_mreg.capVeh);
+	g_mreg.trailerRoot = &trFr; g_mreg.hasCapTrailer = SampleFramePose(&trFr, g_mreg.capTrailer);
+	RecordLocalVehicleMotionId(7u);
+	RecordLocalTrailerMotionId(19u);
+	RecordLocalTrailerMotionId(20u);
+	SyncLocalLivePoseFrameSeq(51u, kPub, kPeriod, false);
+
+	vehFr.ltm.pos.x = 102.0f;
+	trFr.ltm.pos.x  = 89.6f; trFr.ltm.pos.y = 10.4f;
+	mc::sim::g_subtickActive.store(true, std::memory_order_release);
+	PublishLocalLivePose(kPeriod, true, kPub + kPeriod, false, false);
+
+	const int64_t mid = kPub + kPeriod + kPeriod / 2;
+	Seed(fix, 18, kPub + kPeriod, 100.0f, 102.0f);
+	D3DMATRIX view{}; float alpha{}, scale{}, radar{};
+	Camera1000Hz::Instance().BuildLiveView(view, alpha, scale, radar, mid, 1);
+	BeginRtLocalLivePoseFrame(mid, 51u);
+
+	uint32_t vehIds[4]{}, trIds[4]{}; uint32_t vehCnt = 0u, trCnt = 0u;
+	LiveRigidDelta vehD{}, trD{};
+	const bool okVeh = ReadLocalVehicleLiveDelta(51u, vehIds, vehCnt, vehD, mid);
+	const bool okTr  = ReadLocalTrailerLiveDelta(51u, trIds, trCnt, trD, mid);
+	const bool interpOk = okVeh && okTr && trCnt == 2u && trIds[0] == 19u && trIds[1] == 20u &&
+	                      fabsf(vehD.deltaPos[0] - 1.0f) < 0.001f &&
+	                      fabsf(trD.deltaPos[0] - 0.8f) < 0.001f &&
+	                      fabsf(trD.deltaPos[1] - 0.2f) < 0.001f;
+
+	// Swapping to a different trailer resets trailer history (no interpolation jump from 89.6 -> 200.0).
+	g_mreg.trailerRoot = &trFr2; g_mreg.hasCapTrailer = SampleFramePose(&trFr2, g_mreg.capTrailer);
+	g_mreg.trailerCount = 0u; RecordLocalTrailerMotionId(25u);
+	SyncLocalLivePoseFrameSeq(52u, kPub + 2 * kPeriod, kPeriod, false);
+	const bool swapResetOk = g_snap.hasTrailer && !g_snap.hasPrevTrailer && fabsf(g_snap.currTrailer.pos[0] - 200.0f) < 0.001f;
+
+	// Unhitching clears trailer live pose without disrupting tractor.
+	g_mreg.trailerRoot = nullptr; g_mreg.hasCapTrailer = false; g_mreg.trailerCount = 0u;
+	PublishLocalLivePose(kPeriod, true, kPub + 3 * kPeriod, false, false);
+	const bool unhitchOk = g_snap.hasVeh && !g_snap.hasTrailer && !g_snap.hasPrevTrailer;
+
+	ResetLocalLivePose();
+	mc::sim::g_subtickActive.store(true, std::memory_order_release);
+	g_active.store(true, std::memory_order_release);
+	g_rtFrameSeq = 0u;
+	return linkTrailerOk && linkTractorOk && selfRejOk && nonVehRejOk && nullRejOk &&
+	       interpOk && swapResetOk && unhitchOk;
+}
+
 }
 
 int main()
@@ -575,7 +780,11 @@ int main()
 	errors += !CheckPedExitBoneDeltaHandoff();
 	errors += !CheckCpuBoundPedLatchNoFlap();
 	errors += !CheckSingleFreezeKeepsPedTickOff();
+	errors += !CheckCpuBoundPedLatchNoSelfLockIssue308();
 	errors += !CheckPassthroughNoSkeletonLivePose(Fixture{});
+	errors += !CheckAttachPreVsPostRenderCapturePose(Fixture{});
+	errors += !CheckSubCamLeadAcrossOctaQueue(Fixture{});
+	errors += !CheckTowedTrailerLivePoseAndLink(Fixture{});
 	std::printf("vehicle_stall errors=%d\n", errors);
 	return errors != 0;
 }

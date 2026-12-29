@@ -64,15 +64,17 @@ StageCounter            g_hpStage{0u, kMaxAnchors};
 float                   g_labelRawPos[kMaxAnchors][3]{};
 
 struct RecentTagMotion {
-	float pos[3]{};
-	float negDelta[3]{};
-	float prevNegDelta[3]{};
-	bool  hasPrevDelta = false;
+	float    pos[3]{};
+	float    negDelta[3]{};
+	float    prevNegDelta[3]{};
+	uint32_t motionId     = 0u;
+	bool     hasPrevDelta = false;
 };
 RecentTagMotion         g_recentTags[kMaxAnchors]{};
 uint32_t                g_recentTagCount = 0;
 uint64_t                g_recentTagFrame = UINT64_MAX;
 
+constexpr uint32_t      kMaxHpTrack = 512u;
 struct HpTrackPos {
 	float    pos[3]{};
 	float    prevNegDelta[3]{};
@@ -80,16 +82,17 @@ struct HpTrackPos {
 	bool     used         = false;
 	bool     hasPrevDelta = false;
 };
-HpTrackPos              g_hpPrev[256]{};
+HpTrackPos              g_hpPrev[kMaxHpTrack]{};
 uint32_t                g_hpPrevCount = 0;
 uint64_t                g_hpPrevFrame = UINT64_MAX;
-HpTrackPos              g_hpCurr[256]{};
+HpTrackPos              g_hpCurr[kMaxHpTrack]{};
 uint32_t                g_hpCurrCount = 0;
 uint64_t                g_hpCurrFrame = UINT64_MAX;
 
 struct AnchorPrevEntry {
-	uint64_t hash  = 0;
-	uint32_t color = 0;
+	uint64_t hash       = 0;
+	uint64_t structHash = 0;
+	uint32_t color      = 0;
 	float    pos[3]{};
 	float    prevNegDelta[3]{};
 	bool     used         = false;
@@ -110,7 +113,9 @@ uint32_t                g_currTagCount   = 0;
 uint64_t                g_currTagFrame   = UINT64_MAX;
 
 uint64_t                g_tmpHashes[kMaxAnchors]{};
+uint64_t                g_tmpStructHashes[kMaxAnchors]{};
 uint8_t                 g_tmpMatched[kMaxAnchors]{};
+uint32_t                g_tmpMotionIds[kMaxAnchors]{};
 
 struct AnchorCarryMeta {
 	float    prevNegDelta[3]{};
@@ -123,7 +128,7 @@ struct SubmittedWtBatch {
 	uint32_t metaOff  = 0;
 	uint32_t count    = 0;
 };
-constexpr uint32_t      kMaxFrameWtBatches = 64u;
+constexpr uint32_t      kMaxFrameWtBatches = 512u;
 constexpr uint32_t      kMaxFrameWtMetas   = 4096u;
 AnchorCarryMeta         g_tmpCarry[kMaxAnchors]{};
 SubmittedWtBatch        g_wtFrameBatches[kMaxFrameWtBatches]{};
@@ -153,6 +158,41 @@ uint64_t HashAnchorKey(const char *text, bool isTag)
 	uint64_t h = isTag ? 14695981039346656037ull : 1099511628211ull;
 	for (const unsigned char *p = reinterpret_cast<const unsigned char *>(text); *p; ++p) {
 		h ^= static_cast<uint64_t>(*p);
+		h *= 1099511628211ull;
+	}
+	return h ? h : 1ull;
+}
+
+// Frame-invariant identity hash for dynamic 3D labels whose numbers change every tick:
+// - SA-MP /dl vehicle debug labels ("[id: %d, type: %d...]\nDistance: %.2fm\ncPos: ...") hash their unique "[id: <N>" prefix
+//   so close <-> far format switches and moving coordinates stay 1-to-1 locked to the exact vehicle.
+// - Other live numeric labels (timers, speedometers, live HP/distance) normalize numeric runs to '#'.
+uint64_t HashDynamicTemplateKey(const char *text, bool isTag)
+{
+	if (!text) return 1ull;
+	uint64_t h = isTag ? 0x9E3779B97F4A7C15ull : 0x517CC1B727220A95ull;
+	if (!isTag && text[0] == '[' && text[1] == 'i' && text[2] == 'd' && text[3] == ':' && text[4] == ' ') {
+		for (const unsigned char *p = reinterpret_cast<const unsigned char *>(text); *p && *p != ',' && *p != ']' && *p != '\n'; ++p) {
+			h ^= static_cast<uint64_t>(*p);
+			h *= 1099511628211ull;
+		}
+		return h ? h : 1ull;
+	}
+	bool inNum = false;
+	for (const unsigned char *p = reinterpret_cast<const unsigned char *>(text); *p; ++p) {
+		const unsigned char ch = *p;
+		const bool isDig = (ch >= '0' && ch <= '9');
+		const bool isNumPart = isDig || ((ch == '.' || ch == '-') && p[1] >= '0' && p[1] <= '9');
+		if (isNumPart) {
+			if (!inNum) {
+				h ^= static_cast<uint64_t>('#');
+				h *= 1099511628211ull;
+				inNum = true;
+			}
+			continue;
+		}
+		inNum = false;
+		h ^= static_cast<uint64_t>(ch);
 		h *= 1099511628211ull;
 	}
 	return h ? h : 1ull;
@@ -189,9 +229,11 @@ void MatchBatchAnchorMotion(gfx::WorldTextAnchor *anchors, uint32_t count, bool 
 		anchors[i].negDeltaPos[1] = 0.0f;
 		anchors[i].negDeltaPos[2] = 0.0f;
 		const char *text = isTag ? anchors[i].text : g_labelText + anchors[i].labelTextOffset;
-		g_tmpHashes[i]  = HashAnchorKey(text, isTag);
-		g_tmpMatched[i] = 0u;
-		g_tmpCarry[i]   = AnchorCarryMeta{};
+		g_tmpHashes[i]       = HashAnchorKey(text, isTag);
+		g_tmpStructHashes[i] = HashDynamicTemplateKey(text, isTag);
+		g_tmpMatched[i]      = 0u;
+		g_tmpMotionIds[i]    = 0u;
+		g_tmpCarry[i]        = AnchorCarryMeta{};
 		g_tmpCarry[i].streamKind = isTag ? 1u : 0u;
 	}
 
@@ -217,8 +259,10 @@ void MatchBatchAnchorMotion(gfx::WorldTextAnchor *anchors, uint32_t count, bool 
 			}
 		}
 
-		// Pass 2: bijective nearest-neighbor for moving labels (tight 0.8 m cap on duplicate texts; 12 m on unique tags/labels).
+		// Pass 2: bijective nearest-neighbor for moving labels (up to 4 m with velocity prediction on duplicate texts,
+		// covering 150 mph family convoys like "[E] THE INCIDENT Family"; 12+ m on unique tags/labels).
 		for (uint32_t i = 0; i < count; ++i) {
+			g_tmpMotionIds[i] = 0u;
 			if (g_tmpMatched[i]) continue;
 			const uint64_t h = g_tmpHashes[i];
 			const uint32_t c = anchors[i].color;
@@ -234,7 +278,9 @@ void MatchBatchAnchorMotion(gfx::WorldTextAnchor *anchors, uint32_t count, bool 
 			}
 			const bool isDup = (dupCnt > 1u);
 			const float frameMax = MotionTracker::Instance().FrameMaxDistSq();
-			float bestD2 = isDup ? 0.64f : ((frameMax > 144.0f) ? frameMax : 144.0f);
+			const float maxRawD2 = isDup ? 16.0f : ((frameMax > 144.0f) ? frameMax : 144.0f);
+			float bestScore = maxRawD2;
+			float bestRawD2 = maxRawD2;
 			int bestJ = -1;
 			for (uint32_t j = 0; j < prevCount; ++j) {
 				if (prevArr[j].used || prevArr[j].hash != h) continue;
@@ -242,16 +288,100 @@ void MatchBatchAnchorMotion(gfx::WorldTextAnchor *anchors, uint32_t count, bool 
 				const float dx = prevArr[j].pos[0] - anchors[i].pos[0];
 				const float dy = prevArr[j].pos[1] - anchors[i].pos[1];
 				const float dz = prevArr[j].pos[2] - anchors[i].pos[2];
-				const float d2 = dx * dx + dy * dy + dz * dz;
-				if (d2 < bestD2) { bestD2 = d2; bestJ = static_cast<int>(j); }
+				const float rawD2 = dx * dx + dy * dy + dz * dz;
+				if (rawD2 >= maxRawD2) continue;
+				float score = rawD2;
+				if (isDup && prevArr[j].hasPrevDelta) {
+					const float pdx = (prevArr[j].pos[0] - prevArr[j].prevNegDelta[0]) - anchors[i].pos[0];
+					const float pdy = (prevArr[j].pos[1] - prevArr[j].prevNegDelta[1]) - anchors[i].pos[1];
+					const float pdz = (prevArr[j].pos[2] - prevArr[j].prevNegDelta[2]) - anchors[i].pos[2];
+					const float predD2 = pdx * pdx + pdy * pdy + pdz * pdz;
+					if (predD2 < score) score = predD2;
+				}
+				if (score < bestScore) { bestScore = score; bestRawD2 = rawD2; bestJ = static_cast<int>(j); }
 			}
 			if (bestJ >= 0) {
 				prevArr[bestJ].used = true;
 				g_tmpMatched[i]     = 1u;
-				if (bestD2 > 1e-6f) {
-					anchors[i].negDeltaPos[0] = prevArr[bestJ].pos[0] - anchors[i].pos[0];
-					anchors[i].negDeltaPos[1] = prevArr[bestJ].pos[1] - anchors[i].pos[1];
-					anchors[i].negDeltaPos[2] = prevArr[bestJ].pos[2] - anchors[i].pos[2];
+				if (bestRawD2 > 1e-6f) {
+					const float ndx = prevArr[bestJ].pos[0] - anchors[i].pos[0];
+					const float ndy = prevArr[bestJ].pos[1] - anchors[i].pos[1];
+					const float ndz = prevArr[bestJ].pos[2] - anchors[i].pos[2];
+					const auto &mt = MotionTracker::Instance();
+					const uint32_t mid = mt.FindNearestMovingMotionIdByVelocity(
+						anchors[i].pos[0], anchors[i].pos[1], anchors[i].pos[2], -ndx, -ndy, -ndz, 16.0f);
+					if (mid != 0u && mt.GetDeltaNegPosAtPoint(mid, anchors[i].pos, anchors[i].negDeltaPos)) {
+						g_tmpMotionIds[i] = mid;
+					} else {
+						anchors[i].negDeltaPos[0] = ndx;
+						anchors[i].negDeltaPos[1] = ndy;
+						anchors[i].negDeltaPos[2] = ndz;
+					}
+					if (prevArr[bestJ].hasPrevDelta) {
+						g_tmpCarry[i].prevNegDelta[0] = prevArr[bestJ].prevNegDelta[0];
+						g_tmpCarry[i].prevNegDelta[1] = prevArr[bestJ].prevNegDelta[1];
+						g_tmpCarry[i].prevNegDelta[2] = prevArr[bestJ].prevNegDelta[2];
+						g_tmpCarry[i].hasPrevDelta    = 1u;
+					}
+				}
+			}
+		}
+
+		// Pass 3: dynamic-text fallback (e.g. SA-MP /dl with live Distance/cPos/Health, or live speed/timer labels).
+		for (uint32_t i = 0; i < count; ++i) {
+			if (g_tmpMatched[i]) continue;
+			const uint64_t sh = g_tmpStructHashes[i];
+			const uint32_t c  = anchors[i].color;
+			uint32_t dupCnt = 0u;
+			for (uint32_t k = 0; k < count; ++k) {
+				if (g_tmpStructHashes[k] == sh && ++dupCnt > 1u) break;
+			}
+			if (dupCnt <= 1u) {
+				uint32_t prevDup = 0u;
+				for (uint32_t j = 0; j < prevCount; ++j) {
+					if (prevArr[j].structHash == sh && ++prevDup > 1u) { dupCnt = 2u; break; }
+				}
+			}
+			const bool isDup = (dupCnt > 1u);
+			const float frameMax = MotionTracker::Instance().FrameMaxDistSq();
+			const float maxRawD2 = isDup ? 16.0f : ((frameMax > 144.0f) ? frameMax : 144.0f);
+			float bestScore = maxRawD2;
+			float bestRawD2 = maxRawD2;
+			int bestJ = -1;
+			for (uint32_t j = 0; j < prevCount; ++j) {
+				if (prevArr[j].used || prevArr[j].structHash != sh || prevArr[j].color != c) continue;
+				const float dx = prevArr[j].pos[0] - anchors[i].pos[0];
+				const float dy = prevArr[j].pos[1] - anchors[i].pos[1];
+				const float dz = prevArr[j].pos[2] - anchors[i].pos[2];
+				const float rawD2 = dx * dx + dy * dy + dz * dz;
+				if (rawD2 >= maxRawD2) continue;
+				float score = rawD2;
+				if (isDup && prevArr[j].hasPrevDelta) {
+					const float pdx = (prevArr[j].pos[0] - prevArr[j].prevNegDelta[0]) - anchors[i].pos[0];
+					const float pdy = (prevArr[j].pos[1] - prevArr[j].prevNegDelta[1]) - anchors[i].pos[1];
+					const float pdz = (prevArr[j].pos[2] - prevArr[j].prevNegDelta[2]) - anchors[i].pos[2];
+					const float predD2 = pdx * pdx + pdy * pdy + pdz * pdz;
+					if (predD2 < score) score = predD2;
+				}
+				if (score < bestScore) { bestScore = score; bestRawD2 = rawD2; bestJ = static_cast<int>(j); }
+			}
+			if (bestJ >= 0) {
+				prevArr[bestJ].used = true;
+				g_tmpMatched[i]     = 1u;
+				if (bestRawD2 > 1e-6f) {
+					const float ndx = prevArr[bestJ].pos[0] - anchors[i].pos[0];
+					const float ndy = prevArr[bestJ].pos[1] - anchors[i].pos[1];
+					const float ndz = prevArr[bestJ].pos[2] - anchors[i].pos[2];
+					const auto &mt = MotionTracker::Instance();
+					const uint32_t mid = mt.FindNearestMovingMotionIdByVelocity(
+						anchors[i].pos[0], anchors[i].pos[1], anchors[i].pos[2], -ndx, -ndy, -ndz, 16.0f);
+					if (mid != 0u && mt.GetDeltaNegPosAtPoint(mid, anchors[i].pos, anchors[i].negDeltaPos)) {
+						g_tmpMotionIds[i] = mid;
+					} else {
+						anchors[i].negDeltaPos[0] = ndx;
+						anchors[i].negDeltaPos[1] = ndy;
+						anchors[i].negDeltaPos[2] = ndz;
+					}
 					if (prevArr[bestJ].hasPrevDelta) {
 						g_tmpCarry[i].prevNegDelta[0] = prevArr[bestJ].prevNegDelta[0];
 						g_tmpCarry[i].prevNegDelta[1] = prevArr[bestJ].prevNegDelta[1];
@@ -266,9 +396,10 @@ void MatchBatchAnchorMotion(gfx::WorldTextAnchor *anchors, uint32_t count, bool 
 	if (curFrame != UINT64_MAX) {
 		for (uint32_t i = 0; i < count && currCount < kMaxAnchors; ++i) {
 			const uint32_t ci = currCount++;
-			auto &dst  = currArr[ci];
-			dst.hash   = g_tmpHashes[i];
-			dst.color  = anchors[i].color;
+			auto &dst      = currArr[ci];
+			dst.hash       = g_tmpHashes[i];
+			dst.structHash = g_tmpStructHashes[i];
+			dst.color      = anchors[i].color;
 			dst.pos[0] = anchors[i].pos[0];
 			dst.pos[1] = anchors[i].pos[1];
 			dst.pos[2] = anchors[i].pos[2];
@@ -360,7 +491,9 @@ void FlushLabelsSeh()
 					                  label.negDeltaPos[1] * label.negDeltaPos[1] +
 					                  label.negDeltaPos[2] * label.negDeltaPos[2];
 					uint8_t boneIdx = 0u;
-					if (MatchLocalVehOccupantPoint(g_labelRawPos[i]) || (nd2 > 1e-6f && MatchLocalVehPoint(g_labelRawPos[i]))) {
+					const uint32_t mid = g_tmpMotionIds[i];
+					if (IsLocalVehicleMotionId(mid) || MatchLocalVehOccupantPoint(g_labelRawPos[i]) ||
+					    (nd2 > 1e-6f && mid == 0u && MatchLocalVehPoint(g_labelRawPos[i]))) {
 						label.flags |= gfx::kWorldTextFlagLocalVeh;
 					} else if (MatchLocalPedSimPoint(g_labelRawPos[i], nd2 > 1e-6f, prevP, boneIdx)) {
 						label.flags |= gfx::kWorldTextFlagLocalPed;
@@ -389,7 +522,7 @@ void FlushLabelsSeh()
 	}
 }
 
-void StageTagSeh(const float *pos, const char *text, uint32_t color, float dist)
+void StageTagSeh(const float *pos, const char *text, uint32_t color, float dist, bool drawAfkIcon)
 {
 	__try {
 		if (!pos || !text || text[0] == '\0' || g_tagCount >= kMaxAnchors) return;
@@ -402,7 +535,8 @@ void StageTagSeh(const float *pos, const char *text, uint32_t color, float dist)
 		// Exact samp.dll CPlayerTags::DrawLabel & DrawHealthBar world-Z anchor (0x686D6/0x686F7 & 0x689CE/0x689F1).
 		a.pos[2] = pos[2] + 0.20f + dist * 0.0475f;
 		a.color  = ((color & 0xFF000000u) == 0u) ? (color | 0xFF000000u) : color;
-		a.flags  = gfx::kWorldTextFlagShadow | gfx::kWorldTextFlagNameTag;
+		a.flags  = gfx::kWorldTextFlagShadow | gfx::kWorldTextFlagNameTag |
+		           (drawAfkIcon ? gfx::kWorldTextFlagAfkIcon : 0u);
 		a.liveBoneIdx = 0u;
 		CopyAnchorText(a.text, text);
 		++g_tagCount;
@@ -461,6 +595,7 @@ void FlushHealthBarsSeh()
 				g_tmpCarry[hi] = AnchorCarryMeta{};
 				g_tmpCarry[hi].streamKind = 2u;
 				bool matched = false;
+				uint32_t hpMid = 0u;
 				if (cf == g_recentTagFrame) {
 					for (uint32_t i = 0; i < g_recentTagCount; ++i) {
 						const auto &rt = g_recentTags[i];
@@ -471,6 +606,7 @@ void FlushHealthBarsSeh()
 							a.negDeltaPos[0] = rt.negDelta[0];
 							a.negDeltaPos[1] = rt.negDelta[1];
 							a.negDeltaPos[2] = rt.negDelta[2];
+							hpMid            = rt.motionId;
 							if (rt.hasPrevDelta) {
 								g_tmpCarry[hi].prevNegDelta[0] = rt.prevNegDelta[0];
 								g_tmpCarry[hi].prevNegDelta[1] = rt.prevNegDelta[1];
@@ -497,9 +633,19 @@ void FlushHealthBarsSeh()
 					}
 					if (bestIdx >= 0) {
 						g_hpPrev[bestIdx].used = true;
-						a.negDeltaPos[0] = g_hpPrev[bestIdx].pos[0] - a.pos[0];
-						a.negDeltaPos[1] = g_hpPrev[bestIdx].pos[1] - a.pos[1];
-						a.negDeltaPos[2] = g_hpPrev[bestIdx].pos[2] - a.pos[2];
+						const float ndx = g_hpPrev[bestIdx].pos[0] - a.pos[0];
+						const float ndy = g_hpPrev[bestIdx].pos[1] - a.pos[1];
+						const float ndz = g_hpPrev[bestIdx].pos[2] - a.pos[2];
+						const auto &mt = MotionTracker::Instance();
+						const uint32_t mid = (bestD2 > 1e-6f)
+							? mt.FindNearestMovingMotionIdByVelocity(a.pos[0], a.pos[1], a.pos[2], -ndx, -ndy, -ndz, 16.0f) : 0u;
+						if (mid != 0u && mt.GetDeltaNegPosAtPoint(mid, a.pos, a.negDeltaPos)) {
+							hpMid = mid;
+						} else {
+							a.negDeltaPos[0] = ndx;
+							a.negDeltaPos[1] = ndy;
+							a.negDeltaPos[2] = ndz;
+						}
 						if (g_hpPrev[bestIdx].hasPrevDelta) {
 							g_tmpCarry[hi].prevNegDelta[0] = g_hpPrev[bestIdx].prevNegDelta[0];
 							g_tmpCarry[hi].prevNegDelta[1] = g_hpPrev[bestIdx].prevNegDelta[1];
@@ -508,7 +654,7 @@ void FlushHealthBarsSeh()
 						}
 					}
 				}
-				if (g_hpCurrCount < 256u) {
+				if (g_hpCurrCount < kMaxHpTrack) {
 					const uint32_t ci = g_hpCurrCount++;
 					auto &c = g_hpCurr[ci];
 					c.pos[0] = a.pos[0]; c.pos[1] = a.pos[1]; c.pos[2] = a.pos[2];
@@ -529,7 +675,7 @@ void FlushHealthBarsSeh()
 					const float nd2 = a.negDeltaPos[0] * a.negDeltaPos[0] +
 					                  a.negDeltaPos[1] * a.negDeltaPos[1] +
 					                  a.negDeltaPos[2] * a.negDeltaPos[2];
-					if (MatchLocalVehOccupantPoint(g_hpRawPos[hi])) {
+					if (IsLocalVehicleMotionId(hpMid) || MatchLocalVehOccupantPoint(g_hpRawPos[hi])) {
 						a.flags |= gfx::kWorldTextFlagLocalVeh;
 					} else if (MatchLocalPedSimPoint(g_hpRawPos[hi], nd2 > 1e-6f, prevP, boneIdx)) {
 						a.flags |= gfx::kWorldTextFlagLocalPed;
@@ -568,7 +714,7 @@ void FlushTagsSeh()
 				const float nd2 = a.negDeltaPos[0] * a.negDeltaPos[0] +
 				                  a.negDeltaPos[1] * a.negDeltaPos[1] +
 				                  a.negDeltaPos[2] * a.negDeltaPos[2];
-				if (MatchLocalVehOccupantPoint(g_tagRawPos[i])) {
+				if (IsLocalVehicleMotionId(g_tmpMotionIds[i]) || MatchLocalVehOccupantPoint(g_tagRawPos[i])) {
 					a.flags |= gfx::kWorldTextFlagLocalVeh;
 				} else if (MatchLocalPedSimPoint(g_tagRawPos[i], nd2 > 1e-6f, prevP, boneIdx)) {
 					a.flags |= gfx::kWorldTextFlagLocalPed;
@@ -580,6 +726,7 @@ void FlushTagsSeh()
 			rt.prevNegDelta[0] = g_tmpCarry[i].prevNegDelta[0];
 			rt.prevNegDelta[1] = g_tmpCarry[i].prevNegDelta[1];
 			rt.prevNegDelta[2] = g_tmpCarry[i].prevNegDelta[2];
+			rt.motionId        = g_tmpMotionIds[i];
 			rt.hasPrevDelta    = (g_tmpCarry[i].hasPrevDelta != 0u);
 		}
 		const uint32_t sIdx = g_dev->SubmitWorldTextBatch(g_tagStaged, g_tagCount);
@@ -649,7 +796,7 @@ void __fastcall hkTagDraw(void *self, void *edx, const float *pos, const char *t
 {
 	if (g_inTagPass) {
 		if (IsL5Active())
-			StageTagSeh(pos, text, color, dist);
+			StageTagSeh(pos, text, color, dist, gfx::ShouldDrawNameTagAfkIcon(bDrawStatus, status));
 		return;
 	}
 	g_origTagDraw(self, edx, pos, text, color, dist, bDrawStatus, status);
@@ -698,6 +845,13 @@ bool TryActivateWorldTextL5(gfx::ProxyD3D11Device9 *dev)
 		if (!g_scanAttempted) {
 			g_scanAttempted = true;
 			LogInfo("WorldTextL5: Radmir clientside.dll detected (hooks CLabel::Begin/Draw) -> staying at L4");
+		}
+		return false;
+	}
+	if (!IsGta10US()) {
+		if (!g_scanAttempted) {
+			g_scanAttempted = true;
+			LogInfo("WorldTextL5: non-1.0US executable -> staying at L4 (native samp.dll LOS)");
 		}
 		return false;
 	}
@@ -755,8 +909,8 @@ bool TryActivateWorldTextL5(gfx::ProxyD3D11Device9 *dev)
 
 	g_installed = true;
 	SentinelPromoteToL5();
-	LogInfo("WorldTextL5: active (3DLabels=1 NameTags=%d HealthBars=%d ParallelLOS=%d FLA=%d)",
-	        g_hasNameTags ? 1 : 0, g_hasHealthBars ? 1 : 0, SentinelEnv().hasFLA ? 0 : 1, SentinelEnv().hasFLA ? 1 : 0);
+	LogInfo("WorldTextL5: active (3DLabels=1 NameTags=%d HealthBars=%d NativeLOS=1 FLA=%d)",
+	        g_hasNameTags ? 1 : 0, g_hasHealthBars ? 1 : 0, SentinelEnv().hasFLA ? 1 : 0);
 	return true;
 }
 
@@ -812,9 +966,15 @@ void PatchWorldTextHandoffUPrev(gfx::ProxyD3D11Device9 *dev, float uPrev)
 			                 a.negDeltaPos[2] * a.negDeltaPos[2];
 			const bool moved = (d2 > 1e-12f);
 			if (moved && applyCarry && m.hasPrevDelta) {
-				a.negDeltaPos[0] += uPrev * m.prevNegDelta[0];
-				a.negDeltaPos[1] += uPrev * m.prevNegDelta[1];
-				a.negDeltaPos[2] += uPrev * m.prevNegDelta[2];
+				const float effU = (uPrev > 0.98f) ? 0.98f : uPrev;
+				const float nx = a.negDeltaPos[0] + effU * m.prevNegDelta[0];
+				const float ny = a.negDeltaPos[1] + effU * m.prevNegDelta[1];
+				const float nz = a.negDeltaPos[2] + effU * m.prevNegDelta[2];
+				const float frameMax = MotionTracker::Instance().FrameMaxDistSq();
+				const float maxCarryD2 = (frameMax * 2.25f > 400.0f) ? (frameMax * 2.25f) : 400.0f;
+				if (nx * nx + ny * ny + nz * nz <= maxCarryD2) {
+					a.negDeltaPos[0] = nx; a.negDeltaPos[1] = ny; a.negDeltaPos[2] = nz;
+				}
 			}
 			const bool keepPrev = moved && !spikeClear;
 			if (m.currIdx != 0xFFFFu) {

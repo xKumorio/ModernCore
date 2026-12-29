@@ -29,7 +29,7 @@ bool SafeReadBytes(const void *site, void *data, size_t size)
 	return true;
 }
 
-bool PatchTrampoline(uintptr_t address, size_t, const uint8_t *, void *, void **resume)
+bool PatchTrampoline(uintptr_t address, size_t, const uint8_t *, void *, void **resume, const char *)
 {
 	++g_installs;
 	if (address != gta::kPedGroundColLitLerp) return false;

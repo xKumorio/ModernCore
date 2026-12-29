@@ -70,6 +70,9 @@ void RawInputThread::Stop()
 
 bool RawInputThread::IsGameFocused() const
 {
+	// Honor authoritative WM_ACTIVATEAPP focus state alongside GetForegroundWindow() so Anti-AFK
+	// plugins hooking GetForegroundWindow() cannot keep UI-boosted SimHz or raw mouse active while unfocused (#481).
+	if (!m_appActive.load(std::memory_order_acquire)) return false;
 	HWND hwnd = m_gameHwnd.load(std::memory_order_acquire);
 	if (!hwnd) return false;
 	HWND fg = GetForegroundWindow();

@@ -30,16 +30,24 @@ struct Upload { inline static void (D3D11Executor::*value)(const FrameCmdBuffer 
 struct Recording { inline static bool D3D11Executor::*value{}; };
 struct Aborted { inline static bool D3D11Executor::*value{}; };
 struct Native { inline static bool D3D11Executor::*value{}; };
+struct Device { inline static ID3D11Device *D3D11Executor::*value{}; };
 struct Context { inline static ID3D11DeviceContext *D3D11Executor::*value{}; };
 struct Deferred { inline static ID3D11DeviceContext *D3D11Executor::*value{}; };
 struct Stats { inline static std::vector<DynBufReplayInfo> D3D11Executor::*value{}; };
+struct CapturePre { inline static void (D3D11Executor::*value)(){}; };
+struct RestorePre { inline static void (D3D11Executor::*value)(){}; };
+struct ReleasePre { inline static void (D3D11Executor::*value)(){}; };
 template struct Access<Upload, &D3D11Executor::HandleUploadBuffer>;
 template struct Access<Recording, &D3D11Executor::m_recordingReplayCl>;
 template struct Access<Aborted, &D3D11Executor::m_clAbort>;
 template struct Access<Native, &D3D11Executor::m_driverCmdLists>;
+template struct Access<Device, &D3D11Executor::m_dev>;
 template struct Access<Context, &D3D11Executor::m_ctx>;
 template struct Access<Deferred, &D3D11Executor::m_defCtx>;
 template struct Access<Stats, &D3D11Executor::m_dynBufStats>;
+template struct Access<CapturePre, &D3D11Executor::CapturePreFrameBufBackups>;
+template struct Access<RestorePre, &D3D11Executor::RestorePreFrameBufBackups>;
+template struct Access<ReleasePre, &D3D11Executor::ReleasePreFrameBufBackups>;
 
 static int failures;
 static void Check(bool ok, const char *msg)
@@ -146,6 +154,62 @@ int main()
 	stage->Release();
 	first->Release();
 	last->Release();
+
+	// Regression (#319): unpromoted multi-discard buffers and static draw-before-upload buffers must replay exact versions.
+	{
+		ex.*Recording::value = false;
+		ex.*Device::value = dev;
+		ex.*Context::value = imm;
+		ID3D11Buffer *stBuf = nullptr, *stStage = nullptr;
+		D3D11_BUFFER_DESC sbd{ 8, D3D11_USAGE_DEFAULT, D3D11_BIND_VERTEX_BUFFER, 0, 0, 0 };
+		D3D11_BUFFER_DESC rbd{ 8, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0 };
+		if (FAILED(dev->CreateBuffer(&sbd, nullptr, &stBuf)) || FAILED(dev->CreateBuffer(&rbd, nullptr, &stStage))) return 2;
+		imm->UpdateSubresource(stBuf, 0, nullptr, words, 0, 0); // pre-frame: {10, 20}
+		auto &stats = ex.*Stats::value;
+		stats.clear();
+		auto &info = stats.emplace_back();
+		info.buf = stBuf;
+		info.uploadCount = 1u;
+		info.isDynamic = false;
+		info.drawnBeforeUpload = true;
+		(ex.*CapturePre::value)();
+		// Sim mid-frame upload overwrites stBuf with {30, 40}.
+		imm->UpdateSubresource(stBuf, 0, nullptr, words + 2, 0, 0);
+		Check(ReadWords(imm, stStage, stBuf, 30, 40), "sim overwrite failed");
+		// Replay start restores pre-frame {10, 20}, then mid-frame HandleUploadBuffer re-applies {30, 40}.
+		(ex.*RestorePre::value)();
+		Check(ReadWords(imm, stStage, stBuf, 10, 20), "static draw-before-upload pre-frame restore failed");
+		uint64_t t = 0; uint32_t cnt = 0;
+		const CmdUploadBuffer up{ stBuf, 0u, src + 8u, 8u, 0u, 0u };
+		(ex.*Upload::value)(frame, up, true, false, false, t, cnt);
+		Check(ReadWords(imm, stStage, stBuf, 30, 40), "static draw-before-upload replay re-upload skipped");
+		// Unpromoted multi-discard buffer (everPromoted=false, hasUnpromotedReplayDraw=false) must NOT be skipped on Replay.
+		ID3D11Buffer *dynBuf = nullptr;
+		D3D11_BUFFER_DESC dbd{ 8, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
+		if (FAILED(dev->CreateBuffer(&dbd, nullptr, &dynBuf))) return 2;
+		D3D11_MAPPED_SUBRESOURCE dm{};
+		if (SUCCEEDED(imm->Map(dynBuf, 0, D3D11_MAP_WRITE_DISCARD, 0, &dm))) {
+			std::memcpy(dm.pData, words + 2, 8);
+			imm->Unmap(dynBuf, 0);
+		}
+		stats.clear();
+		auto &dinfo = stats.emplace_back();
+		dinfo.buf = dynBuf;
+		dinfo.uploadCount = 2u;
+		dinfo.discardCount = 2u;
+		dinfo.isDynamic = true;
+		dinfo.everPromoted = false;
+		dinfo.hasUnpromotedReplayDraw = false;
+		const CmdUploadBuffer dup{ dynBuf, 0u, src, 8u, 1u, 1u };
+		(ex.*Upload::value)(frame, dup, true, false, false, t, cnt);
+		Check(ReadWords(imm, stStage, dynBuf, 10, 20), "unpromoted multi-discard dynamic upload skipped on replay");
+		(ex.*ReleasePre::value)();
+		stats.clear();
+		dynBuf->Release();
+		stBuf->Release();
+		stStage->Release();
+		ex.*Device::value = nullptr;
+	}
 	ex.*Context::value = ex.*Deferred::value = nullptr;
 	def->Release();
 	imm->Release();

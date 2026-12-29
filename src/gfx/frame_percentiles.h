@@ -2,6 +2,7 @@
 #pragma once
 
 #include <algorithm>
+#include <limits>
 #include <stdint.h>
 #include <string.h>
 
@@ -33,10 +34,14 @@ public:
 		++m_count;
 	}
 
-	void Read(float &one, float &tenth)
+	// A percentile that has not been sampled yet is unknown, not zero: an unfocused window throws the
+	// history away on purpose, and a reader of "1%=0" would take it for a 0 FPS floor. Unknown comes back
+	// as NaN, which the STAT line prints as n/a and the report JSON writes as null.
+	bool Read(float &one, float &tenth)
 	{
-		one = tenth = 0.0f;
-		if (m_count < 100u) return;
+		constexpr float kUnavailable = std::numeric_limits<float>::quiet_NaN();
+		one = tenth = kUnavailable;
+		if (m_count < 100u) return false;
 		const uint32_t first = (m_head + kCapacity - m_count) % kCapacity;
 		const uint32_t span = (std::min)(m_count, kCapacity - first);
 		memcpy(m_scratch, m_values + first, span * sizeof(float));
@@ -45,11 +50,11 @@ public:
 		const uint32_t p99 = m_count - 1u - m_count / 100u;
 		std::nth_element(m_scratch, m_scratch + p99, m_scratch + m_count);
 		one = 1000.0f / m_scratch[p99];
-		if (m_count >= 1000u) {
-			const uint32_t p999 = m_count - 1u - m_count / 1000u;
-			std::nth_element(m_scratch + p99 + 1, m_scratch + p999, m_scratch + m_count);
-			tenth = 1000.0f / m_scratch[p999];
-		}
+		if (m_count < 1000u) return true;
+		const uint32_t p999 = m_count - 1u - m_count / 1000u;
+		std::nth_element(m_scratch + p99 + 1, m_scratch + p999, m_scratch + m_count);
+		tenth = 1000.0f / m_scratch[p999];
+		return true;
 	}
 
 private:

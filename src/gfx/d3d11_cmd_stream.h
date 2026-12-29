@@ -6,7 +6,9 @@
 #include "d3d11_resources.h"
 #include "d3d11_shaders.h"
 #include "hbao_pass.h"
+#include "stream_freq_map.h"
 #include "retained_gpu.h"
+#include "texture_device_loss.h"
 #include "world_text_gpu.h"
 #include "world2d_reproj.h"
 #include "render_fault_policy.h"
@@ -48,7 +50,10 @@ enum class CmdOp : uint8_t {
 	SetPSConstF,
 	SetVSConstB,
 	SetPSConstB,
+	SetVSConstI,
+	SetPSConstI,
 	SetStream,
+	SetStreamFreq,
 	SetIndices,
 	SetVDecl,
 	SetFvf,
@@ -376,6 +381,11 @@ struct CmdSetStream {
 	uint32_t      stride;
 };
 
+struct CmdSetStreamFreq {
+	uint32_t stream;
+	uint32_t value; // raw D3DSTREAMSOURCE_* word, see stream_freq_map.h
+};
+
 struct CmdSetIndices {
 	ID3D11Buffer *buf;
 	DXGI_FORMAT   fmt;
@@ -505,6 +515,8 @@ struct PodExecState {
 	float        psConstF[256 * 4];
 	uint32_t     vsConstB;
 	uint32_t     psConstB;
+	int32_t      vsConstI[16 * 4];
+	int32_t      psConstI[16 * 4];
 	DWORD        fvf;
 };
 
@@ -601,8 +613,6 @@ public:
 	void SetAnisoTier(uint8_t tier);
 	void UpdateAdaptiveAniso(float gpuMs);
 	void UpdateGammaLut(const D3DGAMMARAMP &ramp);
-	bool EnsureMsaaEdges(ID3D11ShaderResourceView *srcSrv);
-	void ReleaseMsaaEdges();
 	void BlitToBackbuffer(ID3D11RenderTargetView *dstRtv, UINT dstW, UINT dstH, ID3D11ShaderResourceView *srcSrv, bool applyGamma = false, bool pointSample = false, bool resolveMsaa = false);
 	// Resolves a multisampled colour target by light; falls back to the fixed-function resolve without shader access.
 	void ResolveColour(ID3D11Resource *src, UINT srcSubres, ID3D11Texture2D *dst, UINT dstSubres, ID3D11RenderTargetView *dstRtv);
@@ -614,15 +624,17 @@ public:
 	void SetHybridGpu(bool hybrid) { m_isHybridGpu.store(hybrid, std::memory_order_relaxed); }
 	void SetWindowFocused(bool focused) { m_retained.SetWindowFocused(focused); }
 	LUID AdapterLuid() const { return m_adapterLuid; } bool AdapterHasOutputs() const { return m_adapterHasOutputs; }
-	uint32_t AdapterVendorId() const { return m_adapterVid; } uint32_t AdapterVramMb() const { return m_adapterVramMb; }
-	bool IsAppleMetal() const { return m_isAppleMetal; } bool LastPrepSkippedDraw() const { return m_lastPrepSkippedDraw; } bool LastSimDirectBb() const { return m_lastSimDirectBb; }
-	bool IsRetainedReady() const { return m_retainedReady; } ID3D11ShaderResourceView *LastResolvedMainSrv() const { return m_lastResolvedMainSrv; } ID3D11Texture2D *LastResolvedMainTex() const { return m_lastResolvedMainSrv ? m_msaa2dTex : nullptr; }
+	uint32_t AdapterVendorId() const { return m_adapterVid; } uint32_t AdapterVramMb() const { return m_adapterVramMb; } uint32_t AdapterSharedMb() const { return m_adapterSharedMb; }
+	bool IsAppleMetal() const { return m_isAppleMetal; } bool LastPrepSkippedDraw() const { return m_lastPrepSkippedDraw; } bool LastSimDirectBb() const { return m_lastSimDirectBb; } bool LastSimUnsafeForReplay() const { return m_lastSimUnsafeForReplay; }
+	HRESULT DeviceLostHr() const { return m_deviceLostHr; }
+	bool IsRetainedReady() const { return m_retainedReady; } const RetainedVramBudget &RetainedVramBudgetInfo() const { return m_retained.VramBudget(); } ID3D11ShaderResourceView *LastResolvedMainSrv() const { return m_lastResolvedMainSrv; } ID3D11Texture2D *LastResolvedMainTex() const { return m_lastResolvedMainSrv ? m_msaa2dTex : nullptr; }
 	void GetLastReplayExecDiag(ReplayDiagStats &out) const;
 	bool WantsGpuProfNextSim() const;
 
 private:
 	enum class GpuProfBucket : uint8_t { Ret = 0, Skin = 1, Cust = 2, Ffp = 3, Off = 4, Count = 5 };
 	void InitGpuProfiler();
+	void EnsureGpuProfilerReady();
 	void ShutdownGpuProfiler();
 	void BeginGpuProfFrame(bool isReplay);
 	void SwitchGpuProfBucket(GpuProfBucket next);
@@ -650,11 +662,18 @@ private:
 	ID3D11Buffer            *GetImmutableMetaCb(uint32_t a, uint32_t b, uint32_t c, uint32_t d = 0u);
 	void                     BindCustomVsReproj(bool isReplay, bool forRhw = false, uint32_t primCount = 0u);
 	void                     UploadVsReprojCb(ID3D11DeviceContext *ctx, ID3D11Buffer *dstCb, const D3DMATRIX &simView, const D3DMATRIX &simProj,
-	                                          const D3DMATRIX &liveView, float projScale, const D3DMATRIX *motionMat, uint32_t *outMaps);
+	                                          const D3DMATRIX &liveView, float projScale, const D3DMATRIX *motionMat, uint32_t *outMaps,
+	                                          float depthBiasF = 0.0f);
+	bool                     NoteDeviceRemovedHr(HRESULT hr) {
+		if (!IsTextureDeviceLoss(hr)) return false;
+		if (SUCCEEDED(m_deviceLostHr)) m_deviceLostHr = hr;
+		return true;
+	}
 	ID3D11InputLayout       *GetInputLayout(const D3DVERTEXELEMENT9 *elems, uint64_t hash,
 	                                        const std::vector<uint8_t> &dxbc, uint64_t vsHash,
 	                                        const std::vector<D3D9VsInputDecl> *customInputs);
 	void BuildFvfElements(DWORD fvf, D3DVERTEXELEMENT9 out[16], uint32_t &outAttrMask, bool &outRhw);
+	void EvictInputLayouts(uint32_t budget);
 	struct HudCacheSpan { uint32_t firstCmdOff = 0, endCmdOff = 0, drawCount = 0; bool valid = false, isTailOfFrame = false; };
 	struct ColourFilterFold { uint32_t stretchOff = 0, quadOffs[2] = {}, quadCount = 0; UINT rtW = 0, rtH = 0; float kRgb[3] = {}; bool valid = false, inShaderOk = false; };
 	struct DynPrimStateKey {
@@ -670,7 +689,8 @@ private:
 		bool             clearsColorFirst = false, overwritesMainFirst = false;
 		bool             bindsMainAsSrv = false, replayBindsMainAsSrv = false;
 		bool             reusesOffscreenRt = false, smallOffReuseOk = false;
-		bool             has3dAoWorld = false, mainIsMsaa = false;
+		bool             has3dAoWorld = false, mainIsMsaa = false, hasUnsafeDynamicPreDraw = false;
+		uint32_t         mainSampleCount = 1u;
 		uint32_t         last3dAoCmdOff = UINT32_MAX, msaa2dStartOff = UINT32_MAX;
 		D3DMATRIX        last3dProj{}; float last3dFogEnd = 0.0f;
 		uint32_t         liveStretchOffs[16] = {}, liveStretchCount = 0; // 0xFFFFFFFFu = overflow
@@ -753,7 +773,8 @@ private:
 	bool                  m_retainedReady = false, m_isVirtualGpu = false, m_isAppleMetal = false, m_isDiscreteGpu = false, m_isLowEndIgpu = false, m_adapterHasOutputs = false;
 	std::atomic<bool>     m_isHybridGpu{false};
 	LUID                  m_adapterLuid{};
-	uint32_t              m_adapterVid = 0u, m_adapterVramMb = 0u;
+	uint32_t              m_adapterVid = 0u, m_adapterVramMb = 0u, m_adapterSharedMb = 0u;
+	HRESULT               m_deviceLostHr = S_OK;
 
 	static constexpr uint32_t kInitVsFrameSlots = 128u;
 	static constexpr uint32_t kMaxVsFrameSlots  = 512u;
@@ -772,7 +793,17 @@ private:
 	ID3D11Buffer             *m_cbVsReprojClSlots[kMaxClReprojCams] = {};
 	uint32_t                  m_clReprojCamCount = 0u;
 	uint64_t                  m_vsReprojUploadedGen = 0u; uint32_t m_vsReprojMotionId = 0u;
+	float                     m_vsReprojDepthBias = 0.0f; bool m_vsReprojLiveEnabled = false;
 	D3DMATRIX                 m_vsReprojSimView{}, m_vsReprojSimProj{}, m_clReprojSimView[kMaxClReprojCams]{}, m_clReprojSimProj[kMaxClReprojCams]{};
+	float                     m_clReprojDepthBias[kMaxClReprojCams]{};
+	struct IntConstCb {
+		ID3D11Buffer *cb = nullptr;
+		int32_t       uploaded[16 * 4] = {};
+		bool          valid = false, bound = false;
+	};
+	IntConstCb                m_vsIntCb, m_psIntCb;
+	bool                      m_intConstsLost = false; // The current draw has no valid loop counts and is skipped.
+	bool                      BindIntConsts(IntConstCb &ic, const int32_t *values, bool isPs, bool isReplay);
 	ID3D11Buffer             *m_cbPsMeta = nullptr, *m_cbPsFog = nullptr, *m_cbPsFogOff = nullptr;
 	ID3D11Buffer             *m_cbRing         = nullptr; // 16 MB D3D11.1 dynamic CB ring for custom/FFP CBs (0-Map Replay!)
 	ID3D11Buffer             *m_cbBlitRect = nullptr, *m_cbBlitFullUv = nullptr, *m_cbCfFold = nullptr;
@@ -834,9 +865,7 @@ private:
 	bool                      m_hasSimSnaps = false, m_replayedSinceSim = false;
 	ID3D11Texture2D          *m_msaaStretchTex = nullptr, *m_gammaLutTex = nullptr, *m_msaa2dTex = nullptr;
 	ID3D11RenderTargetView   *m_msaa2dRtv = nullptr, *m_msaaStretchRtv = nullptr;
-	ID3D11ShaderResourceView *m_msaaStretchSrv = nullptr, *m_gammaLutSrv = nullptr, *m_msaa2dSrv = nullptr, *m_resolveSrcSrv = nullptr, *m_msaaEdgesSrv = nullptr, *m_lastResolvedMainSrv = nullptr, *m_unboundTexSrv = nullptr;
-	ID3D11Texture2D        *m_msaaEdgesTex = nullptr; ID3D11RenderTargetView *m_msaaEdgesRtv = nullptr; ID3D11BlendState *m_msaaEdgesBlend = nullptr;
-	UINT                    m_msaaEdgesW = 0u, m_msaaEdgesH = 0u;
+	ID3D11ShaderResourceView *m_msaaStretchSrv = nullptr, *m_gammaLutSrv = nullptr, *m_msaa2dSrv = nullptr, *m_resolveSrcSrv = nullptr, *m_lastResolvedMainSrv = nullptr, *m_unboundTexSrv = nullptr;
 	uint32_t                  m_msaaStretchW = 0, m_msaaStretchH = 0, m_msaa2dW = 0, m_msaa2dH = 0; DXGI_FORMAT m_msaaStretchFmt = DXGI_FORMAT_UNKNOWN;
 	ID3D11ShaderResourceView *ResolveMsaaStretch(ID3D11Texture2D *srcTex, uint32_t srcSubres, DXGI_FORMAT fmt, uint32_t w, uint32_t h);
 	bool EnsureMsaa2dTarget(ID3D11Resource *mainColorRes); bool EnsureSimColorSnapshots(ID3D11Resource *mainColorRes);
@@ -852,6 +881,7 @@ private:
 	bool                      m_boundPsIsFfp    = false;
 	bool                      m_boundFfpUsedLiveView = false;
 	bool                      m_boundPsHudForceOpaque = false;
+	bool                      m_boundPsIsRhw         = false;
 	bool                      m_vsFrame3dDirty       = true;
 	bool                      m_vsFrameRhwDirty      = true;
 	bool                      m_vsTexContentDirty    = true;
@@ -865,6 +895,7 @@ private:
 	DWORD                     m_cachedIlFvf     = 0;
 	const void               *m_cachedIlVs      = nullptr;
 	ID3D11InputLayout        *m_cachedIl        = nullptr;
+	uint64_t                  m_cachedIlFreq    = 0; // stream dividers the cached layout was built for
 	ID3D11VertexShader       *m_boundVs         = nullptr;
 	ID3D11PixelShader        *m_boundPs         = nullptr;
 	D11PixelShader9          *m_boundCustomPsObj = nullptr;
@@ -994,6 +1025,7 @@ private:
 	ID3D11Buffer             *m_streams[4]   = {};
 	UINT                      m_streamOff[4] = {};
 	UINT                      m_streamStr[4] = {};
+	uint32_t                  m_streamFreq[kStreamFreqStreams] = {}; // 0 = never set, i.e. divider 1
 	ID3D11Buffer             *m_ib           = nullptr;
 	DXGI_FORMAT               m_ibFmt        = DXGI_FORMAT_R16_UINT;
 	D11VertexDecl9           *m_vdecl        = nullptr;
@@ -1004,6 +1036,8 @@ private:
 	float                     m_psConstF[256 * 4] = {};
 	uint32_t                  m_vsConstB          = 0;
 	uint32_t                  m_psConstB          = 0;
+	int32_t                   m_vsConstI[16 * 4]  = {};
+	int32_t                   m_psConstI[16 * 4]  = {};
 	const D3DMATRIX          *m_replayLiveView        = nullptr;
 	ID3D11RenderTargetView   *m_execMainRtv           = nullptr;
 	uint32_t                  m_curPassthroughMotionId = 0;
@@ -1011,8 +1045,8 @@ private:
 	float                     m_replayProjScale        = 1.0f;
 	float                     m_replayRadarDYaw        = 0.0f;
 	float                     m_radarCx = 0.0f, m_radarCy = 0.0f, m_radarRx = 1.0f, m_radarRy = 1.0f;
-	uint32_t                  m_radarMode = 0u;
-	bool                      m_radarScissorActive = false, m_w2dSuppress = false;
+	uint32_t                  m_radarMode = 0u, m_w2dSuppressDepth = 0u;
+	bool                      m_radarScissorActive = false, m_w2dSuppress = false, m_sawRhwZMask = false;
 	uint32_t                  m_curFrameSeq            = 0;
 	bool                      m_simHiZSafe             = false;
 	float                     m_simHiZDCam             = 0.0f;
@@ -1020,7 +1054,7 @@ private:
 	float                     m_liveHiZDCam            = 0.0f;
 
 	static constexpr uint32_t kGpuProfSlots    = 3u;
-	static constexpr uint32_t kGpuProfMaxSpans = 256u;
+	static constexpr uint32_t kGpuProfMaxSpans = 1024u;
 	struct GpuProfSlot {
 		uint32_t captureId = 0, frameSeq = 0; // [RenderThread] query origin, never the poll frame
 		ID3D11Query *disjoint = nullptr;
@@ -1033,6 +1067,7 @@ private:
 	GpuProfSlot               m_gpuProf[kGpuProfSlots]{};
 	uint32_t                  m_gpuProfWrite     = 0;
 	uint32_t                  m_gpuProfTick      = 0;
+	bool                      m_gpuProfReady     = false;
 	bool                      m_gpuProfActive    = false;
 	uint8_t                   m_gpuProfCurBucket = 5u;
 	std::atomic<float>        m_gpuProfMs[5]{};
@@ -1047,6 +1082,7 @@ private:
 
 	// Per-Sim-frame replay caches & buffer snapshot helpers (d3d11_buf_snapshot.cpp):
 	static bool       IsBufShadowRangeValid(const DynBufReplayInfo &info, uint64_t reqStart, uint64_t reqEnd);
+	DynBufReplayInfo *FindDynBufStat(ID3D11Buffer *buf);
 	void              HandleUploadBuffer(const FrameCmdBuffer &buf, const CmdUploadBuffer &c, bool isReplay,
 	                                     bool keepReplay, bool profExec, uint64_t &qUpBuf, uint32_t &cUpBuf);
 	void              FlushSkippedSimVbUpload(DynBufReplayInfo &info, const FrameCmdBuffer &buf);
@@ -1057,6 +1093,9 @@ private:
 	bool              EnsureBufSnapshotSlice(DynBufReplayInfo &info, bool isIb, uint32_t reqStart, uint32_t reqEnd,
 	                                         uint32_t alignBytes, DXGI_FORMAT ibFmt, uint32_t &outUnitOff);
 	void              PreUploadUnsafeSingleGenBufs(const FrameCmdBuffer &buf);
+	void              CapturePreFrameBufBackups();
+	void              RestorePreFrameBufBackups();
+	void              ReleasePreFrameBufBackups();
 	ID3D11Buffer     *GetStretchBlitCb(const CmdStretchRect &c);
 	void              FlushSimDynPrimBatch(uint32_t &passDrawCnt);
 	bool              TryPromoteSimDrawPrim(const FrameCmdBuffer &buf, uint32_t cmdOff, const CmdDrawPrim &c,
@@ -1083,6 +1122,9 @@ private:
 	static uint32_t   PrimToVertCountHelper(D3DPRIMITIVETYPE pt, uint32_t n);
 	std::vector<DynBufReplayInfo> m_dynBufStats;
 	std::vector<DynBufReplayInfo> m_owedUploads; // left out by an earlier frame, see OwedUploadReplaced
+	std::vector<PreFrameBufBackup> m_preFrameBackups;
+	bool                          m_lastSimUnsafeForReplay = false;
+	size_t                        m_lastDynBufIdx       = 0;
 	std::vector<UpDrawSpan>       m_upCache;
 	std::vector<DynPrimSpan>      m_dynPrimCache;
 	std::vector<DynIdxSpan>       m_dynIdxCache;
@@ -1102,6 +1144,7 @@ private:
 	MainTargetInfo                m_cachedMtInfo{};
 	uint64_t                      m_cachedMtSeq         = UINT64_MAX;
 	ID3D11RenderTargetView       *m_cachedMtRtv         = nullptr;
+	bool                          m_cachedMtAoActive    = false;
 
 	// Multi-slot VsFrameCB & PassMotionCB descriptors + Native ID3D11CommandList Replay Cache
 	struct VsFrameSlotDesc {
@@ -1144,6 +1187,7 @@ private:
 	uint32_t                  m_replayClDrawCalls = 0u, m_replayClHudSaved = 0u;
 	ID3D11RenderTargetView   *m_replayClRtv = nullptr;
 	bool                      m_replayClDirectBb = false, m_replayClUsedMsaa2d = false, m_replayClOverwritesMain = true, m_replayClReusesOffRt = false, m_replayClBindsMain = false, m_curRtIsMsaa = false;
+	uint32_t                  m_curRtSampleCount = 1u;
 	std::vector<VsFrameSlotDesc> m_clVsFrameSlots;
 	uint32_t                     m_clVsFrameSlotCount = 0u, m_clPassMotionSlotCount = 0u;
 	PassMotionSlotDesc           m_clPassMotionSlots[1024]{};

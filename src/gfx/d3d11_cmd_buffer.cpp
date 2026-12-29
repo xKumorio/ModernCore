@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_cmd_stream.h"
+#include "il_cache_policy.h"
 #include "d3d11_gamma.h"
+#include "fvf_blend.h"
 #include "../core/debug_diag.h"
 #include "../core/debug_session.h"
 #include "../core/log.h"
@@ -461,8 +463,10 @@ ID3D11BlendState *D3D11Executor::GetBlendState()
 		rt.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
 	}
 
+	if (FAILED(m_deviceLostHr)) return nullptr;
 	ID3D11BlendState *bs = nullptr;
-	if (SUCCEEDED(m_dev->CreateBlendState(&d, &bs)) && bs) {
+	const HRESULT hr = m_dev->CreateBlendState(&d, &bs);
+	if (SUCCEEDED(hr) && bs) {
 		if (m_blendCache.size() >= 1024u) {
 			for (auto &kv : m_blendCache) if (kv.second) kv.second->Release();
 			m_blendCache.clear();
@@ -471,6 +475,8 @@ ID3D11BlendState *D3D11Executor::GetBlendState()
 		m_blendCache[key] = bs;
 		m_lastBsKey = key;
 		m_lastBsObj = bs;
+	} else {
+		NoteDeviceRemovedHr(hr);
 	}
 	return bs;
 }
@@ -536,8 +542,10 @@ ID3D11DepthStencilState *D3D11Executor::GetDepthStencilState()
 		}
 	}
 
+	if (FAILED(m_deviceLostHr)) return nullptr;
 	ID3D11DepthStencilState *ds = nullptr;
-	if (SUCCEEDED(m_dev->CreateDepthStencilState(&d, &ds)) && ds) {
+	const HRESULT hr = m_dev->CreateDepthStencilState(&d, &ds);
+	if (SUCCEEDED(hr) && ds) {
 		if (m_dsCache.size() >= 1024u) {
 			for (auto &kv : m_dsCache) if (kv.second) kv.second->Release();
 			m_dsCache.clear();
@@ -546,6 +554,8 @@ ID3D11DepthStencilState *D3D11Executor::GetDepthStencilState()
 		m_dsCache[key] = ds;
 		m_lastDsKey = key;
 		m_lastDsObj = ds;
+	} else {
+		NoteDeviceRemovedHr(hr);
 	}
 	return ds;
 }
@@ -555,13 +565,16 @@ ID3D11RasterizerState *D3D11Executor::GetRasterizerState(bool isRhw)
 	float depthBiasF = 0.0f, slopeBiasF = 0.0f;
 	memcpy(&depthBiasF, &m_rs[D3DRS_DEPTHBIAS], 4);
 	memcpy(&slopeBiasF, &m_rs[D3DRS_SLOPESCALEDEPTHBIAS], 4);
-	// D32_FLOAT RevZ DepthBias is in float32 ULPs (not 1/2^24); scale explicit D3D9 bias and nudge 3D coplanar
-	// non-zwrite LESSEQUAL overlays (+64 ULPs ~ 0.07mm@10m) so FFP/Retained vs custom-VS road passes never Z-fight.
+	// D32_FLOAT RevZ hardware DepthBias is scaled by float32 exponent r=2^(exp(maxZ)-23), so non-RHW draws apply
+	// exact float D3DRS_DEPTHBIAS in clip space inside VsFfp3D / custom VS; keep ULP nudge only for coplanar overlays
+	// and legacy RHW. Quantize D3DRS_SLOPESCALEDEPTHBIAS in 1/32 increments (up to +/-32.0) to avoid step-popping.
 	const bool coplanarOv = (!isRhw && !m_vs && depthBiasF == 0.0f && m_rs[D3DRS_ZENABLE] != 0u && m_rs[D3DRS_ZWRITEENABLE] == 0u && m_rs[D3DRS_ZFUNC] == D3DCMP_LESSEQUAL);
 	const int32_t qDepthBias = (depthBiasF != 0.0f)
-		? (std::max)(-16384, (std::min)(16384, static_cast<int32_t>(depthBiasF * 268435456.0f))) : (coplanarOv ? -64 : 0);
+		? (isRhw ? (std::max)(-16384, (std::min)(16384, static_cast<int32_t>(depthBiasF * 268435456.0f))) : 0)
+		: (coplanarOv ? -64 : 0);
 	const int32_t qSlopeBias = (slopeBiasF != 0.0f)
-		? (std::max)(-64, (std::min)(64, static_cast<int32_t>(slopeBiasF * 4.0f))) : (coplanarOv ? -1 : 0);
+		? (std::max)(-1024, (std::min)(1024, static_cast<int32_t>(slopeBiasF * 32.0f + (slopeBiasF >= 0.0f ? 0.5f : -0.5f))))
+		: (coplanarOv ? -8 : 0);
 
 	const bool scissorEn = (m_rs[D3DRS_SCISSORTESTENABLE] != 0) || (m_radarScissorActive && !IsRadarMaskWrite());
 	const bool msaaEn    = (m_rs[D3DRS_MULTISAMPLEANTIALIAS] != 0);
@@ -571,7 +584,7 @@ ID3D11RasterizerState *D3D11Executor::GetRasterizerState(bool isRhw)
 		(static_cast<uint64_t>(scissorEn ? 1u : 0u) << 3) | (static_cast<uint64_t>(m_rs[D3DRS_CLIPPING] != 0) << 4) |
 		(static_cast<uint64_t>(msaaEn ? 1u : 0u) << 5) |
 		(static_cast<uint64_t>(static_cast<uint32_t>(qDepthBias + 16384) & 0xFFFFu) << 8) |
-		(static_cast<uint64_t>(static_cast<uint32_t>(qSlopeBias + 64) & 0xFFu) << 24);
+		(static_cast<uint64_t>(static_cast<uint32_t>(qSlopeBias + 1024) & 0xFFFu) << 24);
 	if (key == m_lastRsKey && m_lastRsObj) return m_lastRsObj;
 	auto it = m_rastCache.find(key);
 	if (it != m_rastCache.end()) { m_lastRsKey = key; m_lastRsObj = it->second; return it->second; }
@@ -581,12 +594,14 @@ ID3D11RasterizerState *D3D11Executor::GetRasterizerState(bool isRhw)
 	d.FrontCounterClockwise = (effCull == D3DCULL_CW);
 	// Reversed-Z: invert depth bias sign so negative D3D9 bias pushes toward near=1.0.
 	d.DepthBias             = -qDepthBias;
-	d.SlopeScaledDepthBias  = -static_cast<float>(qSlopeBias) * 0.25f;
+	d.SlopeScaledDepthBias  = -static_cast<float>(qSlopeBias) * (1.0f / 32.0f);
 	d.DepthClipEnable       = (m_rs[D3DRS_CLIPPING] != 0);
 	d.ScissorEnable         = scissorEn;
 	d.MultisampleEnable     = msaaEn ? TRUE : FALSE;
+	if (FAILED(m_deviceLostHr)) return nullptr;
 	ID3D11RasterizerState *rs = nullptr;
-	if (SUCCEEDED(m_dev->CreateRasterizerState(&d, &rs)) && rs) {
+	const HRESULT hr = m_dev->CreateRasterizerState(&d, &rs);
+	if (SUCCEEDED(hr) && rs) {
 		if (m_rastCache.size() >= 1024u) {
 			for (auto &kv : m_rastCache) if (kv.second) kv.second->Release();
 			m_rastCache.clear();
@@ -595,6 +610,8 @@ ID3D11RasterizerState *D3D11Executor::GetRasterizerState(bool isRhw)
 		m_rastCache[key] = rs;
 		m_lastRsKey = key;
 		m_lastRsObj = rs;
+	} else {
+		NoteDeviceRemovedHr(hr);
 	}
 	return rs;
 }
@@ -668,11 +685,16 @@ ID3D11SamplerState *D3D11Executor::GetSamplerState(uint32_t s)
 	d.BorderColor[2] = ((bCol >>  0) & 0xFFu) / 255.0f;
 	d.BorderColor[3] = ((bCol >> 24) & 0xFFu) / 255.0f;
 
+	if (FAILED(m_deviceLostHr)) return nullptr;
 	ID3D11SamplerState *smp = nullptr;
-	m_dev->CreateSamplerState(&d, &smp);
-	m_smpCache[key] = smp;
-	m_lastSmpKey[s] = key;
-	m_lastSmpObj[s] = smp;
+	const HRESULT hr = m_dev->CreateSamplerState(&d, &smp);
+	if (SUCCEEDED(hr) && smp) {
+		m_smpCache[key] = smp;
+		m_lastSmpKey[s] = key;
+		m_lastSmpObj[s] = smp;
+	} else {
+		NoteDeviceRemovedHr(hr);
+	}
 	return smp;
 }
 
@@ -695,8 +717,11 @@ ID3D11InputLayout *D3D11Executor::GetInputLayout(const D3DVERTEXELEMENT9 *elems,
 		de.Format               = MapDeclType(elems[i].Type);
 		de.InputSlot            = elems[i].Stream;
 		de.AlignedByteOffset    = elems[i].Offset;
-		de.InputSlotClass       = D3D11_INPUT_PER_VERTEX_DATA;
-		de.InstanceDataStepRate = 0;
+		// A stream marked D3DSTREAMSOURCE_INSTANCEDATA feeds one record per N instances (ModernCore_INSTANCING.md).
+		const SlotInstancing si = SlotInstancingOf(elems[i].Stream < kStreamFreqStreams
+		                                          ? m_streamFreq[elems[i].Stream] : 0u);
+		de.InputSlotClass       = si.perInstance ? D3D11_INPUT_PER_INSTANCE_DATA : D3D11_INPUT_PER_VERTEX_DATA;
+		de.InstanceDataStepRate = si.perInstance ? si.stepRate : 0u;
 	}
 
 	auto ensureSemantic = [&](const char *sem, UINT idx, DXGI_FORMAT fmt) {
@@ -733,9 +758,11 @@ ID3D11InputLayout *D3D11Executor::GetInputLayout(const D3DVERTEXELEMENT9 *elems,
 			descs[count++] = { "TEXCOORD", 7u, DXGI_FORMAT_R16_UINT, 5u, 0u, D3D11_INPUT_PER_VERTEX_DATA, 0u };
 	}
 
+	if (FAILED(m_deviceLostHr)) return nullptr;
 	ID3D11InputLayout *il = nullptr;
 	const HRESULT hr = m_dev->CreateInputLayout(descs, count, dxbc.data(), dxbc.size(), &il);
 	if (FAILED(hr) || !il) {
+		NoteDeviceRemovedHr(hr);
 		if (ShouldLogAnomaly(Diag().ilFail, 16u)) {
 			LogError("CreateInputLayout failed (hr=0x%08X, count=%u, hash=0x%llX, vsHash=0x%llX)",
 			         static_cast<unsigned>(hr), count, static_cast<unsigned long long>(hash),
@@ -743,14 +770,33 @@ ID3D11InputLayout *D3D11Executor::GetInputLayout(const D3DVERTEXELEMENT9 *elems,
 		}
 	}
 	if (il) {
-		if (m_ilCache.size() >= 1024u) {
-			for (auto &kv : m_ilCache) if (kv.second) kv.second->Release();
-			m_ilCache.clear();
-			m_boundIl = nullptr; m_cachedIl = nullptr;
-		}
+		if (m_ilCache.size() >= kInputLayoutCacheLimit)
+			EvictInputLayouts(kInputLayoutEvictBatch);
 		m_ilCache.emplace(key, il);
 	}
 	return il;
+}
+
+// Frees up to `budget` entries that nothing in the executor points at. Replacing the old full wipe keeps
+// the working set warm: after a wipe every following draw paid a CreateInputLayout (pipeline compile).
+void D3D11Executor::EvictInputLayouts(uint32_t budget)
+{
+	uint32_t evicted = 0u;
+	for (auto it = m_ilCache.begin(); it != m_ilCache.end() && evicted < budget;) {
+		ID3D11InputLayout *il = it->second;
+		if (!CanEvictInputLayout(il, m_boundIl, m_cachedIl)) {
+			++it;
+			continue;
+		}
+		il->Release();
+		it = m_ilCache.erase(it);
+		++evicted;
+	}
+	if (evicted > 0u) {
+		// The context can still hold one of the released layouts; forget the shadow so the next draw rebinds.
+		m_boundIl = nullptr;
+		m_cachedIl = nullptr;
+	}
 }
 
 void D3D11Executor::BuildFvfElements(DWORD fvf, D3DVERTEXELEMENT9 out[16], uint32_t &outAttrMask, bool &outRhw)
@@ -771,18 +817,17 @@ void D3D11Executor::BuildFvfElements(DWORD fvf, D3DVERTEXELEMENT9 out[16], uint3
 	} else {
 		out[n++] = { 0, off, D3DDECLTYPE_FLOAT3, 0, D3DDECLUSAGE_POSITION, 0 };
 		off += 12;
-		if (pos == D3DFVF_XYZB1)      off += 4;
-		else if (pos == D3DFVF_XYZB2) off += 8;
-		else if (pos == D3DFVF_XYZB3) off += 12;
-		else if (pos == D3DFVF_XYZB4) off += 16;
-		else if (pos == D3DFVF_XYZB5) off += 20;
+		AppendFvfBlendElements(fvf, out, n, off);
 	}
 	if (fvf & D3DFVF_NORMAL) {
 		out[n++] = { 0, off, D3DDECLTYPE_FLOAT3, 0, D3DDECLUSAGE_NORMAL, 0 };
 		off += 12;
 		outAttrMask |= (1u << 0);
 	}
-	if (fvf & D3DFVF_PSIZE) off += 4;
+	if (fvf & D3DFVF_PSIZE) {
+		out[n++] = { 0, off, D3DDECLTYPE_FLOAT1, 0, D3DDECLUSAGE_PSIZE, 0 };
+		off += 4;
+	}
 	if (fvf & D3DFVF_DIFFUSE) {
 		out[n++] = { 0, off, D3DDECLTYPE_D3DCOLOR, 0, D3DDECLUSAGE_COLOR, 0 };
 		off += 4;
@@ -823,6 +868,7 @@ void D3D11Executor::InvalidateBindCache()
 	m_boundPsIsFfp    = false;
 	m_boundFfpUsedLiveView  = false;
 	m_boundPsHudForceOpaque = false;
+	m_boundPsIsRhw          = false;
 	m_boundIl         = nullptr;
 	m_cachedIlDecl    = nullptr;
 	m_cachedIlFvf     = 0;
@@ -850,6 +896,7 @@ void D3D11Executor::InvalidateBindCache()
 	m_boundPsAtState   = 0xFFFFFFFFu; m_boundPsDepthMask = 0xFFFFFFFFu; m_dsvBoundRo = false;
 	m_boundVsMetaCb    = false; m_lastRepVsFrameValid = false; m_lastRepVsFrameCb = nullptr;
 	m_boundPsMetaCb    = false;
+	m_vsIntCb.bound    = m_psIntCb.bound = false;
 	m_boundVsMetaObj   = nullptr;
 	m_boundVsReprojCb  = nullptr;
 	m_boundW2dCb       = nullptr;
@@ -887,6 +934,7 @@ void D3D11Executor::InvalidateAfterRetained()
 	m_boundPsIsFfp    = false;
 	m_boundFfpUsedLiveView  = false;
 	m_boundPsHudForceOpaque = false;
+	m_boundPsIsRhw          = false;
 	m_boundIl         = nullptr;
 	m_boundVs         = nullptr;
 	m_boundPs         = reinterpret_cast<ID3D11PixelShader *>(static_cast<uintptr_t>(1));
@@ -1019,6 +1067,8 @@ void D3D11Executor::ResetDefaultState()
 	m_fvf   = 0;
 	m_vs    = nullptr; m_vsConstB = 0u;
 	m_ps    = nullptr; m_psConstB = 0u;
+	memset(m_vsConstI, 0, sizeof(m_vsConstI));
+	memset(m_psConstI, 0, sizeof(m_psConstI));
 	memset(m_vsConstF, 0, sizeof(m_vsConstF));
 	memset(m_psConstF, 0, sizeof(m_psConstF));
 	m_vsFrame3dDirty  = true; m_cachedSimCamValid = false;
@@ -1039,6 +1089,7 @@ void D3D11Executor::ClearBoundTargets()
 	m_curRtW              = 0u;
 	m_curRtH              = 0u;
 	m_curRtIsMsaa         = false;
+	m_curRtSampleCount    = 1u;
 	m_lastResolvedMainSrv = nullptr;
 	if (m_ctx) m_ctx->OMSetRenderTargets(0u, nullptr, nullptr);
 }
@@ -1046,6 +1097,8 @@ void D3D11Executor::ClearBoundTargets()
 void D3D11Executor::ResetOnDeviceReset()
 {
 	ClearBoundTargets();
+	for (auto &f : m_streamFreq) f = 0u; // dividers are device state too
+	m_cachedIlFreq = 0;
 	if (m_ctx) {
 		ID3D11ShaderResourceView *nullSrvs[kPixelSamplerCount] = {};
 		m_ctx->PSSetShaderResources(0, kPixelSamplerCount, nullSrvs);
@@ -1087,36 +1140,6 @@ void D3D11Executor::UpdateGammaLut(const D3DGAMMARAMP &ramp)
 	m_ctx->UpdateSubresource(m_gammaLutTex, 0u, nullptr, rgba, 256u * 8u, 0u);
 }
 
-bool D3D11Executor::EnsureMsaaEdges(ID3D11ShaderResourceView *srcSrv)
-{
-	ID3D11Resource *res = nullptr;
-	srcSrv->GetResource(&res);
-	D3D11_TEXTURE2D_DESC sd{};
-	static_cast<ID3D11Texture2D *>(res)->GetDesc(&sd);
-	res->Release();
-	if (m_msaaEdgesSrv && m_msaaEdgesW == sd.Width && m_msaaEdgesH == sd.Height) return true;
-	ReleaseMsaaEdges();
-	D3D11_BLEND_DESC bd{};
-	bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
-	const D3D11_TEXTURE2D_DESC td{ sd.Width, sd.Height, 1u, 1u, DXGI_FORMAT_R8G8B8A8_UNORM, { 1u, 0u }, D3D11_USAGE_DEFAULT,
-	                               D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0u, 0u };
-	if (FAILED(m_dev->CreateTexture2D(&td, nullptr, &m_msaaEdgesTex)) ||
-	    FAILED(m_dev->CreateRenderTargetView(m_msaaEdgesTex, nullptr, &m_msaaEdgesRtv)) ||
-	    FAILED(m_dev->CreateShaderResourceView(m_msaaEdgesTex, nullptr, &m_msaaEdgesSrv)) ||
-	    FAILED(m_dev->CreateBlendState(&bd, &m_msaaEdgesBlend))) { ReleaseMsaaEdges(); return false; }
-	m_msaaEdgesW = sd.Width; m_msaaEdgesH = sd.Height;
-	return true;
-}
-
-void D3D11Executor::ReleaseMsaaEdges()
-{
-	if (m_msaaEdgesSrv) { m_msaaEdgesSrv->Release(); m_msaaEdgesSrv = nullptr; }
-	if (m_msaaEdgesRtv) { m_msaaEdgesRtv->Release(); m_msaaEdgesRtv = nullptr; }
-	if (m_msaaEdgesTex) { m_msaaEdgesTex->Release(); m_msaaEdgesTex = nullptr; }
-	if (m_msaaEdgesBlend) { m_msaaEdgesBlend->Release(); m_msaaEdgesBlend = nullptr; }
-	m_msaaEdgesW = m_msaaEdgesH = 0u;
-}
-
 void D3D11Executor::BlitToBackbuffer(ID3D11RenderTargetView *dstRtv, UINT dstW, UINT dstH,
                                      ID3D11ShaderResourceView *srcSrv, bool applyGamma, bool pointSample, bool resolveMsaa)
 {
@@ -1132,7 +1155,7 @@ void D3D11Executor::BlitToBackbuffer(ID3D11RenderTargetView *dstRtv, UINT dstW, 
 	m_ctx->VSSetShader(m_shaders.vsBlit, nullptr, 0);
 	const bool useGamma = !resolveMsaa && applyGamma && m_shaders.psBlitGamma && m_gammaLutSrv;
 	if (useGamma && IsDebugSessionActive()) DebugSessionRecordBlitGamma();
-	ID3D11PixelShader *presentPs = resolveMsaa ? m_shaders.psMsaaEdges : useGamma
+	ID3D11PixelShader *presentPs = resolveMsaa ? m_shaders.psResolveMsaa : useGamma
 		? m_shaders.psBlitGamma
 		: (m_shaders.psBlitOpaque ? m_shaders.psBlitOpaque : m_shaders.psBlit);
 	m_ctx->PSSetShader(presentPs, nullptr, 0);
@@ -1144,19 +1167,7 @@ void D3D11Executor::BlitToBackbuffer(ID3D11RenderTargetView *dstRtv, UINT dstW, 
 	m_ctx->OMSetBlendState(m_blitBlend, bf, 0xFFFFFFFFu);
 	m_ctx->OMSetDepthStencilState(m_blitDs, 0);
 	m_ctx->RSSetState(m_blitRast);
-	const bool blur = resolveMsaa && EnsureMsaaEdges(srcSrv); // without it the per-pixel means alone are shown
-	if (blur) {
-		ID3D11RenderTargetView *both[2] = { dstRtv, m_msaaEdgesRtv };
-		m_ctx->OMSetRenderTargets(2, both, nullptr);
-	}
 	m_ctx->Draw(3, 0);
-	if (blur) {
-		m_ctx->OMSetRenderTargets(1, &dstRtv, nullptr);
-		m_ctx->OMSetBlendState(m_msaaEdgesBlend, bf, 0xFFFFFFFFu);
-		m_ctx->PSSetShader(m_shaders.psResolveMsaa, nullptr, 0);
-		m_ctx->PSSetShaderResources(0, 1, &m_msaaEdgesSrv);
-		m_ctx->Draw(3, 0);
-	}
 	m_ctx->PSSetShaderResources(0, 2, nullSrv);
 	m_ctx->OMSetRenderTargets(m_curRtv ? 1u : 0u, m_curRtv ? &m_curRtv : nullptr, m_curDsv);
 	D3D11_VIEWPORT rvp{
@@ -1237,7 +1248,7 @@ void D3D11Executor::ReleaseSimColorSnapshots()
 {
 	auto rel = [](auto *&p) { if (p) { p->Release(); p = nullptr; } };
 	rel(m_simStartColor); rel(m_simEndColor); rel(m_msaaStretchSrv); rel(m_msaaStretchRtv); rel(m_msaaStretchTex);
-	ReleaseMsaaEdges(); rel(m_resolveSrcSrv); rel(m_msaa2dSrv); rel(m_msaa2dRtv); rel(m_msaa2dTex);
+	rel(m_resolveSrcSrv); rel(m_msaa2dSrv); rel(m_msaa2dRtv); rel(m_msaa2dTex);
 	m_simSnapW = m_simSnapH = m_msaaStretchW = m_msaaStretchH = m_msaa2dW = m_msaa2dH = 0u;
 	m_simSnapFmt = m_msaaStretchFmt = DXGI_FORMAT_UNKNOWN;
 	m_hasSimSnaps = false; m_lastResolvedMainSrv = nullptr;
@@ -1290,6 +1301,7 @@ void D3D11Executor::CapturePodState(PodExecState &out) const
 	memcpy(out.texMat, m_texMat, sizeof(m_texMat)); out.material = m_material;
 	memcpy(out.lights, m_lights, sizeof(m_lights)); memcpy(out.lightEn, m_lightEn, sizeof(m_lightEn));
 	memcpy(out.vsConstF, m_vsConstF, sizeof(m_vsConstF)); memcpy(out.psConstF, m_psConstF, sizeof(m_psConstF));
+	memcpy(out.vsConstI, m_vsConstI, sizeof(m_vsConstI)); memcpy(out.psConstI, m_psConstI, sizeof(m_psConstI));
 	out.vsConstB = m_vsConstB; out.psConstB = m_psConstB; out.fvf = m_fvf;
 }
 
@@ -1300,6 +1312,7 @@ void D3D11Executor::RestorePodState(const PodExecState &in, bool skipConstF)
 	memcpy(m_texMat, in.texMat, sizeof(m_texMat)); m_material = in.material;
 	memcpy(m_lights, in.lights, sizeof(m_lights)); memcpy(m_lightEn, in.lightEn, sizeof(m_lightEn));
 	if (!skipConstF) { memcpy(m_vsConstF, in.vsConstF, sizeof(m_vsConstF)); memcpy(m_psConstF, in.psConstF, sizeof(m_psConstF)); }
+	memcpy(m_vsConstI, in.vsConstI, sizeof(m_vsConstI)); memcpy(m_psConstI, in.psConstI, sizeof(m_psConstI));
 	m_vsConstB = in.vsConstB; m_psConstB = in.psConstB;
 	m_fvf      = in.fvf;
 	m_vsFrame3dDirty  = true; m_cachedSimCamValid = false;

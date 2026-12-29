@@ -13,10 +13,14 @@
 #pragma comment(lib, "dxguid.lib")
 #pragma comment(lib, "d3dcompiler.lib")
 #pragma comment(lib, "winhttp.lib")
+#include "core/full_log.h"
 #include "core/log.cpp"
 #include "core/sentinel.h"
 
 BOOL WINAPI DllMain(HINSTANCE, DWORD, LPVOID);
+
+static std::atomic<int> g_fullLines{ 0 };
+static void CountLine(const char *, va_list) { g_fullLines.fetch_add(1); }
 
 static DWORD WINAPI ProcessExit(void *started)
 {
@@ -32,6 +36,11 @@ int main()
 	mc::g_startupDiagnostics.store(true, std::memory_order_relaxed);
 	mc::g_logFile = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
 	if (mc::g_logFile == INVALID_HANDLE_VALUE) return 7;
+
+	// The full log gets every line of the main one, and takes none once the process is exiting.
+	mc::g_fullLogSink.store(&CountLine);
+	mc::LogWarn("mirrored %d", 1);
+	if (g_fullLines.load() != 1) return 9;
 
 	// Model an SRW owner stopped by ExitProcess. Keep the owner alive so a regression can unwind.
 	HANDLE started = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -52,6 +61,7 @@ int main()
 	}
 	if (result != 0 || !mc::g_processShuttingDown.load() ||
 	    GetFileAttributesA(mc::StatePath()) != INVALID_FILE_ATTRIBUTES) return 6;
+	if (mc::FullLogOn()) return 10;
 
 	// FreeLibrary still has to close the file while the process stays up.
 	if (!DllMain(nullptr, DLL_PROCESS_DETACH, nullptr) || mc::g_logFile != INVALID_HANDLE_VALUE) return 8;

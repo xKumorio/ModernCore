@@ -135,6 +135,20 @@ bool D3D11Executor::IsBufShadowRangeValid(const DynBufReplayInfo &info, uint64_t
 	return FindCoveringSpan(info, reqStart, reqEnd) != nullptr;
 }
 
+DynBufReplayInfo *D3D11Executor::FindDynBufStat(ID3D11Buffer *buf)
+{
+	if (!buf || m_dynBufStats.empty()) return nullptr;
+	if (m_lastDynBufIdx < m_dynBufStats.size() && m_dynBufStats[m_lastDynBufIdx].buf == buf)
+		return &m_dynBufStats[m_lastDynBufIdx];
+	for (size_t i = 0u, n = m_dynBufStats.size(); i < n; ++i) {
+		if (m_dynBufStats[i].buf == buf) {
+			m_lastDynBufIdx = i;
+			return &m_dynBufStats[i];
+		}
+	}
+	return nullptr;
+}
+
 void D3D11Executor::HandleUploadBuffer(const FrameCmdBuffer &buf, const CmdUploadBuffer &c,
                                        bool isReplay, bool keepReplay, bool profExec,
                                        uint64_t &qUpBuf, uint32_t &cUpBuf)
@@ -142,20 +156,14 @@ void D3D11Executor::HandleUploadBuffer(const FrameCmdBuffer &buf, const CmdUploa
 	if (!c.buf) return;
 	DynBufReplayInfo *record = nullptr;
 	if (keepReplay) {
-		for (auto &e : m_dynBufStats) {
-			if (e.buf == c.buf) {
-				if (e.hasUnpromotedReplayDraw || !e.everPromoted) {
-					e.unsafe = true;
-					InvalidateReplayCl();
-				}
-				break;
+		if (auto *e = FindDynBufStat(c.buf)) {
+			if (e->hasUnpromotedReplayDraw || !e->everPromoted) {
+				e->unsafe = true;
+				InvalidateReplayCl();
 			}
 		}
 	} else if (!isReplay) {
-		DynBufReplayInfo *info = nullptr;
-		for (auto &e : m_dynBufStats) {
-			if (e.buf == c.buf) { info = &e; break; }
-		}
+		DynBufReplayInfo *info = FindDynBufStat(c.buf);
 		if (!info) {
 			DynBufReplayInfo fresh{};
 			fresh.buf = c.buf;
@@ -165,6 +173,7 @@ void D3D11Executor::HandleUploadBuffer(const FrameCmdBuffer &buf, const CmdUploa
 				fresh.shadowCpu.clear();
 			}
 			m_dynBufStats.push_back(std::move(fresh));
+			m_lastDynBufIdx = m_dynBufStats.size() - 1u;
 			info = &m_dynBufStats.back();
 		}
 		++info->uploadCount;
@@ -192,15 +201,12 @@ void D3D11Executor::HandleUploadBuffer(const FrameCmdBuffer &buf, const CmdUploa
 		}
 	} else {
 		bool canSkip = !c.isDynamic;
-		for (auto &e : m_dynBufStats) {
-			if (e.buf == c.buf) {
-				record = &e;
-				const bool allCovered = !e.hasUnpromotedReplayDraw && (!e.everPromoted || m_upCacheValid);
-				canSkip = allCovered || (c.isDynamic
-					? (e.discardCount <= 1u && !e.unsafe && !e.simUploadSkipped)
-					: (e.uploadCount <= 1u));
-				break;
-			}
+		if (auto *e = FindDynBufStat(c.buf)) {
+			record = e;
+			const bool allCovered = !e->drawnBeforeUpload && !e->hasUnpromotedReplayDraw && e->everPromoted && m_upCacheValid;
+			canSkip = allCovered || (!e->drawnBeforeUpload && (c.isDynamic
+				? (e->discardCount <= 1u && !e->unsafe && !e->simUploadSkipped)
+				: (e->uploadCount <= 1u)));
 		}
 		if (canSkip) return;
 	}
@@ -253,8 +259,12 @@ void D3D11Executor::HandleUploadBuffer(const FrameCmdBuffer &buf, const CmdUploa
 			++m_curRepMapCnt;
 		if (NvMapFaultTripped() && m_driverCmdLists) { m_driverCmdLists = false; InvalidateReplayCl(); }
 	} else {
-		if (!m_recordingReplayCl) c.buf->GetDesc(&bd);
-		if (c.dstOff == 0u && c.size == bd.ByteWidth) {
+		bool fullUpdate = false;
+		if (c.dstOff == 0u) {
+			if (!m_recordingReplayCl) c.buf->GetDesc(&bd);
+			fullUpdate = (c.size == bd.ByteWidth);
+		}
+		if (fullUpdate) {
 			m_ctx->UpdateSubresource(c.buf, 0, nullptr, src, 0, 0);
 		} else {
 			D3D11_BOX box{ c.dstOff, 0u, 0u, c.dstOff + c.size, 1u, 1u };
@@ -565,6 +575,7 @@ bool D3D11Executor::TryPromoteSimDrawPrimGeneral(const FrameCmdBuffer &, uint32_
 	}
 	++passDrawCnt;
 	BindPipelineForDraw(false, cmdOff, c.primType, c.primCount);
+	if (m_intConstsLost) return true;
 	if (dumping) DumpDrawState("DrawPrimProm", c.primType, c.primCount, static_cast<int32_t>(upBaseV), 0u, false);
 	if (m_prepSkipDraw && m_curRtv == m_execMainRtv) return true;
 	const UINT str = stride, off = 0u;
@@ -606,6 +617,56 @@ bool D3D11Executor::TryPromoteIndexedFanVb(const FrameCmdBuffer &buf, const CmdD
 	}
 	MarkStreamsNotPromoted(buf, replayExecutes);
 	return false;
+}
+
+void D3D11Executor::CapturePreFrameBufBackups()
+{
+	for (auto &b : m_preFrameBackups) b.active = false;
+	if (!m_dev || !m_ctx) return;
+	for (auto &e : m_dynBufStats) {
+		if (!e.drawnBeforeUpload || e.isDynamic || !e.buf) continue;
+		D3D11_BUFFER_DESC bd{};
+		e.buf->GetDesc(&bd);
+		if (bd.ByteWidth == 0u || bd.Usage != D3D11_USAGE_DEFAULT) continue;
+		PreFrameBufBackup *slot = nullptr;
+		for (auto &b : m_preFrameBackups) {
+			if (!b.active && b.bytes == bd.ByteWidth && b.backup) { slot = &b; break; }
+		}
+		if (!slot) {
+			D3D11_BUFFER_DESC copyDesc{};
+			copyDesc.ByteWidth = bd.ByteWidth;
+			copyDesc.Usage     = D3D11_USAGE_DEFAULT;
+			copyDesc.BindFlags = bd.BindFlags ? bd.BindFlags : D3D11_BIND_VERTEX_BUFFER;
+			ID3D11Buffer *copyBuf = nullptr;
+			if (FAILED(m_dev->CreateBuffer(&copyDesc, nullptr, &copyBuf)) || !copyBuf) {
+				m_lastSimUnsafeForReplay = true;
+				continue;
+			}
+			m_preFrameBackups.push_back({ e.buf, copyBuf, bd.ByteWidth, true });
+			slot = &m_preFrameBackups.back();
+		} else {
+			slot->dst    = e.buf;
+			slot->active = true;
+		}
+		m_ctx->CopyResource(slot->backup, e.buf);
+	}
+}
+
+void D3D11Executor::RestorePreFrameBufBackups()
+{
+	if (!m_ctx) return;
+	for (const auto &b : m_preFrameBackups) {
+		if (b.active && b.dst && b.backup)
+			m_ctx->CopyResource(b.dst, b.backup);
+	}
+}
+
+void D3D11Executor::ReleasePreFrameBufBackups()
+{
+	for (auto &b : m_preFrameBackups) {
+		if (b.backup) { b.backup->Release(); b.backup = nullptr; }
+	}
+	m_preFrameBackups.clear();
 }
 
 void D3D11Executor::PreUploadUnsafeSingleGenBufs(const FrameCmdBuffer &buf)

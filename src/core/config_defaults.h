@@ -14,6 +14,7 @@ inline void ApplyConfigDefaults(Config &dst, const Config &def)
 	dst.enabled             = def.enabled;
 	dst.allowTearing        = def.allowTearing;
 	dst.asyncPresent        = def.asyncPresent;
+	dst.gpuPace             = def.gpuPace;
 	dst.borderless          = def.borderless;
 	dst.exclusiveFullscreen = def.exclusiveFullscreen;
 	dst.fontAtlas           = def.fontAtlas;
@@ -28,6 +29,8 @@ inline void ApplyConfigDefaults(Config &dst, const Config &def)
 	dst.decoupledTick       = def.decoupledTick;
 	dst.rawInput1000Hz      = def.rawInput1000Hz;
 	dst.cameraInterp        = def.cameraInterp;
+	dst.cameraPoseDelay     = def.cameraPoseDelay;
+	dst.worldMips           = def.worldMips;
 	dst.worldTextGpu        = def.worldTextGpu;
 	dst.refPoolFix          = def.refPoolFix;
 	dst.staticShadowCache   = def.staticShadowCache;
@@ -37,6 +40,7 @@ inline void ApplyConfigDefaults(Config &dst, const Config &def)
 	dst.arizonaShadows      = def.arizonaShadows;
 	dst.arizonaHdr          = def.arizonaHdr;
 	dst.replayKeepTargets   = def.replayKeepTargets;
+	dst.textureBackup       = def.textureBackup;
 	dst.hudEnabled          = def.hudEnabled;
 	dst.hudToggleVk         = def.hudToggleVk;
 	dst.hudToggleVkCount    = def.hudToggleVkCount;
@@ -48,6 +52,7 @@ inline void ApplyConfigDefaults(Config &dst, const Config &def)
 	dst.serverFps           = def.serverFps;
 	dst.autoDumpFrame       = def.autoDumpFrame;
 	dst.startupDiagnostics  = def.startupDiagnostics;
+	dst.fullLog             = def.fullLog;
 
 	memcpy(dst.hudToggleKeyName, def.hudToggleKeyName, sizeof(dst.hudToggleKeyName));
 	dst.language = def.language;

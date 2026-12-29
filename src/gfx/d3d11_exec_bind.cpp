@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_cmd_stream.h"
+#include "rhw_reproj_policy.h"
 #include "d3d_util.h"
 #include "d3d9_halfpx.h"
 #include "../core/config.h"
@@ -30,14 +31,22 @@ bool IsIdentityMat(const D3DMATRIX &m)
 	       fabsf(m._23) < 1e-4f && fabsf(m._31) < 1e-4f && fabsf(m._32) < 1e-4f;
 }
 
-void UpdateCB(ID3D11DeviceContext *ctx, ID3D11Buffer *cb, const void *src, size_t bytes, uint32_t *mapCnt = nullptr)
+bool IsOrtho2DProj(const D3DMATRIX &p)
 {
-	if (!cb) return;
+	// Non-identity orthographic projections (ID3DXSprite, ImGui, 2D UI) must not activate 3D world mips or MSAA alpha-test.
+	return fabsf(p._34) < 0.5f && fabsf(p._44) > 0.5f && !IsIdentityMat(p);
+}
+
+bool UpdateCB(ID3D11DeviceContext *ctx, ID3D11Buffer *cb, const void *src, size_t bytes, uint32_t *mapCnt = nullptr)
+{
+	if (!cb) return false;
 	D3D11_MAPPED_SUBRESOURCE ms{};
 	if (SUCCEEDED(ctx->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
 		if (ms.pData) { if (mapCnt) ++(*mapCnt); memcpy(ms.pData, src, bytes); }
 		ctx->Unmap(cb, 0);
+		return ms.pData != nullptr;
 	}
+	return false;
 }
 
 struct alignas(16) PsFfpCB {
@@ -51,6 +60,30 @@ struct alignas(16) PsFfpCB {
 };
 
 } // namespace
+
+bool D3D11Executor::BindIntConsts(IntConstCb &ic, const int32_t *values, bool isPs, bool isReplay)
+{
+	if (!ic.cb) {
+		if (m_recordingReplayCl) AbortReplayCl("cbIntConst");
+		return false;
+	}
+	if (!ic.valid || memcmp(ic.uploaded, values, sizeof(ic.uploaded)) != 0) {
+		// A command list reads the buffer when it runs, so it cannot hold two sets of values.
+		if (m_recordingReplayCl) { AbortReplayCl("cbIntConst"); return false; }
+		if (m_preserveReplayActive) InvalidateReplayCl();
+		// Without the write the buffer keeps the previous counts, so the next draw has to try again.
+		ic.valid = false;
+		if (!UpdateCB(m_ctx, ic.cb, values, sizeof(ic.uploaded), isReplay ? &m_curRepMapCnt : nullptr)) return false;
+		memcpy(ic.uploaded, values, sizeof(ic.uploaded));
+		ic.valid = true;
+	}
+	if (!ic.bound) {
+		if (isPs) m_ctx->PSSetConstantBuffers(6, 1, &ic.cb);
+		else      m_ctx->VSSetConstantBuffers(6, 1, &ic.cb);
+		ic.bound = true;
+	}
+	return true;
+}
 
 uint32_t D3D11Executor::RsDirtyBits(uint32_t rs)
 {
@@ -81,8 +114,10 @@ uint32_t D3D11Executor::RsDirtyBits(uint32_t rs)
 	case D3DRS_CCW_STENCILFAIL: case D3DRS_CCW_STENCILZFAIL: case D3DRS_CCW_STENCILPASS:
 	case D3DRS_CCW_STENCILFUNC:
 		return 0x0200u;
+	case D3DRS_DEPTHBIAS:
+		return 0x0402u;
 	case D3DRS_FILLMODE: case D3DRS_CULLMODE: case D3DRS_SCISSORTESTENABLE:
-	case D3DRS_DEPTHBIAS: case D3DRS_SLOPESCALEDEPTHBIAS: case D3DRS_CLIPPING:
+	case D3DRS_SLOPESCALEDEPTHBIAS: case D3DRS_CLIPPING:
 	case D3DRS_MULTISAMPLEANTIALIAS:
 		return 0x0400u;
 	default:
@@ -128,6 +163,8 @@ void D3D11Executor::BuildWorldMips()
 	if (wm.srv && wm.rev != m_mipRev) m_mipOwner->DropWorldMips();
 	if (wm.rev != m_mipRev) { wm.rev = m_mipRev; wm.sinceTick = now; return; } // wait until the content settles
 	if (wm.srv || !m_cbTexLight[0] || !m_cbTexLight[1] || !m_retainedReady || !m_retained.CanBuildMippedCopy() || !m_tex[0] || now - wm.sinceTick < 100u) return;
+	MEMORYSTATUSEX ms{}; ms.dwLength = sizeof(ms);
+	if (GlobalMemoryStatusEx(&ms) && (ms.ullAvailVirtual >> 20u) < 550ull) return;
 	if (now != m_mipBuildTick) { m_mipBuildTick = now; m_mipBuilds = 0u; }
 	const uint32_t capBytes = std::clamp(m_adapterVramMb / 8u, 32u, 384u) << 20;
 	if (m_mipBuilds >= 8u || D11Texture9::s_worldMipBytes.load(std::memory_order_relaxed) + m_mipOwner->WorldMipBytes() > capBytes) return;
@@ -138,6 +175,7 @@ void D3D11Executor::BuildWorldMips()
 
 void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMITIVETYPE primType, uint32_t primCount)
 {
+	m_intConstsLost = false;
 	D3DVERTEXELEMENT9 fvfElems[16];
 	const D3DVERTEXELEMENT9 *elems = nullptr;
 	uint64_t declHash = 0;
@@ -153,6 +191,18 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 		BuildFvfElements(m_fvf ? m_fvf : (D3DFVF_XYZ | D3DFVF_DIFFUSE), fvfElems, attrMask, isRhw);
 		elems    = fvfElems;
 		declHash = static_cast<uint64_t>(m_fvf) | 0x8000000000000000ull;
+	}
+
+	// Non-blocking async VS compilation (#258/#484733): never stall RenderThread or SimThread
+	// waiting 150-250ms for a cold indexed skin/accessory shader during live main-RT 3D rendering.
+	// Skip only this individual draw until the background D3DCompile job finishes; offscreen RT
+	// bakes (m_execMainRtv == nullptr or m_curRtv != m_execMainRtv) still wait synchronously.
+	const bool onMainRtPending = (m_execMainRtv != nullptr && m_curRtv == m_execMainRtv);
+	if (!isRhw && onMainRtPending && m_vs && m_vs->Pending()) {
+		if (m_recordingReplayCl) { m_clAbort = true; m_clAbortReason = "pendingVs"; }
+		if (!isReplay) m_cbReplayValid = false;
+		m_intConstsLost = true;
+		return;
 	}
 
 	const bool useCustomVs = !isRhw && (m_vs && m_vs->Compiled().vs); // D3D9: XYZRHW always bypasses custom VS
@@ -261,9 +311,11 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 	if (useCustomVs) {
 		const auto &c = m_vs->Compiled();
 		ID3D11InputLayout *il = m_cachedIl;
-		if (!il || m_cachedIlDecl != m_vdecl || m_cachedIlFvf != m_fvf || m_cachedIlVs != c.vs) {
-			m_cachedIlDecl = m_vdecl; m_cachedIlFvf = m_fvf; m_cachedIlVs = c.vs;
-			il = m_cachedIl = GetInputLayout(elems, declHash, c.dxbc, c.hash, &c.vsInputs);
+		const uint64_t freqHash = StreamFreqHash(m_streamFreq, kStreamFreqStreams);
+		if (!il || m_cachedIlDecl != m_vdecl || m_cachedIlFvf != m_fvf || m_cachedIlVs != c.vs ||
+		    m_cachedIlFreq != freqHash) {
+			m_cachedIlDecl = m_vdecl; m_cachedIlFvf = m_fvf; m_cachedIlVs = c.vs; m_cachedIlFreq = freqHash;
+			il = m_cachedIl = GetInputLayout(elems, declHash ^ freqHash, c.dxbc, c.hash, &c.vsInputs);
 			uint32_t m = 0u;
 			for (const auto &vi : c.vsInputs) {
 				for (int k = 0; k < 24 && elems[k].Stream != 0xFF; ++k) {
@@ -338,20 +390,23 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 				}
 			}
 		}
+		if (!prepSkip && c.usesIntConst && !BindIntConsts(m_vsIntCb, m_vsConstI, false, isReplay)) { m_intConstsLost = true; if (m_recordingReplayCl) return; }
 		if (!prepSkip) BindCustomVsReproj(isReplay, false, primCount);
 		if (m_recordingReplayCl && m_clAbort) return;
 		if (!isReplay && !m_preserveReplayActive && m_curCustVsRingCount > 0u) {
 			recCb.vsFirst = m_curCustVsRingFirst;
 			recCb.vsCount = m_curCustVsRingCount;
-			recCb.ub4Mask = m_curCustVsUb4Mask;
+			recCb.ub4Mask = ub4Mask;
 			didRecordCb   = true;
 		}
 	} else {
 		ID3D11VertexShader *targetVs = isRhw ? m_shaders.vsRhw : m_shaders.vs3d;
 		if (!prepSkip) {
-			if (!m_cachedIl || m_cachedIlDecl != m_vdecl || m_cachedIlFvf != m_fvf || m_cachedIlVs != targetVs) {
-				m_cachedIlDecl = m_vdecl; m_cachedIlFvf = m_fvf; m_cachedIlVs = targetVs;
-				m_cachedIl = GetInputLayout(elems, declHash, isRhw ? m_shaders.vsRhwDxbc : m_shaders.vs3dDxbc,
+			const uint64_t freqHash = StreamFreqHash(m_streamFreq, kStreamFreqStreams);
+			if (!m_cachedIl || m_cachedIlDecl != m_vdecl || m_cachedIlFvf != m_fvf || m_cachedIlVs != targetVs ||
+			    m_cachedIlFreq != freqHash) {
+				m_cachedIlDecl = m_vdecl; m_cachedIlFvf = m_fvf; m_cachedIlVs = targetVs; m_cachedIlFreq = freqHash;
+				m_cachedIl = GetInputLayout(elems, declHash ^ freqHash, isRhw ? m_shaders.vsRhwDxbc : m_shaders.vs3dDxbc,
 				                           isRhw ? 2ull : 1ull, nullptr);
 			}
 			ID3D11InputLayout *il = m_cachedIl;
@@ -371,6 +426,8 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 		// Only override view with live 1000 Hz camera when rendering 3D perspective directly to main backbuffer
 		// (never hijack offscreen 3D RTs, and keep flat simView-aligned sky gradient curtains fullscreen!).
 		const bool onMainRt = (!m_execMainRtv || m_curRtv == m_execMainRtv);
+		m_sawRhwZMask = NextSawRhwZMask(m_sawRhwZMask, onMainRt, isRhw, IsPerspective3DProj(m_proj),
+		                                m_rs[D3DRS_ZENABLE], m_rs[D3DRS_ZWRITEENABLE]);
 		const bool isFlatSkyGrad = (!m_rs[D3DRS_ZENABLE] && !m_rs[D3DRS_ZWRITEENABLE] && !m_rs[D3DRS_LIGHTING] &&
 		                            !m_texRes[0] && primType == D3DPT_TRIANGLELIST && primCount > 0u && primCount <= 16u);
 		const bool useLiveView = (!isRhw && !isFlatSkyGrad && (onMainRt || m_world2d.MatchesMain3DCam(m_curRtW, m_curRtH, m_view, m_proj)) &&
@@ -470,8 +527,11 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 				FfpVsDrawCB dcb{};
 				dcb.mWorld = effWorld;
 				const uint32_t gpuMid = isPassMotion ? m_curPassthroughMotionId : 0u;
+				float ffpDepthBiasF = 0.0f;
+				memcpy(&ffpDepthBiasF, &m_rs[D3DRS_DEPTHBIAS], 4);
+				if (!isfinite(ffpDepthBiasF)) ffpDepthBiasF = 0.0f;
 				dcb.mWorldInvT0[0] = effWorld._11; dcb.mWorldInvT0[1] = effWorld._21; dcb.mWorldInvT0[2] = effWorld._31; memcpy(&dcb.mWorldInvT0[3], &gpuMid, 4);
-				dcb.mWorldInvT1[0] = effWorld._12; dcb.mWorldInvT1[1] = effWorld._22; dcb.mWorldInvT1[2] = effWorld._32;
+				dcb.mWorldInvT1[0] = effWorld._12; dcb.mWorldInvT1[1] = effWorld._22; dcb.mWorldInvT1[2] = effWorld._32; dcb.mWorldInvT1[3] = ffpDepthBiasF;
 				dcb.mWorldInvT2[0] = effWorld._13; dcb.mWorldInvT2[1] = effWorld._23; dcb.mWorldInvT2[2] = effWorld._33;
 				memcpy(dcb.matDiffuse, &m_material.Diffuse, 16); memcpy(dcb.matAmbient, &m_material.Ambient, 16);
 				memcpy(dcb.matSpecular, &m_material.Specular, 12); dcb.matSpecular[3] = m_material.Power;
@@ -599,7 +659,8 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 		}
 	}
 	const uint32_t vsMask = useCustomVs ? m_vs->Compiled().samplerMask : 0u;
-	const bool worldTex = g_cfg.worldMips && !isRhw && m_rs[D3DRS_ZENABLE] != 0u && m_curDsv && m_smp[0][D3DSAMP_MINFILTER] >= D3DTEXF_LINEAR;
+	const bool ortho2d = !isRhw && IsOrtho2DProj(m_proj);
+	const bool worldTex = g_cfg.worldMips && !isRhw && !ortho2d && m_rs[D3DRS_ZENABLE] != 0u && m_curDsv && m_smp[0][D3DSAMP_MINFILTER] >= D3DTEXF_LINEAR;
 	// The mipped copy is for the world only: a flat draw of the same texture keeps the original texels.
 	const uint8_t texLight = (worldTex && m_tex[0] != m_tex0Bare) ? 1u : 0u;
 	if (texLight != m_wantTexLight) { m_wantTexLight = texLight; m_dirtyFlags |= 0x0100u; }
@@ -746,6 +807,7 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 				}
 			}
 		}
+		if (!prepSkip && pc.usesIntConst && !BindIntConsts(m_psIntCb, m_psConstI, true, isReplay)) { m_intConstsLost = true; if (m_recordingReplayCl) return; }
 		if (pc.majorVer < 3u) {
 			float fStart = 0.0f, fEnd = 1.0f, fDens = 1.0f;
 			memcpy(&fStart, &m_rs[D3DRS_FOGSTART], 4); memcpy(&fEnd, &m_rs[D3DRS_FOGEND], 4); memcpy(&fDens, &m_rs[D3DRS_FOGDENSITY], 4);
@@ -805,8 +867,9 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 			(m_rs[D3DRS_ALPHABLENDENABLE] != 0u && m_rs[D3DRS_SRCBLEND] == D3DBLEND_ZERO && m_rs[D3DRS_DESTBLEND] == D3DBLEND_ONE &&
 			 m_rs[D3DRS_BLENDOP] == D3DBLENDOP_ADD && (!m_rs[D3DRS_SEPARATEALPHABLENDENABLE] ||
 			  (m_rs[D3DRS_SRCBLENDALPHA] == D3DBLEND_ZERO && m_rs[D3DRS_DESTBLENDALPHA] == D3DBLEND_ONE && m_rs[D3DRS_BLENDOPALPHA] == D3DBLENDOP_ADD))));
-		const bool useMsaaAt = m_curRtIsMsaa && !m_isVirtualGpu && !isRhw && hasAT && (m_rs[D3DRS_ZENABLE] != 0u) &&
-		                       (atFn == D3DCMP_GREATER || atFn == D3DCMP_GREATEREQUAL || atFn == D3DCMP_LESS || atFn == D3DCMP_LESSEQUAL);
+		const bool useMsaaAt = ShouldUseFfpMsaaAlphaTest(
+			m_curRtIsMsaa, m_curRtSampleCount, m_isVirtualGpu, isRhw, ortho2d,
+			hasAT, m_rs[D3DRS_ZENABLE], m_rs[D3DRS_ZWRITEENABLE], atFn);
 		if (noColorWr && !hasAT) {
 			targetPs = nullptr;
 		} else if (!prepSkip && ffpStageCnt <= 2u) {
@@ -820,7 +883,7 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 			if (!m_boundPsIsFfp) { if (!prepSkip) { m_boundPsIsFfp = true; m_boundCustomPsObj = nullptr; } m_boundFfpPsCb = false; m_dirtyFlags |= 0x0008u; }
 			const bool hudForceOpaque = m_hudCapturing && (!m_rs[D3DRS_ALPHABLENDENABLE] ||
 				(m_rs[D3DRS_SRCBLEND] == D3DBLEND_ONE && m_rs[D3DRS_DESTBLEND] == D3DBLEND_ZERO && m_rs[D3DRS_BLENDOP] == D3DBLENDOP_ADD));
-			if (hudForceOpaque != m_boundPsHudForceOpaque) m_dirtyFlags |= 0x0008u;
+			if (hudForceOpaque != m_boundPsHudForceOpaque || isRhw != m_boundPsIsRhw) m_dirtyFlags |= 0x0008u;
 			if ((m_dirtyFlags & 0x0008u) || !m_boundFfpPsCb) {
 			if (cbHit && cbHit->psCount > 0u && !hudForceOpaque) {
 				if (m_boundPsRingFirst != cbHit->psFirst || m_boundPsRingCount != cbHit->psCount) {
@@ -830,6 +893,7 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 				}
 				m_boundFfpPsCb          = true;
 				m_boundPsHudForceOpaque = hudForceOpaque;
+				m_boundPsIsRhw          = isRhw;
 			} else {
 				if (m_recordingReplayCl) { AbortReplayCl("cbPsFfp"); return; }
 				PsFfpCB pcb{};
@@ -890,7 +954,7 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 					m_ctx->PSSetConstantBuffers(0, 1, &m_cbPsFfp); m_boundPsRingFirst = 0xFFFFFFFFu; m_boundPsRingCount = 0u;
 					if (!isReplay && !m_preserveReplayActive) { m_curFfpPsRingFirst = 0xFFFFFFFFu; m_curFfpPsRingCount = 0u; }
 				}
-				if (!prepSkip) { m_boundFfpPsCb = true; m_boundPsHudForceOpaque = hudForceOpaque; }
+				if (!prepSkip) { m_boundFfpPsCb = true; m_boundPsHudForceOpaque = hudForceOpaque; m_boundPsIsRhw = isRhw; }
 			}
 			m_dirtyFlags &= ~0x0008u;
 		}

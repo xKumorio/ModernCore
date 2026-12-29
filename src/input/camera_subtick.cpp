@@ -293,7 +293,7 @@ bool Camera1000Hz::IsSimAimingYawLocked() const
 	return IsAimingYawLockMode(m_lastMode);
 }
 
-void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender)
+void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender, bool lastBeforeSim)
 {
 	if (!g_cfg.cameraInterp || !m_hasPrev || !m_lastAllowed || !m_camMatrixVerified || m_prevSnap.snapped)
 		return;
@@ -317,14 +317,12 @@ void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender
 		if (m_lastSubWasPreRender) {
 			// Measure exact post-PreRender gap (Scene3D+HUD+Subtick#1 or back-to-back PreRender at 60-80 FPS)
 			// separately so it never pollutes normal subtick EMA and never freezes stale during 0-subtick cycles.
-			const int64_t gapCl = (std::clamp)(dt, nomPer, nomPer * 4LL);
-			// Decay quickly when recovering from a CPU spike so post-spike carry burns off in ~4 frames,
-			// while smoothing upward spikes with 3:1 EMA.
-			m_preRenderGapEmaQpc = (m_preRenderGapEmaQpc <= 0)
-				? gapCl
-				: ((gapCl < m_preRenderGapEmaQpc) ? ((m_preRenderGapEmaQpc + gapCl) / 2LL)
-				                                  : ((m_preRenderGapEmaQpc * 3LL + gapCl) / 4LL));
-		} else if (!preRender) {
+			m_preRenderGapEmaQpc = UpdatePreRenderGapEmaQpc(m_preRenderGapEmaQpc, dt, nomPer);
+		} else if (preRender) {
+			// Measure exact LastSubtick -> Wait -> Game+List -> PreRender gap (#429) so the final subtick
+			// before origIdle() does not publish with a short nomPer and freeze at alpha=1.0 during Game+List.
+			m_gameGapEmaQpc = UpdatePreRenderGapEmaQpc(m_gameGapEmaQpc, dt, nomPer);
+		} else {
 			if (dt >= nomPer / 2 && dt <= onTargetHi) {
 				m_subSlowStreak = 0;
 				if (m_subEmaPeriodQpc <= 0 || m_subEmaPeriodQpc == nomPer) m_subEmaPeriodQpc = nomPer;
@@ -379,15 +377,9 @@ void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender
 	const int64_t prevSpan = (m_subPrevSpanQpc > 0) ? m_subPrevSpanQpc : ((prev.valid && prev.periodQpc > 0) ? prev.periodQpc : nomPer);
 	const int64_t maxSpan  = (std::min)(maxValidDt, (std::max)((std::max)(usePer * 2LL, realDt * 2LL), stepQpc * 2LL));
 	const int64_t spanQpc  = (std::clamp)(TargetTravelSpanQpc(prev.mode, stepQpc, uPrev, prevSpan), minStepQpc, maxSpan);
-	const bool cpuBoundCycle = seededEntry ||
-		(!preRender && realDt > onTargetHi) ||
-		(preRender && !m_lastSubWasPreRender && m_preRenderGapEmaQpc > onTargetHi);
-	if (cpuBoundCycle) {
-		if (spanQpc > usePer) usePer = spanQpc;
-	} else if (usePer != nomPer || spanQpc > onTargetHi) {
-		const int64_t minP = static_cast<int64_t>(static_cast<double>(spanQpc) / 1.15);
-		if (minP > usePer) usePer = minP;
-	}
+	usePer = ResolveSubtickPlaybackPeriodQpc(usePer, nomPer, onTargetHi, realDt, spanQpc,
+	                                         m_preRenderGapEmaQpc, preRender, m_lastSubWasPreRender, seededEntry,
+	                                         m_gameGapEmaQpc, lastBeforeSim, maxValidDt);
 	m_subPrevSpanQpc      = spanQpc;
 	m_subPrevTimeMs       = p.timeMs;
 	m_lastSubWasPreRender = preRender;
@@ -433,10 +425,10 @@ void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender
 	const float dlz = p.localOff[2]  - prev.localOffCurr[2];
 	const float armSq = p.localOff[0] * p.localOff[0] + p.localOff[1] * p.localOff[1] + p.localOff[2] * p.localOff[2];
 	const float maxTgtD = (std::clamp)(0.25f * realDtMs, 12.0f, 60.0f);
-	// Wide vehicle/aircraft cameras can orbit past 20 m (armSq > 400); cap at 40 m (1600) and always re-anchor
-	// private m_subLast on rej=3/4 so stale m_subLast never permanently wedges at >90% reject rate (#261084).
+	// Wide vehicle/aircraft cameras can orbit past 40 m (e.g. 45.6 m on large planes in far V zoom, #258/#462717);
+	// allow up to 80 m (6400) in vehicle modes and always re-anchor private m_subLast on rej=3/4 (#261084).
 	const uint8_t rejCode = ((dpx * dpx + dpy * dpy + dpz * dpz) > maxTgtD * maxTgtD) ? 2u
-		: (((dlx * dlx + dly * dly + dlz * dlz) > 6.25f || armSq > 1600.0f) ? 3u
+		: (((dlx * dlx + dly * dly + dlz * dlz) > 6.25f || armSq > MaxSubtickCameraArmSq(p.mode)) ? 3u
 		: ((fabsf(WrapPiSub(actualDYaw - predDYaw)) > 0.75f || fabsf(actualDPitch - predDPitch) > 0.75f) ? 4u : 0u));
 	if (rejCode != 0u) {
 		if (IsDebugSessionActive()) {
@@ -461,7 +453,7 @@ void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender
 			memcpy(anc.localOffCurr, p.localOff, 12u);   memcpy(anc.localOffPrev, p.localOff, 12u);
 			anc.scaleYaw = cal.scaleYaw; anc.scalePitch = cal.scalePitch; anc.fovScale = p.fovScale; anc.prevFovScale = p.fovScale;
 			anc.liveMouseGain = p.transMouseGain; anc.liveMouseGainPitch = p.transMouseGainPitch;
-			anc.baseRawX = m_tickBaseRawX; anc.baseRawY = m_tickBaseRawY; anc.mode = p.mode; anc.valid = true; anc.snapped = targetCut;
+			anc.baseRawX = m_tickBaseRawX; anc.baseRawY = m_tickBaseRawY; anc.mode = p.mode; anc.vehicleAttached = m_prevSnap.vehicleAttached; anc.valid = true; anc.snapped = targetCut;
 			anc.mouseIgnored = m_uiCursorActive.load(std::memory_order_relaxed) || m_padMouseBlocked.load(std::memory_order_relaxed) || mc::IsGtaInputLocked();
 			m_subLast = anc;
 			if (rejCode == 3u || rejCode == 4u) {
@@ -688,7 +680,7 @@ void Camera1000Hz::FinalizeSubtickHandoff(Snapshot &next, uint64_t frameId, int6
 {
 	if (!m_camMatrixVerified && allow && !next.snapped) {
 		float mf[3]{};
-		if (SafeReadBytes(reinterpret_cast<const void *>(gta::kTheCamera + kOffCameraMatrix + 0x10u), mf, sizeof(mf))) {
+		if (FastReadGtaBytes(reinterpret_cast<const void *>(gta::kTheCamera + kOffCameraMatrix + 0x10u), mf, sizeof(mf))) {
 			const float h = sqrtf(mf[0] * mf[0] + mf[1] * mf[1]);
 			if (h > 1e-3f) {
 				const float my = atan2f(mf[1], mf[0]), mp = atan2f(mf[2], h);
@@ -766,6 +758,7 @@ void Camera1000Hz::FinalizeSubtickHandoff(Snapshot &next, uint64_t frameId, int6
 		handoffSubPeriod     = (std::max)(m_subLast.periodQpc, static_cast<int64_t>(static_cast<double>(hSpan) / 1.25));
 	} else {
 		m_subEmaPeriodQpc  = 0;
+		m_gameGapEmaQpc    = 0;
 		m_subPrevSpanQpc   = usePeriod;
 		m_subNomLockStreak = m_subSlowStreak = 0;
 	}
@@ -795,7 +788,7 @@ void Camera1000Hz::FinalizeSubtickHandoff(Snapshot &next, uint64_t frameId, int6
 	m_subSeededFromSim = !keepSubTimeline && m_subLast.valid;
 	if (m_subSeededFromSim) {
 		uint32_t simTimeMs = 0u;
-		if (SafeReadBytes(reinterpret_cast<const void *>(gta::kTimerTimeMs), &simTimeMs, sizeof(simTimeMs)) && simTimeMs > 0u)
+		if (FastReadGtaBytes(reinterpret_cast<const void *>(gta::kTimerTimeMs), &simTimeMs, sizeof(simTimeMs)) && simTimeMs > 0u)
 			m_subPrevTimeMs = simTimeMs;
 	}
 	// On subExiting, leave m_subCam intact while baseFrameId < frameId so RenderThread Replay frames of frameId-1

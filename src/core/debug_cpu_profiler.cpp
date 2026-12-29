@@ -7,6 +7,7 @@
 #include "gta_addrs.h"
 #include "patch.h"
 #include "../sim/code_copy.h"
+#include "pe_iat_bounds.h"
 
 #include <windows.h>
 #include <tlhelp32.h>
@@ -16,6 +17,7 @@
 #include <cstring>
 #include <unordered_map>
 #include <vector>
+#include "thread_name.h"
 
 namespace mc {
 
@@ -198,12 +200,12 @@ void ResolveSymbolName(const ModuleSpan &m, uint32_t rva, char *buf, size_t bufS
 		if (nt->Signature != IMAGE_NT_SIGNATURE) return;
 		const auto &expDir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
 		if (expDir.VirtualAddress == 0u || expDir.Size < sizeof(IMAGE_EXPORT_DIRECTORY)) return;
-		if (expDir.VirtualAddress + sizeof(IMAGE_EXPORT_DIRECTORY) > m.size) return;
+		if (!PeRvaRangeValid(m.size, expDir.VirtualAddress, sizeof(IMAGE_EXPORT_DIRECTORY))) return;
 		const auto *exp = reinterpret_cast<const IMAGE_EXPORT_DIRECTORY *>(base + expDir.VirtualAddress);
 		if (exp->NumberOfNames == 0u || exp->NumberOfFunctions == 0u) return;
-		if (exp->AddressOfNames + exp->NumberOfNames * 4u > m.size) return;
-		if (exp->AddressOfNameOrdinals + exp->NumberOfNames * 2u > m.size) return;
-		if (exp->AddressOfFunctions + exp->NumberOfFunctions * 4u > m.size) return;
+		if (!PeRvaArrayRangeValid(m.size, exp->AddressOfNames, exp->NumberOfNames, sizeof(uint32_t)) ||
+		    !PeRvaArrayRangeValid(m.size, exp->AddressOfNameOrdinals, exp->NumberOfNames, sizeof(uint16_t)) ||
+		    !PeRvaArrayRangeValid(m.size, exp->AddressOfFunctions, exp->NumberOfFunctions, sizeof(uint32_t))) return;
 		const auto *names = reinterpret_cast<const uint32_t *>(base + exp->AddressOfNames);
 		const auto *ords  = reinterpret_cast<const uint16_t *>(base + exp->AddressOfNameOrdinals);
 		const auto *funcs = reinterpret_cast<const uint32_t *>(base + exp->AddressOfFunctions);
@@ -218,7 +220,7 @@ void ResolveSymbolName(const ModuleSpan &m, uint32_t rva, char *buf, size_t bufS
 			const uint32_t dist = rva - fnRva;
 			if (dist < bestDist) {
 				const uint32_t nRva = names[i];
-				if (nRva > 0u && nRva + 4u < m.size) {
+				if (nRva > 0u && PeRvaRangeValid(m.size, nRva, 4u) && nRva + 4u < m.size) {
 					bestDist = dist;
 					bestName = reinterpret_cast<const char *>(base + nRva);
 				}
@@ -267,6 +269,7 @@ void WalkSuspendedStackSeh(uintptr_t esp, uintptr_t ebp, uintptr_t stackLo, uint
 
 DWORD WINAPI CpuSamplerProc(LPVOID)
 {
+	NameThread("ModernCore:Profiler");
 	g_profSelfTid = GetCurrentThreadId();
 	// Enumerating loaded modules and process threads can take a full tick on busy clients.
 	g_samples.reserve(16384u);

@@ -30,6 +30,27 @@ uint32_t PackSurfPropsHalf2(float diffuse, float ambient);
 // Samples per-vehicle CCustomCarEnvMapPipeline state at capture time (before CVehicle::RemoveLighting).
 void BeginCarAtomicEnv(const rw::RpAtomic *atomic, const rw::RwMatrix *ltm, CarAtomicEnvCtx &out);
 
+// Evolve RP (__EvolveClient.asi) tags VEHICLETINT / chameleon glass materials via bit 0x80 on RpMaterial::pad (+0x1A);
+// untinted car materials execute stock CCustomCarEnvMapPipeline and capture cleanly into Retained GPU Mega-Draw (#439).
+inline constexpr uint16_t kEvolveTintMaterialPadBit = 0x0080u;
+inline constexpr bool IsEvolveTintedMaterialPad(int16_t pad) noexcept
+{
+	return (static_cast<uint16_t>(pad) & kEvolveTintMaterialPadBit) != 0u;
+}
+inline bool IsEvolveClientCarModule(const char *modName) noexcept
+{
+	if (!modName) return false;
+	const char *p = modName, *q = "__EvolveClient.asi";
+	while (*p && *q) {
+		const unsigned char a = static_cast<unsigned char>(*p++);
+		const unsigned char b = static_cast<unsigned char>(*q++);
+		const unsigned char la = (a >= 'A' && a <= 'Z') ? static_cast<unsigned char>(a + 32u) : a;
+		const unsigned char lb = (b >= 'A' && b <= 'Z') ? static_cast<unsigned char>(b + 32u) : b;
+		if (la != lb) return false;
+	}
+	return *p == '\0' && *q == '\0';
+}
+
 // Checks whether a car material is supported in Retained GPU (EnvMap1 + Specular supported; EnvMap2/custom pipe fallback).
 bool IsCarMaterialRetainedSupported(const rw::RpMaterial *mat, uint32_t geomFlags);
 

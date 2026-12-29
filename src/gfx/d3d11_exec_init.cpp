@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_cmd_stream.h"
+#include "device_loss_policy.h"
 #include "stretch_liveness_policy.h"
 #include "../core/config.h"
 #include "../core/debug_session.h"
@@ -42,14 +43,16 @@ ID3D11Buffer *CreateDynCB(ID3D11Device *dev, UINT bytes)
 }
 
 bool DetectVirtualWddmGpu(ID3D11Device *dev, D3D11Executor::HybridCheckFn hybridCheckFn, void *hybridCheckUser,
-                          uint32_t &outVid, uint32_t &outDid, uint32_t &outVramMb, LUID &outLuid, bool &outHasOut, bool &outHybrid)
+                          uint32_t &outVid, uint32_t &outDid, uint32_t &outVramMb, uint32_t &outSharedMb, LUID &outLuid, bool &outHasOut,
+                          bool &outHybrid, wchar_t (&outDesc)[128])
 {
-	IDXGIDevice *dd = nullptr; IDXGIAdapter *ad = nullptr; bool virt = false; outVid = 0u; outDid = 0u; outVramMb = 0u; outLuid = LUID{ 0u, 0 }; outHasOut = false; outHybrid = false;
+	IDXGIDevice *dd = nullptr; IDXGIAdapter *ad = nullptr; bool virt = false; outVid = 0u; outDid = 0u; outVramMb = 0u; outSharedMb = 0u; outLuid = LUID{ 0u, 0 }; outHasOut = false; outHybrid = false; outDesc[0] = L'\0';
 	if (dev && SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&dd))) && dd) {
 		if (SUCCEEDED(dd->GetAdapter(&ad)) && ad) {
 			DXGI_ADAPTER_DESC d{};
 			if (SUCCEEDED(ad->GetDesc(&d))) {
-				outVid = static_cast<uint32_t>(d.VendorId); outDid = static_cast<uint32_t>(d.DeviceId); outVramMb = static_cast<uint32_t>(d.DedicatedVideoMemory >> 20u); outLuid = d.AdapterLuid;
+				outVid = static_cast<uint32_t>(d.VendorId); outDid = static_cast<uint32_t>(d.DeviceId); outVramMb = static_cast<uint32_t>(d.DedicatedVideoMemory >> 20u); outSharedMb = static_cast<uint32_t>(d.SharedSystemMemory >> 20u); outLuid = d.AdapterLuid;
+				wcsncpy_s(outDesc, d.Description, _TRUNCATE);
 				virt = (d.VendorId == 0x1414u || d.VendorId == 0x1AB8u || d.VendorId == 0x5404C42u ||
 				        d.VendorId == 0x15ADu || d.VendorId == 0x80EEu || wcsstr(d.Description, L"Parallels") ||
 				        wcsstr(d.Description, L"VMware") || wcsstr(d.Description, L"VirtualBox") || wcsstr(d.Description, L"Basic Render"));
@@ -57,8 +60,8 @@ bool DetectVirtualWddmGpu(ID3D11Device *dev, D3D11Executor::HybridCheckFn hybrid
 				LUID dispLuid{};
 				outHybrid = hybridCheckFn ? hybridCheckFn(hybridCheckUser, d.AdapterLuid, virt, outVramMb, outHasOut, &dispLuid)
 				                          : (!virt && !outHasOut && (outVramMb >= 512u));
-				LogInfo("Adapter: %ls (vid=0x%04X did=0x%04X vram=%uMB FL=0x%X hybrid=%d)", d.Description, static_cast<unsigned>(outVid),
-				        static_cast<unsigned>(outDid), static_cast<unsigned>(outVramMb), static_cast<unsigned>(dev->GetFeatureLevel()), outHybrid ? 1 : 0);
+				LogInfo("Adapter: %ls (vid=0x%04X did=0x%04X vram=%uMB shared=%uMB FL=0x%X hybrid=%d)", d.Description, static_cast<unsigned>(outVid),
+				        static_cast<unsigned>(outDid), static_cast<unsigned>(outVramMb), static_cast<unsigned>(outSharedMb), static_cast<unsigned>(dev->GetFeatureLevel()), outHybrid ? 1 : 0);
 				if (outHybrid)
 					LogInfo("AdapterTopology: cross-adapter display detected (renderLUID=%08lX:%08lX dispLUID=%08lX:%08lX hasOut=%d)",
 					        static_cast<unsigned long>(d.AdapterLuid.HighPart), static_cast<unsigned long>(d.AdapterLuid.LowPart),
@@ -71,18 +74,11 @@ bool DetectVirtualWddmGpu(ID3D11Device *dev, D3D11Executor::HybridCheckFn hybrid
 	return virt;
 }
 
-bool IsModernIntelGen12Plus(uint32_t did)
-{
-	const uint32_t hi = did & 0xFF00u;
-	return hi == 0x9A00u || hi == 0x4600u || hi == 0xA700u || hi == 0x7D00u ||
-	       hi == 0x6400u || hi == 0x5600u || hi == 0xE200u;
-}
-
 } // namespace
 
 bool D3D11Executor::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, HybridCheckFn hybridCheckFn, void *hybridCheckUser)
 {
-	m_dev = dev; m_ctx = ctx;
+	m_dev = dev; m_ctx = ctx; m_deviceLostHr = S_OK;
 	if (!m_dev || !m_ctx || !m_shaders.Init(m_dev)) return false;
 	m_ctx->QueryInterface(IID_PPV_ARGS(&m_ctx1));
 
@@ -91,14 +87,16 @@ bool D3D11Executor::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, HybridChec
 	m_cbShaderVs = CreateDynCB(m_dev, 256u * 16u); m_cbShaderPs = CreateDynCB(m_dev, 256u * 16u);
 	m_cbVsMeta   = CreateDynCB(m_dev, 16u); m_cbPsMeta = CreateDynCB(m_dev, 16u);
 	m_cbPsFog    = CreateDynCB(m_dev, 32u);
+	m_vsIntCb.cb = CreateDynCB(m_dev, 256u); m_psIntCb.cb = CreateDynCB(m_dev, 256u);
 	static constexpr float kFogZero[8] = {};
 	D3D11_BUFFER_DESC fzd{ sizeof(kFogZero), D3D11_USAGE_IMMUTABLE, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
 	D3D11_SUBRESOURCE_DATA fzs{ kFogZero, 0, 0 };
 	m_dev->CreateBuffer(&fzd, &fzs, &m_cbPsFogOff);
-	uint32_t adVid = 0u, adDid = 0u, adVramMb = 0u; bool adHybrid = false;
-	m_isVirtualGpu  = DetectVirtualWddmGpu(m_dev, hybridCheckFn, hybridCheckUser, adVid, adDid, adVramMb, m_adapterLuid, m_adapterHasOutputs, adHybrid);
+	uint32_t adVid = 0u, adDid = 0u, adVramMb = 0u, adSharedMb = 0u; bool adHybrid = false; wchar_t adDesc[128]{};
+	m_isVirtualGpu  = DetectVirtualWddmGpu(m_dev, hybridCheckFn, hybridCheckUser, adVid, adDid, adVramMb, adSharedMb, m_adapterLuid, m_adapterHasOutputs, adHybrid, adDesc);
+	if (ShouldAutoEnableTextureBackup(adVid, adVramMb, g_cfg.exclusiveFullscreen, false)) EnableTextureBackup();
 	m_isHybridGpu.store(adHybrid, std::memory_order_relaxed);
-	m_adapterVid    = adVid; m_adapterVramMb = adVramMb; m_isAppleMetal = (adVid == 0x106Bu);
+	m_adapterVid    = adVid; m_adapterVramMb = adVramMb; m_adapterSharedMb = adSharedMb; m_isAppleMetal = (adVid == 0x106Bu);
 	m_isDiscreteGpu = !m_isVirtualGpu && (adVramMb >= 1024u) && (m_dev->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0);
 	const bool shadowCbRing = m_isVirtualGpu || (adVramMb > 0u && adVramMb <= 64u) || (adVid == 0x8086u && m_dev->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_1);
 	m_upVbCap = shadowCbRing ? (512u * 1024u) : (8u * 1024u * 1024u);
@@ -225,17 +223,26 @@ bool D3D11Executor::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, HybridChec
 	// on Wine's legacy OpenGL wined3d.dll or legacy Intel HD FL 11.0 <=64MB (0x887A0020 TDR on 227MB Mega-VB/CS UAV),
 	// skip RetainedGpu while leaving discrete FL 11.0 hardware GPUs untouched.
 	const bool modernIntelGfx = (adVid == 0x8086u) && (m_dev->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_1) &&
-	                            IsModernIntelGen12Plus(adDid);
+	                            IsModernIntelGen12Plus(adDid, adDesc);
 	m_isLowEndIgpu = !m_isDiscreteGpu && !modernIntelGfx && (adVid == 0x8086u || adVramMb < 512u);
 	if (m_isLowEndIgpu) m_anisoTier = 0u;
-	// Intel 128 MB FL 11.1 iGPUs (Iris Xe / UHD) and low-VRAM AMD APUs hit 0x887A0020 TDR / 60-75ms AllocBucket
-	// stalls under 32-bit VA pressure when TexArrayPool allocates 256-512 slice buckets: force compact buckets on
-	// every non-discrete <=256 MB iGPU without disabling RetainedGpu or touching discrete FL 11.0 hardware GPUs.
-	const bool compactTexPool = m_isLowEndIgpu || (!m_isDiscreteGpu && adVramMb <= 256u);
+	// Force compact TexArrayPool buckets on low-end iGPUs and any <=1.25 GB VRAM GPU (e.g. GT 730 984 MB, #251)
+	// so 256-512 slice arrays and 8-10x BGRA8 mip expansion never oversubscribe VRAM into PCIe RAM.
+	const bool compactTexPool = m_isLowEndIgpu || (adVramMb > 0u && adVramMb <= 1280u);
 	const bool skipRetainedLegacyIntel = (adVid == 0x8086u && m_dev->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_1 && adVramMb <= 64u);
 	m_retained.SetMapUploads(m_isAppleMetal);
-	m_retainedReady = !IsD3d11UsingWineD3d() && !skipRetainedLegacyIntel &&
-	                  m_retained.Init(m_dev, m_ctx, m_isVirtualGpu || m_isAppleMetal, m_isLowEndIgpu, compactTexPool);
+	const bool anyRetainedCfg = g_cfg.retainedStatic || g_cfg.retainedDynamic || g_cfg.retainedIm3D;
+	m_retainedReady = anyRetainedCfg && !IsD3d11UsingWineD3d() && !skipRetainedLegacyIntel &&
+	                  m_retained.Init(m_dev, m_ctx, m_isVirtualGpu || m_isAppleMetal, m_isLowEndIgpu, compactTexPool,
+	                                  adVramMb, m_isDiscreteGpu);
+	if (m_retainedReady) {
+		const auto &vb = m_retained.VramBudget();
+		const uint32_t staticMb = static_cast<uint32_t>(vb.EstimateStaticVramBytes(m_isVirtualGpu || m_isAppleMetal) / (1024ull * 1024ull));
+		LogInfo("RetainedGpu VRAM budget: tier=%s static=%uMB texPool<=%uMB (megaV=%uK skinV=%uK draws=%u rings=%u)",
+		        vb.lowVram ? "lowVram" : (vb.compactTexPool ? "compact" : "full"), staticMb,
+		        static_cast<unsigned>(vb.texPoolMaxBytes / (1024ull * 1024ull)),
+		        vb.megaVbVerts / 1024u, vb.skinVbVerts / 1024u, vb.frameMaxDraws, vb.ringCount);
+	}
 	if (m_retainedReady) m_retained.SetMipGenPipeline(m_shaders.vsBlit, m_shaders.psBlit, m_blitPointSmp, m_blitBlend, m_blitDs, m_blitRast); m_worldText.Init(m_dev, m_isVirtualGpu || m_isAppleMetal);
 	m_hbao.Init(m_dev);
 	m_world2d.Init(m_dev);
@@ -290,6 +297,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 			D3D11_TEXTURE2D_DESC td{}; mt->GetDesc(&td); mt->Release();
 			mainW = td.Width; mainH = td.Height;
 			info.mainIsMsaa = (td.SampleDesc.Count > 1u && td.Format == DXGI_FORMAT_B8G8R8A8_UNORM && td.MipLevels == 1u && td.ArraySize == 1u);
+			info.mainSampleCount = info.mainIsMsaa ? td.SampleDesc.Count : 1u;
 		}
 	}
 	auto isPersp3d = [](const D3DMATRIX &m) { return fabsf(m._34) > 0.5f && fabsf(m._44) < 0.5f; };
@@ -304,6 +312,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 		uint32_t      uploads          = 0, discards = 0, mainDraws = 0, offDraws = 0;
 		uint32_t      lastArenaOff     = FrameCmdBuffer::kInvalidArenaOff;
 		uint32_t      lastDstOff       = 0, lastSize = 0;
+		uint32_t      firstUploadOff   = UINT32_MAX;
 		bool          isDynamic        = false, firstNoOverwrite = false, eligible = true;
 	};
 	static thread_local std::vector<ScanVb> scanVbs;
@@ -312,13 +321,43 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 		for (auto &sv : scanVbs)
 			if (sv.buf == b) return &sv;
 		if (add && scanVbs.size() < 2048u) {
-			scanVbs.push_back({ b, 0u, 0u, 0u, 0u, FrameCmdBuffer::kInvalidArenaOff, 0u, 0u, false, false, true });
+			scanVbs.push_back({ b, 0u, 0u, 0u, 0u, FrameCmdBuffer::kInvalidArenaOff, 0u, 0u, UINT32_MAX, false, false, true });
 			return &scanVbs.back();
 		}
 		return nullptr;
 	};
 	if (populateSkipVbs) for (const auto &o : m_owedUploads) findScanVb(o.buf, true);
-	ID3D11Buffer   *scanStr0    = nullptr;
+	struct FirstDrawSlot { uintptr_t key = 0; uint32_t cmdOff = UINT32_MAX; uint32_t gen = 0; };
+	static constexpr uint32_t kFirstDrawMask = 4095u;
+	static thread_local FirstDrawSlot firstDrawTab[kFirstDrawMask + 1u];
+	static thread_local uint32_t firstDrawGen = 0u;
+	if (++firstDrawGen == 0u) {
+		memset(firstDrawTab, 0, sizeof(firstDrawTab));
+		firstDrawGen = 1u;
+	}
+	auto recordFirstDraw = [&](ID3D11Buffer *b, uint32_t off) {
+		if (!b || !populateSkipVbs) return;
+		const uintptr_t k = reinterpret_cast<uintptr_t>(b);
+		uint32_t idx = static_cast<uint32_t>((k >> 4u) ^ (k >> 16u)) & kFirstDrawMask;
+		for (uint32_t probe = 0; probe < 16u; ++probe) {
+			auto &s = firstDrawTab[(idx + probe) & kFirstDrawMask];
+			if (s.gen != firstDrawGen) { s = { k, off, firstDrawGen }; return; }
+			if (s.key == k) return;
+		}
+	};
+	auto lookupFirstDraw = [&](ID3D11Buffer *b) -> uint32_t {
+		if (!b) return UINT32_MAX;
+		const uintptr_t k = reinterpret_cast<uintptr_t>(b);
+		uint32_t idx = static_cast<uint32_t>((k >> 4u) ^ (k >> 16u)) & kFirstDrawMask;
+		for (uint32_t probe = 0; probe < 16u; ++probe) {
+			const auto &s = firstDrawTab[(idx + probe) & kFirstDrawMask];
+			if (s.gen != firstDrawGen) return UINT32_MAX;
+			if (s.key == k) return s.cmdOff;
+		}
+		return UINT32_MAX;
+	};
+	ID3D11Buffer   *scanStreams[4] = { m_streams[0], m_streams[1], m_streams[2], m_streams[3] };
+	ID3D11Buffer   *scanStr0    = m_streams[0];
 	D11VertexDecl9 *scanDecl    = nullptr;
 	ID3D11Buffer   *scanIb      = m_ib;
 	DXGI_FORMAT     scanIbFmt   = m_ibFmt;
@@ -432,7 +471,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 		const bool zOff = !scanZEnable || (!scanZWrite && scanZFunc == D3DCMP_ALWAYS);
 		if (!zOff || scanStencilEn) return false;
 		const bool isRhw = scanDecl ? scanDecl->HasPositionT() : ((scanFvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW);
-		if ((!isRhw && scanVs && scanVs->Compiled().vs) || (scanPs && scanPs->Compiled().ps)) return false;
+		if ((!isRhw && scanVs && scanVs->HasCompiledOrPending()) || (scanPs && scanPs->Compiled().ps)) return false;
 		if (!isRhw && !isOrtho2d(scanProj)) return false;
 		if (scanCwe != 0xFu && scanCwe != 0x7u) return false;
 		bool blendOk = !scanAlphaBlend;
@@ -488,7 +527,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 			auto observe = [&](const auto &draw) {
 				const bool rhw = scanDecl ? scanDecl->HasPositionT() : ((scanFvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW);
 				const bool sprite = scanOnMain && rhw && !scanZEnable && !scanZWrite && !scanRadarMode &&
-				                    !(scanVs && scanVs->Compiled().vs) && !(scanPs && scanPs->Compiled().ps) &&
+				                    !(scanVs && scanVs->HasCompiledOrPending()) && !(scanPs && scanPs->Compiled().ps) &&
 				                    (draw.primType == D3DPT_TRIANGLEFAN || draw.primType == D3DPT_TRIANGLELIST) &&
 				                    draw.primCount > 0u && draw.primCount <= 2u;
 				moonLayers.Observe(cmdOff, sprite, scanTexRes[0] != nullptr, scanSrcBlend, scanDestBlend);
@@ -518,6 +557,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 			scanTss0Tci = 0u; scanTss0Ttf = 0u; scanTss1Cop = D3DTOP_DISABLE;
 			scanFvf = 0u; scanDecl = nullptr; scanVs = nullptr; scanPs = nullptr;
 			scanStr0 = nullptr; scanIb = nullptr; scanOff0 = 0u; scanStride0 = 0u;
+			memset(scanStreams, 0, sizeof(scanStreams));
 			memset(scanTexRes, 0, sizeof(scanTexRes));
 			memset(&scanProj, 0, sizeof(scanProj)); scanProj._11 = scanProj._22 = scanProj._33 = scanProj._44 = 1.0f;
 			scanView = scanProj;
@@ -603,6 +643,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 		case CmdOp::UploadBuffer: {
 			const auto &c = *static_cast<const CmdUploadBuffer *>(pay);
 			if (c.buf) if (ScanVb *sv = findScanVb(c.buf, true)) {
+				if (sv->firstUploadOff == UINT32_MAX) sv->firstUploadOff = cmdOff;
 				sv->lastArenaOff = c.arenaOff; sv->lastDstOff = c.dstOff; sv->lastSize = c.size;
 				++sv->uploads;
 				if (c.isDynamic) { sv->isDynamic = true; if (c.discard) ++sv->discards; else if (sv->discards == 0u) sv->firstNoOverwrite = true; }
@@ -612,6 +653,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 		}
 		case CmdOp::SetStream: {
 			const auto &c = *static_cast<const CmdSetStream *>(pay);
+			if (c.stream < 4u) scanStreams[c.stream] = c.buf;
 			if (c.stream == 0u) { scanStr0 = c.buf; scanOff0 = c.offset; scanStride0 = c.stride; }
 			else if (c.buf) { if (ScanVb *sv = findScanVb(c.buf, true)) sv->eligible = false; }
 			break;
@@ -786,6 +828,9 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 				else { if (sawMainZClear && sawOpaqueSkybox) info.overwritesMainFirst = true; decidedFirst = true; }
 			}
 			markPass3dAo(cmdOff);
+			if (populateSkipVbs) {
+				for (int s = 0; s < 4; ++s) recordFirstDraw(scanStreams[s], cmdOff);
+			}
 			if (populateSkipVbs && scanStr0) {
 				const auto &c = *static_cast<const CmdDrawPrim *>(pay);
 				if (ScanVb *sv = findScanVb(scanStr0, false)) {
@@ -826,7 +871,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 				if (st.cfRejected || st.cfSawMainWrite || st.cfQuadCount >= 2u || !scanOnMain) failMask |= 0x001u;
 				if (scanTexRes[0] != st.dstTex || scanRadarMode != 0u || scanPassMotionId != 0u) failMask |= 0x002u;
 				const bool isRhwCf = scanDecl ? scanDecl->HasPositionT() : ((scanFvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW);
-				if ((!isRhwCf && scanVs && scanVs->Compiled().vs) || (scanPs && scanPs->Compiled().ps)) failMask |= 0x004u;
+				if ((!isRhwCf && scanVs && scanVs->HasCompiledOrPending()) || (scanPs && scanPs->Compiled().ps)) failMask |= 0x004u;
 				if (!ptOk || c.primCount != 2u) failMask |= 0x008u;
 				if (scanFvf != 0x144u || scanStride0 != 28u || (scanDecl && !scanDecl->UsesOnlyStream0())) failMask |= 0x010u;
 				if (scanZEnable || scanZWrite || scanStencilEn || scanScissorEn || scanSpecEn) failMask |= 0x020u;
@@ -906,6 +951,9 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 			}
 			markPass3dAo(cmdOff);
 			if (populateSkipVbs && !handledAsCfQuad) {
+				for (int s = 0; s < 4; ++s) recordFirstDraw(scanStreams[s], cmdOff);
+				if (scanIb && !(c.primType == D3DPT_TRIANGLEFAN && c.fanArenaOff != FrameCmdBuffer::kInvalidArenaOff && c.fanIdxBytes > 0u))
+					recordFirstDraw(scanIb, cmdOff);
 				const bool onlyStream0 = !scanDecl || scanDecl->UsesOnlyStream0();
 				const bool okIdxPt = (c.primType != D3DPT_TRIANGLEFAN);
 				if (scanStr0) {
@@ -1109,14 +1157,18 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 		}
 		SettleOwedUploads();
 		for (const auto &sv : scanVbs) {
-			const bool needsSnap = (sv.isDynamic && (sv.discards > 1u || sv.firstNoOverwrite)) || (!sv.isDynamic && sv.uploads > 1u);
-			const bool wantSkip  = sv.isDynamic && sv.eligible && sv.uploads >= 1u && sv.mainDraws >= 1u && sv.offDraws == 0u && !info.reusesOffscreenRt;
+			const bool drawnBeforeUp = (sv.uploads > 0u) && (lookupFirstDraw(sv.buf) < sv.firstUploadOff);
+			const bool needsSnap = drawnBeforeUp || (sv.isDynamic && (sv.discards > 1u || sv.firstNoOverwrite)) || (!sv.isDynamic && sv.uploads > 1u);
+			const bool wantSkip  = !drawnBeforeUp && sv.isDynamic && sv.eligible && sv.uploads >= 1u && sv.mainDraws >= 1u && sv.offDraws == 0u && !info.reusesOffscreenRt;
+			if (drawnBeforeUp && sv.isDynamic)
+				info.hasUnsafeDynamicPreDraw = true;
 			if (needsSnap || wantSkip) {
 				DynBufReplayInfo fresh{};
 				fresh.buf                 = sv.buf;
 				fresh.isDynamic           = sv.isDynamic;
 				fresh.needsReplaySnapshot = needsSnap;
 				fresh.skipSimUpload       = wantSkip;
+				fresh.drawnBeforeUpload   = drawnBeforeUp;
 				m_dynBufStats.push_back(std::move(fresh));
 			}
 		}

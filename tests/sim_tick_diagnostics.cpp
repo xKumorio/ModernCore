@@ -74,6 +74,14 @@ bool CheckCounters()
 	       next.readbacks == 0 && next.fonts == 0 && next.texCrQpc == 0;
 }
 
+// A client hook that works for 9 ms before calling us must not be charged to the game (#318, #320).
+bool CheckForeignPresent()
+{
+	const float hooked = mc::ForeignPresentMs(1000000, 1009000, 0.001);
+	return hooked > 8.99f && hooked < 9.01f && mc::ForeignPresentMs(0, 1009000, 0.001) == 0.0f &&
+	       mc::ForeignPresentMs(1009000, 1000000, 0.001) == 0.0f;
+}
+
 } // namespace
 
 int main()
@@ -83,5 +91,5 @@ int main()
 	const bool stall = CheckBoundary(false, 8500000);
 	const bool counters = CheckCounters();
 	std::printf("sim_tick_diagnostics: focus=%d gap500=%d stall=%d counters=%d\n", focus, boundary, stall, counters);
-	return CheckStreamingBurst() && focus && boundary && stall && counters ? 0 : 1;
+	return CheckStreamingBurst() && CheckForeignPresent() && focus && boundary && stall && counters ? 0 : 1;
 }

@@ -254,7 +254,7 @@ void BuildViewMatrix(const float pos[3], const float right[3], const float up[3]
 void GetModePitchLimits(int16_t mode, float currPitch, float &minPit, float &maxPit)
 {
 	if (mode == 4) { minPit = -1.35f; maxPit = 0.65f; }
-	else if (mode == 3 || mode == 18 || mode == 22) { minPit = -0.85f; maxPit = 0.65f; }
+	else if (mode == 3 || mode == 18 || mode == 22 || mode == 55 || mode == 65) { minPit = -0.85f; maxPit = 0.65f; }
 	else { minPit = -1.45f; maxPit = 1.45f; }
 	if (currPitch < minPit) minPit = currPitch; if (currPitch > maxPit) maxPit = currPitch;
 }
@@ -372,7 +372,8 @@ void Camera1000Hz::SeedModeCalibration(int16_t mode, CalibEntry &c) const
 	const CalibEntry *ref = (mode != 4 && r4.seeded && r4.yawHits >= 2u && fabsf(r4.lastAccelH - accelH) < 1e-7f) ? &r4
 	                      : (mode != 53 && r53.seeded && r53.yawHits >= 2u && fabsf(r53.lastAccelH - accelH) < 1e-7f) ? &r53 : nullptr;
 	if (ref && (2.5f * accelH) > 1e-7f) empGain = (std::clamp)(fabsf(ref->scaleYaw) / (2.5f * accelH), 0.02f, 20.0f);
-	c.scaleYaw = mulYaw * xSign * accelH * empGain; c.scalePitch = mulPitch * ySign * useV * empGain;
+	c.scaleYaw   = mulYaw * xSign * accelH * empGain;
+	c.scalePitch = ComputeSeedScalePitch(mode, mulYaw, mulPitch, accelH, useV, ySign, empGain);
 	c.lastAccelH = accelH; c.lastAccelV = accelV; c.xInv = xInv; c.yInv = yInv;
 	c.yawHits = 0; c.pitchHits = 0; c.yawTrack = {}; c.pitchTrack = {}; c.seeded = true; c.empSeeded = (ref != nullptr);
 }
@@ -466,15 +467,16 @@ void Camera1000Hz::PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &sim
 		m_emaPeriodQpc = nomPeriod; m_interpOriginQpc = nowLi.QuadPart; m_nomLockStreak = m_slowStreak = 0;
 	}
 	m_lastNomPeriodQpc = nomPeriod;
-	// Lock to exact nomPeriod when Sim keeps up; fast-attack + 4-tick return hysteresis when CPU-bound.
-	const int64_t onTargetHi = (nomPeriod * 27LL) / 25LL;
+	// Lock to exact nomPeriod when Sim keeps up (+2% slack); fast-attack + 4-tick return hysteresis when CPU-bound
+	// so mildly CPU-bound 93-99 Hz Sim tracks real dt instead of clamping flat at alpha=1.0 on every tick.
+	const int64_t onTargetHi = (nomPeriod * 51LL) / 50LL;
 	const int64_t maxValidDt = (std::max)(nomPeriod * 6LL, freqLi.QuadPart / 4LL);
 	const int64_t dt = (m_hasPrev && m_prevPublishQpc > 0) ? nowLi.QuadPart - m_prevPublishQpc : 0;
 	if (dt > 0) {
 		if (dt >= nomPeriod / 2 && dt <= onTargetHi) {
 			m_slowStreak = 0;
 			if (m_emaPeriodQpc <= 0 || m_emaPeriodQpc == nomPeriod) m_emaPeriodQpc = nomPeriod;
-			else if (++m_nomLockStreak >= 2u) { m_emaPeriodQpc = nomPeriod; m_nomLockStreak = 0; }
+			else if (++m_nomLockStreak >= 4u) { m_emaPeriodQpc = nomPeriod; m_nomLockStreak = 0; }
 			else m_emaPeriodQpc = (std::max)(nomPeriod, (m_emaPeriodQpc + dt) / 2);
 		} else if (dt > onTargetHi && dt <= maxValidDt) {
 			m_nomLockStreak = 0; if (m_slowStreak < 255u) ++m_slowStreak;
@@ -527,6 +529,14 @@ void Camera1000Hz::PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &sim
 	CamProbeState probe{};
 	const float nextStepMs = (freqLi.QuadPart > 0) ? static_cast<float>(static_cast<double>(usePeriod) * 1000.0 / static_cast<double>(freqLi.QuadPart)) : 10.0f;
 	ProbeGtaCameraState(probe, nextStepMs);
+	if (IsDebugSessionActive()) {
+		const int mode = probe.valid ? probe.mode : -1;
+		const int spectating = mc::SampGetR3SpectatingState();
+		if (m_diagMode.ShouldLog(mode, spectating))
+			LogInfo("ReconDiag: cameraMode=%d sampR3Spectating=%d (-1=unknown)", mode, spectating);
+	} else {
+		m_diagMode.Reset();
+	}
 	if (probe.valid) {
 		next.mode          = probe.mode;
 		next.fovScale      = probe.fov * 0.0125f;
@@ -554,7 +564,7 @@ void Camera1000Hz::PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &sim
 	next.vehicleAttached = IsVehicleTarget(next.mode);
 	if (!next.vehicleAttached && IsGta10US()) {
 		void *lp = nullptr;
-		if (SafeReadBytes(reinterpret_cast<const void *>(0x00B6F5F0u), &lp, sizeof(lp)) && lp)
+		if (FastReadGtaBytes(reinterpret_cast<const void *>(0x00B6F5F0u), &lp, sizeof(lp)) && lp)
 			next.vehicleAttached = (mc::retained::ResolveLocalOrSurfVehicle(lp, nullptr) != nullptr);
 	}
 	// Smooth 3rd-person aim enter/exit (MODE_FOLLOWPED 4 <-> MODE_AIMWEAPON 53) on the same ped is continuous
@@ -640,10 +650,10 @@ void Camera1000Hz::PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &sim
 	const uint32_t mIdx = (next.mode >= 0 && next.mode < static_cast<int16_t>(kMaxCamMode)) ? static_cast<uint32_t>(next.mode) : 0u;
 	CalibEntry &cal = m_calib[mIdx];
 	uint8_t curXInv = 0, curYInv = 1; float curAccelH = cal.lastAccelH, curAccelV = cal.lastAccelV;
-	SafeReadBytes(reinterpret_cast<const void *>(gta::kMousePointerXInvert), &curXInv, 1);
-	SafeReadBytes(reinterpret_cast<const void *>(gta::kMousePointerYInvert), &curYInv, 1);
-	SafeReadBytes(reinterpret_cast<const void *>(gta::kMouseAccelHorz), &curAccelH, 4);
-	SafeReadBytes(reinterpret_cast<const void *>(gta::kMouseAccelVert), &curAccelV, 4);
+	FastReadGtaBytes(reinterpret_cast<const void *>(gta::kMousePointerXInvert), &curXInv, 1);
+	FastReadGtaBytes(reinterpret_cast<const void *>(gta::kMousePointerYInvert), &curYInv, 1);
+	FastReadGtaBytes(reinterpret_cast<const void *>(gta::kMouseAccelHorz), &curAccelH, 4);
+	FastReadGtaBytes(reinterpret_cast<const void *>(gta::kMouseAccelVert), &curAccelV, 4);
 	const bool accelChg = (isfinite(curAccelH) && curAccelH > 1e-6f && fabsf(curAccelH - cal.lastAccelH) > 1e-7f) || (isfinite(curAccelV) && curAccelV > 1e-6f && fabsf(curAccelV - cal.lastAccelV) > 1e-7f);
 	const bool needEmp = (cal.yawHits == 0u && !cal.empSeeded) && ((next.mode != 4 && m_calib[4].yawHits >= 2u) || (next.mode != 53 && m_calib[53].yawHits >= 2u));
 	if (!cal.seeded || cal.xInv != curXInv || cal.yInv != curYInv || accelChg || needEmp) SeedModeCalibration(next.mode, cal);
@@ -692,7 +702,8 @@ void Camera1000Hz::PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &sim
 		const bool isVeh = (next.mode == 3 || next.mode == 18 || next.mode == 22);
 		if (abs(consumedDx) >= (isVeh ? 10 : 4) && fabsf(actualDYaw) > 0.0005f && fabsf(actualDYaw) < 2.2f)
 			updateAxis(cal.scaleYaw, cal.yawHits, cal.yawTrack, actualDYaw / (static_cast<float>(consumedDx) * next.fovScale));
-		if (!lmbHeld && abs(consumedDy) >= (isVeh ? 6 : 4) && fabsf(actualDPitch) > 0.0005f &&
+		const int32_t minPitchDy = isVeh ? 6 : (m_verifiedRawParityY ? 2 : 4);
+		if (!lmbHeld && abs(consumedDy) >= minPitchDy && fabsf(actualDPitch) > 0.0005f &&
 		    fabsf(next.currPitch) < 1.35f && fabsf(m_prevSnap.currPitch) < 1.35f)
 			updateAxis(cal.scalePitch, cal.pitchHits, cal.pitchTrack, actualDPitch / (static_cast<float>(consumedDy) * next.fovScale));
 	}
@@ -859,20 +870,24 @@ bool Camera1000Hz::BuildLiveView(D3DMATRIX &outView, float &outSubTickAlpha, flo
 	}
 
 	const float alpha = MapSmoothAlpha(static_cast<float>(static_cast<double>(nowQpc - s.publishQpc) / static_cast<double>(s.simPeriodQpc)));
-	const float u = s.snapped ? 0.0f : (std::clamp)(1.0f - alpha, 0.0f, 1.0f);
+	const float u = s.snapped ? 0.0f : CameraPoseU(alpha, g_cfg.cameraPoseDelay);
 
 	// 500Hz Cbug subtick overlay: strictly monotonic within frameId (never flip back to stale 100Hz s!).
+	// Allow full presenter queue lead (kRingSlots - 2 = 6 frames) so 20-50ms ExecSlow bursts never drop
+	// useSub to 0 and yank the vehicle camera backwards to stale s (#258/#486140).
 	SubCamState sub{};
 	const bool subReady = !s.snapped && s.hasTarget && !s.isFirstPerson && ReadSubCamLockFree(sub, nowQpc) &&
-	                      sub.baseFrameId >= s.frameId && sub.baseFrameId <= s.frameId + 2u && sub.periodQpc > 0;
-	const bool useSub = subReady && ((sub.mode == s.mode) || ((sub.mode == 4 || sub.mode == 53) && (s.mode == 4 || s.mode == 53)));
+	                      sub.baseFrameId >= s.frameId && sub.baseFrameId <= s.frameId + (kRingSlots - 2u) && sub.periodQpc > 0;
+	const bool vehModePair = (IsVehicleTarget(sub.mode) || sub.mode == 55 || sub.mode == 65) &&
+	                         (IsVehicleTarget(s.mode)   || s.mode   == 55 || s.mode   == 65);
+	const bool useSub = subReady && ((sub.mode == s.mode) || ((sub.mode == 4 || sub.mode == 53) && (s.mode == 4 || s.mode == 53)) || vehModePair);
 	m_rtLastSnapped = s.snapped || (useSub && sub.snapped); m_rtLastSnapFallback = s.snapped; float uCam = u;
 	if (useSub) {
 		const float rawSubA = static_cast<float>(static_cast<double>(nowQpc - sub.publishQpc) / static_cast<double>(sub.periodQpc));
 		// Match MapSmoothAlphaPose (clamped at 1.0) so camera target, orbit, and non-mouse rotation
 		// never extrapolate past a clamped LocalLivePose ped/vehicle (1000Hz live mouse stays uncapped!).
 		const float subA = (rawSubA <= 0.0f) ? 0.0f : ((rawSubA >= 1.0f) ? 1.0f : rawSubA);
-		uCam = 1.0f - subA;
+		uCam = CameraPoseU(subA, g_cfg.cameraPoseDelay);
 	}
 	const float   cCurrYaw  = useSub ? sub.currYaw        : s.currYaw,        cCurrPit  = useSub ? sub.currPitch      : s.currPitch,      cCurrRoll = useSub ? sub.currRoll       : s.currRoll;
 	const float   cNmYaw    = useSub ? sub.nonMouseDYaw   : s.nonMouseDYaw,   cNmPit    = useSub ? sub.nonMouseDPitch : s.nonMouseDPitch, cNmRoll   = useSub ? sub.nonMouseDRoll  : s.nonMouseDRoll;
@@ -945,7 +960,7 @@ bool Camera1000Hz::BuildLiveView(D3DMATRIX &outView, float &outSubTickAlpha, flo
 	BuildViewMatrix(pos, right, up, at, outView);
 	if (!IsFiniteMat4(outView) || !isfinite(yaw) || !isfinite(pitch) || !isfinite(roll)) return false;
 	if (useSub && (IsVehicleTarget(sub.mode) || sub.vehicleAttached)) m_rtVehiclePubQpc = sub.publishQpc;
-	outSubTickAlpha = s.snapped ? 1.0f : (std::min)(alpha, 1.0f); outRadarDYaw = WrapPi(yaw - s.currYaw);
+	outSubTickAlpha = s.snapped ? 1.0f : WorldPoseAlpha(alpha, g_cfg.cameraPoseDelay); outRadarDYaw = WrapPi(yaw - s.currYaw);
 	if (s.hasTarget && !s.isFirstPerson && !s.snapped && IsAimingYawLockMode(useSub ? sub.mode : s.mode)) {
 		const float aimDYaw = (useSub && mc::retained::HasLocalLivePose()) ? WrapPi(yaw - cCurrYaw) : outRadarDYaw;
 		m_rtLocalAim[0] = dbgTgt[0]; m_rtLocalAim[1] = dbgTgt[1];

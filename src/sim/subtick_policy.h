@@ -106,6 +106,23 @@ inline SubtickStepDecision DecideSubtickStep(int64_t nowQpc, int64_t nextSimQpc,
 	return d;
 }
 
+// True when the subtick executing at simStart is the final subtick before the next HookedIdle
+// call runs a full origIdle() frame (Game+List+Scene3D+HUD). Lets Camera1000Hz extend its
+// playback period across Game+List so running motion never freezes at alpha=1.0 (#429).
+inline bool IsLastSubtickBeforeRender(int64_t simStart, int64_t nextSimQpc, int64_t nextRenderQpc,
+                                      int64_t minSafeTicks, int64_t gridInterval, int64_t renderInterval,
+                                      int64_t emaSubDurQpc, int64_t renderHeadroom,
+                                      int simTicksSinceRender, int maxSubticks)
+{
+	if (gridInterval == renderInterval || (simTicksSinceRender + 1) >= maxSubticks)
+		return true;
+	int64_t nextAt = (simStart - nextSimQpc > gridInterval / 2LL) ? (simStart + gridInterval) : (nextSimQpc + gridInterval);
+	if (nextAt < simStart + minSafeTicks)
+		nextAt = simStart + minSafeTicks;
+	const int64_t reserve = SubtickReserve(gridInterval, renderInterval, emaSubDurQpc, renderHeadroom);
+	return (nextAt + reserve) >= nextRenderQpc;
+}
+
 // True when renderless subticks are too expensive relative to the frame budget to stack on top
 // of an already CPU-bound full origIdle() frame (prevents SimHz/FPS collapse at both PedTick=100
 // [#31220] and PedTick=500 [#75248] while keeping 1-in-32 probing for automatic recovery).
@@ -118,13 +135,25 @@ inline bool IsSubtickTooHeavyForCpuBound(uint32_t targetSimHz, uint32_t effBaseH
 		return false;
 	bool heavy = false;
 	if (targetSimHz <= effBaseHz) {
-		heavy = (emaSubDurQpc >= (simInterval * 7LL) / 10LL);
+		heavy = (emaSubDurQpc >= (simInterval * 7LL) / 10LL) ||
+		        (lastFullIdleDurQpc > renderInterval && emaSubDurQpc * 5LL >= lastFullIdleDurQpc * 2LL);
 	} else if (lastFullIdleDurQpc > renderInterval) {
 		const int64_t renderCap = (renderInterval * 4LL) / 10LL;
 		const int64_t idleCap   = (lastFullIdleDurQpc * 55LL) / 100LL;
 		heavy = (emaSubDurQpc >= renderCap) || (emaSubDurQpc >= idleCap);
 	}
 	return heavy && ((++heavySubProbe & 31u) != 0u);
+}
+
+// Caps local PedTick rate for GTA:SA physics subsystems sensitive to high tick rates:
+// - Sniper rifle (#314): vanilla bullet step loses hit range above 60 Hz.
+// - Vehicle / swimming: suspension & swim physics buzz/stumble above 100 Hz.
+inline constexpr uint32_t ResolveEffectivePedHz(uint32_t pedTickHz, bool vehicle,
+                                                bool swimming, bool sniper) noexcept
+{
+	if (sniper) return (pedTickHz > 60u) ? 60u : pedTickHz;
+	if (vehicle || swimming) return (pedTickHz > 100u) ? 100u : pedTickHz;
+	return pedTickHz;
 }
 
 // Advances the clock after a full frame and returns whether the next deadline is just a late player window.
@@ -137,8 +166,9 @@ inline bool AdvanceSubtickAfterFullIdle(bool modePedTick, uint32_t targetSimHz, 
 {
 	const bool heavySubTick = IsSubtickTooHeavyForCpuBound(
 		targetSimHz, effBaseHz, simInterval, renderInterval, lastFullIdleDurQpc, emaSubDurQpc, heavySubProbe);
+	// Engage overdue recovery at 1.25x (12.5ms at 100 Hz) so CPU-bound crowds (#259) recover before dropping into slow-mo.
 	if (!heavySubTick && modePedTick && lastFullIdleDurQpc > renderInterval &&
-	    (targetSimHz > renderSubmitHz || lastFullIdleDurQpc >= (renderInterval * 3LL) / 2LL)) {
+	    (targetSimHz > renderSubmitHz || lastFullIdleDurQpc >= (renderInterval * 5LL) / 4LL)) {
 		const int64_t cpuCapWin = (qpcFreq * ((targetSimHz > 100u) ? 12LL : 22LL)) / 1000LL;
 		const int64_t oneSubWin = minSafeTicks + ((emaSubDurQpc > 0) ? emaSubDurQpc : (simInterval / 4LL)) + renderHeadroom * 2LL;
 		// Keep a 2.0 ms floor on the overdue-frame subtick window so PedTick=1000 does not shrink wantWin below PedTick=500 (#206).
@@ -206,12 +236,11 @@ struct CpuBoundPedLatch {
 		}
 		const int64_t basePer = qpcFreq / static_cast<int64_t>(effBaseHz);
 		const int64_t slowThr = (basePer * 6LL) / 5LL;   // 1.20 * basePeriod (12.0 ms @ 100 Hz)
-		const int64_t fastThr = (basePer * 19LL) / 20LL; // 0.95 * basePeriod (9.5 ms @ 100 Hz)
+		const int64_t fastThr = (basePer * 11LL) / 10LL; // 1.10 * basePeriod (11.0 ms @ 100 Hz -> >= 91 Hz natural world)
 		const float   refHz   = static_cast<float>((std::min)(effPedHz, effBaseHz));
 		const bool    durSlow = (lastFullIdleDurQpc > slowThr);
-		const bool    durFast = (lastFullIdleDurQpc > 0 && lastFullIdleDurQpc < fastThr);
+		const bool    durFast = (lastFullIdleDurQpc > 0 && lastFullIdleDurQpc <= fastThr);
 		const bool    hzSlow  = (measHz > 1.0f && measHz < refHz * 0.85f);
-		const bool    hzOk    = (measHz <= 1.0f || measHz >= refHz * 0.95f);
 
 		if (durSlow) {
 			fastStreak = 0u;
@@ -223,16 +252,18 @@ struct CpuBoundPedLatch {
 
 		// One freeze (Alt+Enter, a cold shader) drags measHz down for a whole 500 ms window. Enter on measHz
 		// only when the next window is slow too, or every freeze turns PedTick on for 3 s.
-		if (!hzSlow) hzSlowSinceQpc = 0;
+		// Never re-latch or block exit on measHz while active: DecoupledLoop::MeasuredSimHz() excludes subticks,
+		// so our own subticks depress measHz below 85% and would trap the latch ON forever (#308).
+		if (active || !hzSlow) hzSlowSinceQpc = 0;
 		else if (hzSlowSinceQpc == 0) hzSlowSinceQpc = nowQpc;
-		const bool hzStaysSlow = hzSlow && (active || nowQpc - hzSlowSinceQpc >= (qpcFreq * 650LL) / 1000LL);
+		const bool hzStaysSlow = !active && hzSlow && (nowQpc - hzSlowSinceQpc >= (qpcFreq * 650LL) / 1000LL);
 
 		const bool slowSignal = (slowStreak >= 3u) || hzStaysSlow || budgetClamped;
 		if (slowSignal || (active && durSlow)) {
 			active       = true;
 			fastStreak   = 0u;
 			holdUntilQpc = nowQpc + (qpcFreq * 2500LL) / 1000LL; // 2.5 s hold prevents periodic lap flapping
-		} else if (active && nowQpc >= holdUntilQpc && fastStreak >= 30u && hzOk) {
+		} else if (active && nowQpc >= holdUntilQpc && fastStreak >= 30u) {
 			active     = false;
 			slowStreak = 0u;
 		}
@@ -295,6 +326,58 @@ inline SubtickModePlan ResolveSubtickMode(const SubtickModeInput &in)
 	// 32 ms crouch dwell & standup throttling break rapid +C timing (#222).
 	p.clampDuck = p.targetSimHz > 100u;
 	return p;
+}
+
+// When exiting SubtickEngine mid-period (e.g. opening chat/UI while driving), finish the remaining
+// renderInterval (capped at 25 ms so low-SimHz UI opens stay snappy) before running origIdle() so
+// RenderThread smoothly finishes interpolating the previous frame to alpha=1.0 without a subExit jump (#429).
+inline int64_t ComputeSubtickExitWaitTargetQpc(int64_t nowQpc, int64_t nextRenderQpc,
+                                               int64_t renderInterval, int64_t qpcFreq,
+                                               bool wasActive, bool streamGrace)
+{
+	if (!wasActive || streamGrace || nextRenderQpc <= nowQpc || renderInterval <= 0 || qpcFreq <= 0)
+		return 0;
+	const int64_t maxWait = (std::min)(renderInterval, (qpcFreq * 25LL) / 1000LL);
+	const int64_t capTarget = nowQpc + maxWait;
+	return (nextRenderQpc < capTarget) ? nextRenderQpc : capTarget;
+}
+
+// Seeds SubtickEngine entry clocks from DecoupledLoop's last tick timestamp so re-entering subticking
+// (e.g. closing chat while driving) never fires an immediate 2 ms zero-sleep origIdle() burst (#429).
+inline void ComputeSubtickEntryClocks(int64_t nowQpc, int64_t lastDecoupledTickQpc,
+                                      int64_t simInterval, int64_t renderInterval,
+                                      int64_t &outNextSimQpc, int64_t &outNextRenderQpc)
+{
+	if (lastDecoupledTickQpc > 0 && nowQpc >= lastDecoupledTickQpc &&
+	    renderInterval > 0 && (nowQpc - lastDecoupledTickQpc) < renderInterval) {
+		outNextRenderQpc = lastDecoupledTickQpc + renderInterval;
+		const int64_t targetSim = (simInterval > 0) ? (lastDecoupledTickQpc + simInterval) : nowQpc;
+		outNextSimQpc = (targetSim > nowQpc) ? targetSim : nowQpc;
+		return;
+	}
+	outNextSimQpc    = nowQpc;
+	outNextRenderQpc = nowQpc;
+}
+
+// Exact vanilla GTA:SA CPed::PreRenderAfterTest (0x5E661E..0x5E6653) predicate for CPedIK::PitchForSlope().
+// Matching this in both renderless subticks and GuardPreRenderWater prevents -10..-31 cm root/model
+// reversals when running on sloped car roofs/hoods or hills (#429/#455491).
+inline bool ShouldApplyPedSlopePitch(uint32_t ikFlags, uint32_t pedType598, float slopePitch, bool skipSlope) noexcept
+{
+	if (skipSlope) return false;
+	if ((ikFlags & 0x08u) != 0u) return true;
+	return (pedType598 > 1u) && (slopePitch != 0.0f);
+}
+
+// When direct SampSyncLocalPlayer() is unavailable (e.g. custom SA-MP clients like Evolve RP),
+// only break the scheduled origIdle() cadence for urgent combat/weapon events at low render rates (< 50 Hz);
+// never slam g_nextRenderQpc = simStart on routine WASD strafing at >= 50 Hz (#429/#455045).
+inline bool ShouldForceRenderOnSyncFailure(bool urgentCombatChange, int64_t lastFullIdleDurQpc,
+                                           int64_t renderIntervalQpc, int64_t qpcFreq) noexcept
+{
+	if (!urgentCombatChange || qpcFreq <= 0 || renderIntervalQpc <= 0) return false;
+	if (lastFullIdleDurQpc > renderIntervalQpc) return false;
+	return renderIntervalQpc > (qpcFreq / 50LL);
 }
 
 } // namespace mc::sim

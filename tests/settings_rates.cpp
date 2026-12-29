@@ -15,6 +15,7 @@
 #pragma comment(lib, "winhttp.lib")
 #include "core/config.cpp"
 #include "ui/overlay_commands.cpp"
+#include "ui/overlay_model.h"
 #include "sim/decoupled_loop.cpp"
 
 static int failures;
@@ -38,6 +39,10 @@ static bool LoadRates(const char *settings, unsigned version = 22)
 int main()
 {
 	using namespace mc;
+	// With interpolation off and the FPS cap removed, Sim Hz does not force a 1:1 presentation rate.
+	const auto &cam = ui::GetSettingDesc(static_cast<int32_t>(ui::SettingId::CameraInterp));
+	for (const auto *tip : {cam.tipBodyRu, cam.tipBodyEn, cam.tipBodyZh})
+		Check(tip && !strstr(tip, "1:1"), "camera tooltip promises a fixed Sim Hz ratio");
 	char tmp[MAX_PATH]{};
 	if (!GetTempPathA(MAX_PATH, tmp) || !GetTempFileNameA(tmp, "mcr", 0, g_iniPath)) return 2;
 	struct Cleanup { ~Cleanup() { DeleteFileA(g_iniPath); } } cleanup;

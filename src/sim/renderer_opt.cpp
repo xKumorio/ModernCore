@@ -12,6 +12,7 @@
 #include "../core/patch.h"
 #include "../core/visibility_lists.h"
 #include "../core/sentinel.h"
+#include "../retained/ped_attach_lock.h"
 
 #include <immintrin.h>
 #include <math.h>
@@ -66,6 +67,7 @@ using ModelGetTypeFn      = uint8_t(__fastcall *)(uint8_t *mi, void *edx);
 using ModelGetTimeInfoFn  = uint8_t *(__fastcall *)(uint8_t *mi, void *edx);
 using EntityDeleteRwFn    = void(__fastcall *)(uint8_t *ent, void *edx);
 using EntityCreateRwFn    = void(__fastcall *)(uint8_t *ent, void *edx);
+using IdleVoidFn          = void(__cdecl *)();
 
 constexpr uintptr_t kIsSphereVisMat       = 0x420C40u;
 constexpr uintptr_t kIsSphereVis2         = 0x420D40u;
@@ -139,6 +141,14 @@ bool             g_inExtraLodScan        = false;
 uint16_t         g_lastGuardScanCode     = 0xFFFFu;
 uint16_t         g_lastGuardLodScanCode  = 0xFFFFu;
 ReplayFrustum    g_wide; // [SimThread] Updated once per sector scan.
+IdleVoidFn       g_origIdleRenderEffects = nullptr;
+
+void __cdecl HkIdleRenderEffects()
+{
+	FinishWidePhaseAfterEffects(g_wideRenderPhase, [] {
+		if (g_origIdleRenderEffects) g_origIdleRenderEffects();
+	});
+}
 
 inline int32_t Rel32(const void *from, const void *to)
 {
@@ -206,7 +216,7 @@ inline int ReadModelId(const uint8_t *ent, bool isUnsigned)
 		: static_cast<int>(*reinterpret_cast<const int16_t *>(ent + 0x22));
 }
 
-inline bool IsSphereVisibleMatSse2(const uint8_t *cam, float ox, float oy, float oz, float radius, const RwMat *m)
+inline bool IsSphereVisibleMatSse2(const uint8_t *cam, float ox, float oy, float oz, float radius, const RwMat *m, bool allowWide = true)
 {
 	const __m128 vx = _mm_set1_ps(ox);
 	const __m128 vy = _mm_set1_ps(oy);
@@ -228,7 +238,7 @@ inline bool IsSphereVisibleMatSse2(const uint8_t *cam, float ox, float oy, float
 	float effRadius = radius;
 	const bool alphaFull = !g_alphaSortInstalled &&
 	                       (*reinterpret_cast<const uintptr_t *>(0x00C88158u) == 0x00C8815Cu);
-	const bool wideOn = (g_wideFrustumActive || g_wideRenderPhase) && !alphaFull &&
+	const bool wideOn = allowWide && (g_wideFrustumActive || g_wideRenderPhase) && !alphaFull &&
 	                    (*reinterpret_cast<const int32_t *>(kNoOfVisEnts) < 750);
 	if (wideOn && (g_wide.nearShellR > 0.0f || g_wide.guardSin > 0.0f)) {
 		if (g_wide.nearShellR > 0.0f) {
@@ -272,17 +282,19 @@ inline bool IsSphereVisibleMatSse2(const uint8_t *cam, float ox, float oy, float
 
 bool __fastcall HkIsSphereVisibleMat(const uint8_t *cam, void *, const Vec3 *origin, float radius, const RwMat *mat)
 {
-	return IsSphereVisibleMatSse2(cam, origin->x, origin->y, origin->z, radius, mat);
+	const bool allowWide = !(SentinelEnv().hasAmazing && mc::retained::PedAttachLock::IsInPedRender());
+	return IsSphereVisibleMatSse2(cam, origin->x, origin->y, origin->z, radius, mat, allowWide);
 }
 
 bool __fastcall HkIsSphereVisible2(const uint8_t *cam, void *, const Vec3 *origin, float radius)
 {
+	const bool allowWide = !(SentinelEnv().hasAmazing && mc::retained::PedAttachLock::IsInPedRender());
 	if (IsSphereVisibleMatSse2(cam, origin->x, origin->y, origin->z, radius,
-	                           reinterpret_cast<const RwMat *>(cam + 0xA4C)))
+	                           reinterpret_cast<const RwMat *>(cam + 0xA4C), allowWide))
 		return true;
 	if (*(cam + 0x970) != 0u) {
 		return IsSphereVisibleMatSse2(cam, origin->x, origin->y, origin->z, radius,
-		                              reinterpret_cast<const RwMat *>(cam + 0xA94));
+		                              reinterpret_cast<const RwMat *>(cam + 0xA94), allowWide);
 	}
 	return false;
 }
@@ -292,7 +304,11 @@ __forceinline uintptr_t LiveModelInfoPtrs(uintptr_t &cached) noexcept
 	const auto *pGet = reinterpret_cast<const uint8_t *>(0x00403DA4u);
 	if (pGet[0] == 0x8Bu && pGet[1] == 0x04u && pGet[2] == 0x85u) {
 		uintptr_t liveArr = 0; memcpy(&liveArr, pGet + 3, 4);
-		if (liveArr >= 0x10000u) cached = liveArr;
+		if (liveArr >= 0x10000u && liveArr != cached) {
+			cached = liveArr;
+			const int32_t probedCnt = ProbeModelInfoTable().count;
+			if (probedCnt > g_modelInfoMaxCount) g_modelInfoMaxCount = probedCnt;
+		}
 	}
 	return cached;
 }
@@ -337,11 +353,20 @@ bool __fastcall HkEntityGetIsOnScreen(const uint8_t *ent, void *)
 		}
 	}
 
+	const uint8_t entType = *(ent + 0x36) & 7u;
+	uint8_t rwObjType = 0u;
+	if (SentinelEnv().hasAmazing && entType == 4u) {
+		const uint8_t *rwObj = *reinterpret_cast<const uint8_t *const *>(ent + 0x18);
+		if (reinterpret_cast<uintptr_t>(rwObj) >= 0x10000u)
+			rwObjType = *rwObj;
+	}
+	const bool allowWide = ShouldApplyWideReplayFrustum(SentinelEnv().hasAmazing, entType, rwObjType);
+
 	const auto *cam = reinterpret_cast<const uint8_t *>(kTheCamera);
-	if (IsSphereVisibleMatSse2(cam, wx, wy, wz, bs[3], reinterpret_cast<const RwMat *>(cam + 0xA4C)))
+	if (IsSphereVisibleMatSse2(cam, wx, wy, wz, bs[3], reinterpret_cast<const RwMat *>(cam + 0xA4C), allowWide))
 		return true;
 	if (*(cam + 0x970) != 0u) {
-		return IsSphereVisibleMatSse2(cam, wx, wy, wz, bs[3], reinterpret_cast<const RwMat *>(cam + 0xA94));
+		return IsSphereVisibleMatSse2(cam, wx, wy, wz, bs[3], reinterpret_cast<const RwMat *>(cam + 0xA94), allowWide);
 	}
 	return false;
 }
@@ -536,20 +561,22 @@ void __cdecl HkScanSectorList(int sx, int sy)
 		}
 	};
 
+	const uintptr_t maxUserAddr = IsProcessLAA() ? 0xFFFF0000u : 0x7FFF0000u;
+	auto validNodePtr = [maxUserAddr](const void *p) -> bool {
+		const uintptr_t a = reinterpret_cast<uintptr_t>(p);
+		return a >= 0x10000u && a < maxUserAddr && (a & 3u) == 0u;
+	};
 	for (int li = 0; li < 5; ++li) {
 		PtrNode *const *listPtr = scanLists[li];
 		if (!listPtr) continue;
 		PtrNode *node = *listPtr;
-		while (node) {
+		while (validNodePtr(node)) {
 			PtrNode *next = node->next;
-			if (next) {
+			if (validNodePtr(next))
 				_mm_prefetch(reinterpret_cast<const char *>(next), _MM_HINT_T0);
-				if (next->item)
-					_mm_prefetch(reinterpret_cast<const char *>(next->item), _MM_HINT_T0);
-			}
 			uint8_t *ent = node->item;
 			node = next;
-			if (!ent) continue;
+			if (!validNodePtr(ent)) continue;
 
 			if (*reinterpret_cast<const uint16_t *>(ent + 0x2C) == scanCode)
 				continue;
@@ -1026,10 +1053,29 @@ void InstallRendererOpt(bool retainedReady)
 	const bool okPreRnd = (preRes & 1) != 0;
 	if (okPreRnd) ++hooked;
 
-	LogInfo("RendererOpt: %d/8 hooks active (Sph=%d/%d OnScr=%d BigVis=%d ScanSec=%d ScanBig=%d AlphaSort=%d PreRnd=%d FLA=%d)",
+	// 8. End wide replay frustum right after RenderEffects() so Render2dStuff() and EndScene()
+	// (samp.dll CPlayerTags -> CEntity::GetIsOnScreen, MoonLoader isCharOnScreen) use the real frustum (#462).
+	bool okEndWide = false;
+	uint8_t effCall[5]{};
+	if (SafeReadBytes(reinterpret_cast<const void *>(gta::kIdleRenderEffectsCall), effCall, 5) && effCall[0] == 0xE8u) {
+		const uintptr_t effTarget = ResolveCallTarget(gta::kIdleRenderEffectsCall);
+		if (IsExecutableCodeAddr(effTarget)) {
+			g_origIdleRenderEffects = reinterpret_cast<IdleVoidFn>(effTarget);
+			uint8_t patch[5] = { 0xE8u };
+			const int32_t rel = Rel32(reinterpret_cast<const void *>(gta::kIdleRenderEffectsCall),
+			                          reinterpret_cast<const void *>(&HkIdleRenderEffects));
+			memcpy(patch + 1, &rel, 4);
+			if (PatchBytes(gta::kIdleRenderEffectsCall, effCall, patch, 5))
+				okEndWide = true;
+			else
+				g_origIdleRenderEffects = nullptr;
+		}
+	}
+
+	LogInfo("RendererOpt: %d/8 hooks active (Sph=%d/%d OnScr=%d BigVis=%d ScanSec=%d ScanBig=%d AlphaSort=%d PreRnd=%d EndWide=%d FLA=%d)",
 	        hooked, okSphMat ? 1 : 0, okSph2 ? 1 : 0, okOnScreen ? 1 : 0,
 	        okBigVis ? 1 : 0, okScanSec ? 1 : 0, okScanBig ? 1 : 0, okInsert ? 1 : 0, okPreRnd ? 1 : 0,
-	        (g_modelInfoPtrsOnScreen != 0xA9B0C8u) ? 1 : 0);
+	        okEndWide ? 1 : 0, (g_modelInfoPtrsOnScreen != 0xA9B0C8u) ? 1 : 0);
 }
 
 void SetRendererOptWidePhase(bool active)

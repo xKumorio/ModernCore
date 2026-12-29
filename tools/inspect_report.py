@@ -393,7 +393,207 @@ def rage_summary(prefix, report, at):
     return result
 
 
+# The bridge declines allocations with a plain warning, not with an [MC_*] block, and it usually does so before
+# the forensic session marker - so the reason a mod stopped drawing is invisible in the rest of this summary.
+REFUSAL_KINDS = (
+    ("caps", "past the advertised"),
+    ("address_space", "address space left"),
+    ("cpu_size", "no representable CPU size"),
+    ("alignment", "does not fit the 16-byte alignment"),
+    ("arena_overflow", "AllocArena overflow"),
+)
+# Every line that means "the bridge declined to do this" starts with one of these; the arena overflow is worded
+# differently because it is a drop, not a refusal, and it still explains a command that never reached the GPU.
+REFUSAL_TRIGGERS = ("refusing", "refused:", "AllocArena overflow")
+# A line only counts when it carries a size, format, length or CPU mirror detail, so a reporter's note ("textures
+# kept refusing to load") cannot end up in the summary that promises not to print notes.
+REFUSAL_DETAIL = re.compile(r"fmt=0x[0-9A-Fa-f]+|\b\d{1,5}x\d{1,5}\b|\b\d+ MB CPU mirror\b"
+                            r"|\blen=\d+|\bbytes=\d+")
+
+
+def refusals(text):
+    """Count the refusals in a log, by kind, with the first one verbatim (sizes and formats only)."""
+    kinds = {}
+    first = None
+    for line in (text or "").splitlines():
+        if not any(trigger in line for trigger in REFUSAL_TRIGGERS):
+            continue
+        if not REFUSAL_DETAIL.search(line):
+            continue
+        for kind, needle in REFUSAL_KINDS:
+            if needle in line:
+                kinds[kind] = kinds.get(kind, 0) + 1
+                break
+        else:
+            kinds["other"] = kinds.get("other", 0) + 1
+        if first is None:
+            first = line.strip()[:200]
+    return {"count": sum(kinds.values()), "kinds": kinds, "first": first} if kinds else {}
+
+
+# A refused hook is one line - "PatchTrampoline: 0x... refused - prologue is ..., expected ... (owner) - disabled:
+# <feature>" - and it is logged at boot, long before the forensic session marker, so the rest of this summary never
+# sees it. The README already advertises the "- disabled: <feature>" suffix as the answer to "which feature did
+# another plugin take down"; this is the code that reads it.
+HOOK_REFUSAL = re.compile(
+    r"^(?:\[\d\d:\d\d:\d\d\.\d+\]\s+\[WARN\]\s+\[T:\d+\]\s+)?"
+    r"PatchTrampoline: 0x([0-9A-Fa-f]{8}) refused - prologue is [^,]+, expected [0-9A-Fa-f ]+ \((.+?)\)(?: - disabled: (.+?))?$",
+    re.M,
+)
+MAX_HOOK_SITES = 16
+
+
+def hooks_disabled(text):
+    """Which features a refused hook turned off, at which site, and who owns the bytes instead."""
+    text = text or ""
+    sites = []
+    features = {}
+    without_feature = 0
+    for match in HOOK_REFUSAL.finditer(text):
+        address, owner, feature = match.group(1), match.group(2).strip(), (match.group(3) or "").strip()
+        if feature:
+            features[feature] = features.get(feature, 0) + 1
+        else:
+            without_feature += 1
+        if len(sites) < MAX_HOOK_SITES:
+            sites.append({"address": "0x" + address.upper(), "owner": owner, "feature": feature or None})
+    if not sites:
+        return {}
+    return {"count": len(HOOK_REFUSAL.findall(text)), "features": features,
+            "without_feature": without_feature, "sites": sites}
+
+
+# The watchdog prints one line per hitch: how long the frame really took next to the running average,
+# plus the split that says which side spent the time. A hitch whose sim share is the whole frame is CPU
+# (scripts, CEF, streaming), not the presenter - that is the difference between "lower the resolution"
+# and "some plugin eats the tick".
+AUTO_HITCH = re.compile(r"AUTO_HITCH #\d+ detected: dt=([0-9.]+)ms \(avg=([0-9.]+)ms\) "
+                        r"exec=([0-9.]+)ms pres=([0-9.]+)ms sim=([0-9.]+)ms", re.M)
+# A hitch is called sim-bound when the sim share alone already blows a 60 Hz budget.
+SIM_BOUND_MS = 16.7
+
+
+def hitches(text):
+    """Hitches over the session, worst first, with the side that spent the time."""
+    rows = [{"dt_ms": float(dt), "avg_ms": float(avg), "exec_ms": float(exec_ms),
+             "present_ms": float(pres), "sim_ms": float(sim)}
+            for dt, avg, exec_ms, pres, sim in AUTO_HITCH.findall(text or "")]
+    if not rows:
+        return {}
+    return {"count": len(rows),
+            "worst": max(rows, key=lambda row: row["dt_ms"]),
+            "sim_bound": sum(1 for row in rows if row["sim_ms"] >= SIM_BOUND_MS)}
+
+
+# Camera continuity is printed in section 7m for both streams. PURE_REP carrying a bigger jerk than
+# NEW_SIM means the interpolation between two sim frames is the rough one, not the physics step.
+CAM_CONTINUITY = re.compile(r"^\s+(NEW_SIM|PURE_REP)\(st\)\s*n=\s*(\d+) \| maxDYaw=\s*([0-9.]+)deg "
+                            r"\| maxJerk=\s*([0-9.]+)deg", re.M)
+JUDDER_RING = re.compile(r"\[JUDDER_RING Worst True Jerk\] \(score=([0-9.]+)\)")
+
+
+def camera_judder(text):
+    """Worst camera yaw step and jerk per stream, plus the ring score for the worst stretch."""
+    streams = {name.lower(): {"n": int(count), "max_dyaw_deg": float(yaw), "max_jerk_deg": float(jerk)}
+               for name, count, yaw, jerk in CAM_CONTINUITY.findall(text or "")}
+    if not streams:
+        return {}
+    score = JUDDER_RING.search(text or "")
+    if score:
+        streams["worst_score"] = float(score.group(1))
+    return streams
+
+
+# SLOW_READBACK is printed from d3d11_device_res.cpp with the phases only while a RAGE REC capture is on; otherwise
+# the field reads "n/a". The eight values come in the order of ReadbackPhaseTicks::Part (readback_profile.h).
+# The caller= field is deliberately not parsed: it is a module address, and the summary prints no addresses.
+SLOW_READBACK = re.compile(r"SLOW_READBACK: (\d+(?:\.\d+)?)ms \[[^\]]*\] (\d{1,5})x(\d{1,5}) fmt=0x([0-9A-Fa-f]{1,8}) "
+                           r"pool=\d+ path=\d+ frame=(\d+) slow=(\d+) phasesUs=(n/a|\d+(?:/\d+){7})(?=\s|$)", re.M)
+PHASE_NAMES = ("enqueue", "queue", "pre_exec", "exec", "prepare", "copy", "map", "finish")
+
+
+def slow_readbacks(text):
+    """The slowest readback in the log, and how its time split when the RAGE REC capture measured the split."""
+    rows = []
+    for m in SLOW_READBACK.finditer(text or ""):
+        phases = None if m[7] == "n/a" else dict(zip(PHASE_NAMES, (int(v) for v in m[7].split("/"))))
+        rows.append({"ms": float(m[1]), "size": f"{m[2]}x{m[3]}", "format": "0x" + m[4].upper(),
+                     "frame": int(m[5]), "slow": int(m[6]), "phases_us": phases})
+    if not rows:
+        return {}
+    return {"count": len(rows), "measured": sum(1 for row in rows if row["phases_us"]),
+            "worst": max(rows, key=lambda row: row["ms"])}
+
+
+# SIM_GPU_IO is printed only on a frame spike or a long gap (main.cpp), and burstTop is "n/a" when no texture was
+# created in that tick. burstTop holds only size, format and mip count, never a name.
+SIM_GPU_IO = re.compile(r"SIM_GPU_IO: frame=(\d+) .*? creates=(\d+) .*? burstTop=(.+?) burstKinds=(\d+) "
+                        r"burstUntracked=(\d+)\s*$", re.M)
+
+
+def sim_gpu_io(text):
+    """The load-screen burst with the most distinct texture kinds: one texture copied 2041 times, or 2041 kinds."""
+    rows = [{"frame": int(m[1]), "creates": int(m[2]), "burst_top": m[3].strip(), "burst_kinds": int(m[4]),
+             "burst_untracked": int(m[5])} for m in SIM_GPU_IO.finditer(text or "")]
+    if not rows:
+        return {}
+    return {"count": len(rows), "worst": max(rows, key=lambda row: (row["burst_kinds"], row["creates"]))}
+
+
+# FRAME is printed only while full logging is on (/mc log). gpuBound=1 means the presenter was waiting on the GPU.
+FRAME_PACE = re.compile(r"FRAME id=\d+ replay=[01] .*? paceDepth=(\d+) gpuBound=([01])(?=\s|$)", re.M)
+
+
+def frame_pace(text):
+    depths = []
+    gpu_bound = 0
+    for m in FRAME_PACE.finditer(text or ""):
+        depths.append(int(m[1]))
+        gpu_bound += m[2] == "1"
+    if not depths:
+        return {}
+    return {"frames": len(depths), "pace_depth_max": max(depths), "gpu_bound_frames": gpu_bound}
+
+
+# FRAME carries focus= only with full logging on (/mc log). Time is the running sum of dt, so the result does not
+# depend on wall-clock time or on midnight. An episode is a run of frames with focus=0 (the game window is not active).
+FRAME_FOCUS = re.compile(r"FRAME id=\d+ replay=[01] dt=([\d.]+) .*? focus=([01])(?= |$)", re.M)
+
+
+def focus_fps(text):
+    """Average FPS while the game window is active and while it is not, and how long the inactive stretches last."""
+    focused, unfocused = [0.0, 0], [0.0, 0]
+    episodes, run, longest = 0, 0.0, 0.0
+    for m in FRAME_FOCUS.finditer(text or ""):
+        dt, active = float(m[1]), m[2] == "1"
+        if not 0.0 < dt < 500.0:
+            continue
+        bucket = focused if active else unfocused
+        bucket[0] += dt
+        bucket[1] += 1
+        if active:
+            longest = max(longest, run)
+            run = 0.0
+        else:
+            if run == 0.0:
+                episodes += 1
+            run += dt
+    longest = max(longest, run)
+    if not focused[1] and not unfocused[1]:
+        return {}
+    result = {"episodes": episodes, "longest_unfocused_s": round(longest / 1000.0, 2),
+              "unfocused_s": round(unfocused[0] / 1000.0, 2)}
+    if focused[1]:
+        result["focused_fps"] = round(1000.0 * focused[1] / focused[0], 1)
+    if unfocused[1]:
+        result["unfocused_fps"] = round(1000.0 * unfocused[1] / unfocused[0], 1)
+    return result
+
+
 def summarize(text, archive=None, at=None):
+    # The engine writes CRLF (log.cpp). Read from a file, Python already turns it into LF; from a zip or bytes it does
+    # not, and then every ^...$ pattern in this file (MC_*, SLOW_READBACK, FRAME) silently misses its line.
+    text = (text or "").replace("\r\n", "\n")
     starts = list(re.finditer(r"^ModernCore [^\n]*Forensic Debug Session \(", text, re.M))
     report = text[starts[-1].start():] if starts else text
     result = {"build": identity(report, archive), "trace": trace_summary(report, at)}
@@ -414,6 +614,21 @@ def summarize(text, archive=None, at=None):
                     samples.append((int(parts[4].split()[0]), hz))
             except (IndexError, ValueError):
                 continue
+    found = refusals(text)
+    if found:
+        result["refusals"] = found
+    disabled = hooks_disabled(text)
+    if disabled:
+        result["hooks_disabled"] = disabled
+    # Whole text, not the last session: these lines are printed before the forensic marker, like the refusals.
+    for key, found in (("slow_readback", slow_readbacks(text)), ("sim_gpu_io", sim_gpu_io(text)),
+                       ("frame_pace", frame_pace(text)), ("hitches", hitches(text)),
+                       ("camera_judder", camera_judder(text))):
+        if found:
+            result[key] = found
+    focus = focus_fps(text)
+    if focus:
+        result["focus_fps"] = focus
     if samples:
         # The count is a snapshot, whereas SimHz covers the preceding interval.
         result["rigid_snapshots"] = {}

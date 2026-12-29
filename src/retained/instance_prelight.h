@@ -54,20 +54,35 @@ inline bool InvalidateStalePrelight(const rw::RpGeometry &geom, const uintptr_t 
 enum class PrelightRoute : uint8_t { Ordinary, Observe, Client };
 
 // [SimThread] Only reuse a client instance after seeing it upload the geometry's own
-// prelight array. An unobserved instance or a hash collision stays with its owner.
+// prelight array. A 4-way set-associative cache (8192 sets x 4 ways = 32768 entries)
+// prevents birthday-paradox hash evictions on large modded maps (e.g. Arizona RP) from
+// permanently kicking verified geometries into slow passthrough.
 class InstancePrelightCache {
+	static constexpr uint32_t kNumSets = 8192u;
+	static constexpr uint32_t kWays    = 4u;
+
 	struct Entry {
 		const rw::RpGeometry *geom;
 		const void *instance;
 		const rw::RwRGBA *colors;
 		bool overridden;
 	};
-	Entry m_entries[8192]{};
+	Entry   m_sets[kNumSets][kWays]{};
+	uint8_t m_victim[kNumSets]{};
 
-	Entry &Slot(const rw::RpGeometry *geom)
+	static uint32_t SetIndex(const rw::RpGeometry *geom)
 	{
 		const auto key = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(geom) >> 4u);
-		return m_entries[(key * 2654435761u) >> 19];
+		return (key * 2654435761u) >> 19u;
+	}
+
+	const Entry *Find(const rw::RpGeometry *geom) const
+	{
+		const auto &set = m_sets[SetIndex(geom)];
+		for (uint32_t w = 0u; w < kWays; ++w) {
+			if (set[w].geom == geom) return &set[w];
+		}
+		return nullptr;
 	}
 
 public:
@@ -83,31 +98,49 @@ public:
 		if (externalReinstance || geom->numMorphTargets > 1 || atomic.repEntry)
 			return PrelightRoute::Client;
 		if (!geom->repEntry) return PrelightRoute::Observe;
-		const auto &e = Slot(geom);
-		return e.geom == geom && e.instance == geom->repEntry && e.colors == geom->preLitLum && !e.overridden
+		const auto *e = Find(geom);
+		return e && e->instance == geom->repEntry && e->colors == geom->preLitLum && !e->overridden
 			? PrelightRoute::Ordinary : PrelightRoute::Client;
 	}
 
 	bool WasOverridden(const rw::RpGeometry &geom)
 	{
-		const auto &e = Slot(&geom);
-		return e.geom == &geom && e.instance == geom.repEntry && e.overridden;
+		const auto *e = Find(&geom);
+		return e && e->instance == geom.repEntry && e->overridden;
 	}
 
 	void Remember(const rw::RpGeometry *geom, bool overridden)
 	{
-		Slot(geom) = {geom, geom->repEntry, geom->preLitLum, overridden};
+		const uint32_t idx = SetIndex(geom);
+		auto &set = m_sets[idx];
+		uint32_t emptyWay = kWays;
+		for (uint32_t w = 0u; w < kWays; ++w) {
+			if (set[w].geom == geom) {
+				set[w] = {geom, geom->repEntry, geom->preLitLum, overridden};
+				return;
+			}
+			if (emptyWay == kWays && !set[w].geom) emptyWay = w;
+		}
+		const uint32_t dst = (emptyWay < kWays) ? emptyWay : (m_victim[idx]++ & (kWays - 1u));
+		set[dst] = {geom, geom->repEntry, geom->preLitLum, overridden};
 	}
 
 	void Evict(const rw::RpGeometry *geom)
 	{
-		auto &e = Slot(geom);
-		if (e.geom == geom) e = {};
+		auto &set = m_sets[SetIndex(geom)];
+		for (uint32_t w = 0u; w < kWays; ++w) {
+			if (set[w].geom == geom) {
+				set[w] = {};
+				return;
+			}
+		}
 	}
 
 	void Clear()
 	{
-		for (auto &e : m_entries) e = {};
+		for (auto &set : m_sets)
+			for (auto &e : set) e = {};
+		for (auto &v : m_victim) v = 0u;
 	}
 };
 

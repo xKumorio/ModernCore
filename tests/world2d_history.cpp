@@ -47,7 +47,7 @@ bool gfx::D3D11Executor::IsRhwPosAtZero(const D11VertexDecl9 *, DWORD) { return 
 input::Camera1000Hz &input::Camera1000Hz::Instance() { static Camera1000Hz camera; return camera; }
 uint32_t GetMaxFps() { return 0; }
 bool IsGta10US() { return false; }
-bool PatchTrampoline(uintptr_t, size_t, const uint8_t *, void *, void **) { return false; }
+bool PatchTrampoline(uintptr_t, size_t, const uint8_t *, void *, void **, const char *) { return false; }
 void LogInfo(const char *, ...) {}
 }
 
@@ -58,7 +58,18 @@ bool EvalLocalVehLiveDeltaForPoint(uint32_t, const float *, int64_t, float *) { 
 bool EvalLocalPedLiveDeltaForPoint(uint32_t, uint32_t, const float *, int64_t, float *) { return false; }
 MotionTracker::MotionTracker() = default;
 MotionTracker &MotionTracker::Instance() { static MotionTracker mt; return mt; }
-bool MotionTracker::GetDeltaNegPos(uint32_t id, float out[3]) const { out[0] = static_cast<float>(id); return true; }
+static uint32_t g_testMatchMid = 0u;
+static float    g_testMatchNeg[3]{};
+bool MotionTracker::GetDeltaNegPos(uint32_t id, float out[3]) const { out[0] = static_cast<float>(id); out[1] = 0.0f; out[2] = 0.0f; return true; }
+bool MotionTracker::GetDeltaNegPosAtPoint(uint32_t id, const float *, float out[3]) const
+{
+	if (id == g_testMatchMid && id != 0u) { memcpy(out, g_testMatchNeg, sizeof(g_testMatchNeg)); return true; }
+	return GetDeltaNegPos(id, out);
+}
+bool MotionTracker::MotionIdMatchesVelocityAtPoint(uint32_t id, const float *, float dx, float dy, float dz) const
+{
+	return id != 0u && id == g_testMatchMid && (dx * (-g_testMatchNeg[0]) + dy * (-g_testMatchNeg[1]) + dz * (-g_testMatchNeg[2]) > 0.0f);
+}
 uint32_t MotionTracker::FindNearestMovingMotionIdByVelocity(float, float, float, float, float, float, float) const { return 0; }
 bool IsLocalVehicleMotionId(uint32_t) { return false; }
 bool MatchLocalPedSimPoint(const float *, bool, const float *, uint8_t &) { return false; }
@@ -107,6 +118,50 @@ int main()
 	collector.ResetFrame();
 	check(!label(), "discard label history across a disabled frame");
 	check(!label(1920), "discard screen positions across a viewport resize");
+	collector.ResetFrame();
+	// Remote/spectated tall scooter rider (#319/#432161): nametag z=13.4 above ped head z=13.2 inherits
+	// velocity-verified ped motionId even when IsLocalVehicleMotionId is false and pivot > 1.5m below.
+	{
+		mc::retained::g_testMatchMid = 42u;
+		mc::retained::g_testMatchNeg[0] = -0.18f; mc::retained::g_testMatchNeg[1] = 0.0f; mc::retained::g_testMatchNeg[2] = 0.0f;
+		const float pedHead0[3] = { 1369.52f, 2904.2f, 12.25f };
+		const float pedHead1[3] = { 1369.70f, 2904.2f, 12.25f };
+		collector.RecordCalcScreenAnchor(1369.42f, 2904.2f, 13.4f, 640.0f, 240.0f, 4.5f);
+		collector.RecordPedAnchor(pedHead0, 0.95f, 42u);
+		submit();
+		collector.RecordCalcScreenAnchor(1369.60f, 2904.2f, 13.4f, 640.0f, 240.0f, 4.5f);
+		collector.RecordPedAnchor(pedHead1, 0.95f, 42u);
+		submit();
+		check(sink.count >= 1 && fabsf(sink.first.negDeltaPos[0] - (-0.18f)) < 1e-4f,
+		      "moving scooter nametag inherits velocity-verified remote ped motionId");
+		mc::retained::g_testMatchMid = 0u;
+	}
+	// Untracked moving CalcScreen anchor (mid==0) uses 2-tick consistent self-displacement + uPrev carry,
+	// while stationary 3D labels stay at zero velocity.
+	collector.ResetFrame();
+	{
+		auto submitU = [&](float uPrev) {
+			sink.count = 0;
+			collector.FinalizeAndSubmit(&sink, identity, identity, 1280, 720, uPrev);
+		};
+		collector.RecordCalcScreenAnchor(10.0f, 20.0f, 5.0f, 300.0f, 200.0f, 5.0f);
+		submitU(0.0f);
+		check(sink.count == 1 && sink.first.negDeltaPos[0] == 0.0f, "frame-1 untracked anchor has zero delta");
+		collector.RecordCalcScreenAnchor(10.2f, 20.0f, 5.0f, 300.0f, 200.0f, 5.0f);
+		submitU(0.0f);
+		check(sink.count == 1 && sink.first.negDeltaPos[0] == 0.0f, "1-tick jump stays zero until 2nd consistent tick");
+		collector.RecordCalcScreenAnchor(10.4f, 20.0f, 5.0f, 300.0f, 200.0f, 5.0f);
+		submitU(0.5f);
+		check(sink.count == 1 && fabsf(sink.first.negDeltaPos[0] - (-0.30f)) < 1e-4f,
+		      "2-tick consistent moving anchor gets exact self-displacement + uPrev carry");
+		// Stationary label stays strictly zero across ticks.
+		collector.RecordCalcScreenAnchor(50.0f, 60.0f, 5.0f, 500.0f, 200.0f, 5.0f);
+		submitU(0.5f);
+		collector.RecordCalcScreenAnchor(50.0f, 60.0f, 5.0f, 500.0f, 200.0f, 5.0f);
+		submitU(0.5f);
+		check(sink.count == 1 && sink.first.negDeltaPos[0] == 0.0f && sink.first.negDeltaPos[1] == 0.0f,
+		      "stationary anchor never gains synthetic velocity");
+	}
 	collector.Shutdown();
 
 	static mc::gfx::World2DReproj render;
@@ -135,10 +190,10 @@ int main()
 	render.TagIndexedDraw(ctx, reinterpret_cast<const uint8_t *>(bar), sizeof(bar), sizeof(bar[0]),
 	                      reinterpret_cast<const uint8_t *>(indices), sizeof(indices), DXGI_FORMAT_R16_UINT,
 	                      D3DPT_TRIANGLELIST, 3, 0, 0, 5, 0, true, identity, 0, 0, 1920, 1080, false, {}, base);
-	check(render.m_scratchTags == std::vector<uint16_t>({1, 1, 1, 1, 1}), "indexed HP cap must move with the bar");
+	check(render.m_scratchTags == std::vector<uint16_t>({1}), "indexed HP cap must move with the bar");
 	render.TagNonIndexedDraw(ctx, reinterpret_cast<const uint8_t *>(bar), sizeof(bar), sizeof(bar[0]),
 	                         D3DPT_TRIANGLESTRIP, 3, 0, true, identity, 0, 0, 1920, 1080, false, {}, base);
-	check(render.m_scratchTags == std::vector<uint16_t>({1, 1, 1, 1, 1}), "strip HP cap must move with the bar");
+	check(render.m_scratchTags == std::vector<uint16_t>({1}), "strip HP cap must move with the bar");
 	const auto oldHistory = render.m_currClusters.size();
 	render.m_anchors[1].screenPos[0] = 0.0f;
 	check(!render.TagNonIndexedDraw(ctx, reinterpret_cast<const uint8_t *>(bar), sizeof(bar), sizeof(bar[0]),
@@ -155,7 +210,7 @@ int main()
 	render.m_scratchTags.clear();
 	render.TagNonIndexedDraw(ctx, reinterpret_cast<const uint8_t *>(mirrored), sizeof(mirrored), sizeof(mirrored[0]),
 	                         D3DPT_TRIANGLESTRIP, 3, 0, true, identity, 0, 0, 1920, 1080, false, {}, base);
-	check(render.m_scratchTags == std::vector<uint16_t>({1, 1, 1, 1, 1}), "right edge HP cap must stay attached");
+	check(render.m_scratchTags == std::vector<uint16_t>({1}), "right edge HP cap must stay attached");
 
 	// Real compact orthographic badges from Amazing #173505. Two candidate screen positions are simulated.
 	using namespace mc::gfx;
@@ -224,6 +279,85 @@ int main()
 		check(draw(b.parent) == 1 && draw(b.text) == 1 && draw(b.icon) == 2,
 		      "a stale parent cannot grab a later icon");
 	}
+	// Evolve RP (#429/#445788): 25x25 icon strictly inside a 31px-tall Ortho nametag pill matched a neighbouring Ped
+	// anchor (anc=267) instead of inheriting the pill's anchor (anc=39) when sprinting straight toward the player.
+	{
+		const Badge ev{{786, 945, 364, 395, 306}, {789, 814, 367, 392, 2}, {820, 938, 370, 389, 40}, 865.0f, 380.0f, 801.0f};
+		init(ev, 0.0f);
+		r.m_anchors[2].flags = kW2DKindPed | 0x10u;
+		const auto pAnc = draw(ev.parent);
+		const auto iAnc = draw(ev.icon);
+		check(pAnc == 1 && iAnc == pAnc,
+		      "Evolve 25x25 embedded Ortho badge icon inherits parent anchor even against neighbouring Ped anchor");
+	}
+	// Evolve RP (#429/#449299): while running & rotating camera (movingOrtho, even panning across top-right),
+	// embedded 25x25 icon must still coalesce onto the parent badge, and an exact Ped anchor directly under the
+	// nametag must beat an unrelated CalcScreen anchor 100+ px away.
+	{
+		const Badge evMove{{1542, 1717, 158, 189, 346}, {1545, 1570, 161, 186, 2}, {1576, 1710, 164, 183, 40}, 1630.0f, 195.0f, 1558.0f};
+		init(evMove, 0.0f);
+		r.m_simCamPos[0] = 2.0f; // camMoved=true while panning
+		// Shift previous clusters so this badge is proven moving (!isStaticHud && camMoved).
+		for (auto &pc : r.m_prevClusters) { pc.cx -= 18.0f; pc.cy += 6.0f; }
+		r.m_anchors[1].flags = kW2DKindPed | 0x10u;
+		r.m_anchors[2].flags = kW2DKindPed | 0x10u;
+		const auto pAnc = draw(evMove.parent);
+		const auto iAnc = draw(evMove.icon);
+		check(pAnc == 1 && iAnc == pAnc,
+		      "moving Evolve Ortho nametag coalesces embedded icon onto parent even in top-right zone (#449299)");
+
+		// Distant unrelated CalcScreen anchor 110px away must NOT hijack an Evolve nametag from its exact Ped anchor.
+		r.m_matchedRects.clear();
+		r.m_currClusters.clear();
+		r.m_anchorCount = 2;
+		r.m_anchors[1].flags = kW2DKindCalcScreen;
+		r.m_anchors[1].screenPos[0] = 1520.0f; r.m_anchors[1].screenPos[1] = 175.0f; // 110px above box
+		r.m_anchors[2].flags = kW2DKindPed;
+		r.m_anchors[2].screenPos[0] = 1520.0f; r.m_anchors[2].screenPos[1] = 325.0f; // directly beneath box
+		const auto badgeAnc = draw({1444, 1596, 281, 312, 296});
+		check(badgeAnc == 2,
+		      "exact Ped anchor beneath Evolve nametag beats distant unrelated CalcScreen anchor (#449299)");
+
+		// Evolve RP (#429/#451576): static top-right Ortho HUD (Saint-Louis logo, fist, HP/armor bars) must NOT be
+		// hijacked by a passing Ped anchor or distant CalcScreen anchor, nor chain-propagate to adjacent HUD widgets.
+		r.m_matchedRects.clear();
+		r.m_currClusters.clear();
+		r.m_prevClusters.clear();
+		r.m_hasPrevFrame = false;
+		r.m_anchorCount = 2;
+		r.m_anchors[1].flags = kW2DKindPed;
+		r.m_anchors[1].screenPos[0] = 1830.0f; r.m_anchors[1].screenPos[1] = 80.0f;
+		r.m_anchors[2].flags = kW2DKindCalcScreen;
+		r.m_anchors[2].screenPos[0] = 1710.0f; r.m_anchors[2].screenPos[1] = 165.0f; // >24px away from both HUD boxes
+		const auto hudLogoAnc = draw({1798, 1872, 0, 80, 2});
+		const auto hudBarAnc  = draw({1635, 1763, 94, 130, 2});
+		check(hudLogoAnc == 0 && hudBarAnc == 0,
+		      "static Evolve top-right Ortho HUD must not be hijacked by Ped or distant CalcScreen anchors (#451576)");
+		// Adjacent top-right HUD stars (1631..1740, 149..195) must not be grabbed by a CalcScreen anchor 10px outside.
+		r.m_anchors[2].screenPos[0] = 1685.0f; r.m_anchors[2].screenPos[1] = 205.0f;
+		check(draw({1631, 1676, 149, 195, 2}) == 0 && draw({1694, 1740, 149, 195, 2}) == 0,
+		      "static top-right HUD star boxes reject nearby outside CalcScreen anchors (#455045)");
+
+		// Evolve RP (#429/#455045): right-side sub-badge (1415..1431, 344..360) p=58 & icon (1418..1428, 347..357) p=2
+		// strictly inside an anchored nametag (1276..1447, 329..360) p=282 must inherit parent anchor even when crossing x>0.72*W.
+		r.m_matchedRects.clear();
+		r.m_currClusters.clear();
+		r.m_prevClusters.clear();
+		r.m_hasPrevFrame = false;
+		r.m_anchorCount = 1;
+		r.m_anchors[1].flags = kW2DKindPed;
+		r.m_anchors[1].screenPos[0] = 1310.0f; r.m_anchors[1].screenPos[1] = 395.0f; // >96px left of 1415..1431
+		const auto ntParent = draw({1276, 1447, 329, 360, 282});
+		const auto ntLeft   = draw({1279, 1304, 332, 357, 2});
+		const auto ntRight  = draw({1415, 1431, 344, 360, 58});
+		const auto ntRIcon  = draw({1418, 1428, 347, 357, 2});
+		check(ntParent == 1 && ntLeft == 1 && ntRight == 1 && ntRIcon == 1,
+		      "Evolve right-side sub-badge and icon inside anchored nametag inherit parent anchor across 0.72*W (#455045)");
+		r.m_anchorCount = 2;
+		r.m_simCamPos[0] = 0.0f;
+		r.m_simView = r.m_prevSimView = identity;
+		r.m_hasPrevFrame = true;
+	}
 
 	for (const auto [dx, dy] : {std::pair{157, 115}, std::pair{-766, 547}, std::pair{840, -205}}) {
 		auto b = badges[0];
@@ -283,6 +417,35 @@ int main()
 		check(r.m_scratchTags.size() > fillFirstVert &&
 		      r.m_scratchTags[0] != 0u && r.m_scratchTags[0] == r.m_scratchTags[fillFirstVert],
 		      "Evolve 2D nametag outline and fill inside one draw call (>8 clusters apart) must share one anchor");
+
+		// SA-MP vOnly nametag + RHW HP bar regression (#489/#539131):
+		// 1) Central integer-snapped ID3DXFont nametag must NOT be poisoned as provenHud on <2px float anchor drift.
+		// 2) High-poly RHW HP bars directly below matched vOnly nametags (even near crosshair) inherit parent anchor.
+		r.m_matchedRects.clear();
+		r.m_prevClusters.clear();
+		r.m_currClusters.clear();
+		r.m_hasPrevFrame = true;
+		r.m_simCamPos[0] = 0.05f;
+		r.m_prevCamPos[0] = 0.0f;
+		r.m_anchorCount = 2;
+		r.m_anchors[1] = {};
+		r.m_anchors[1].flags = kW2DKindCalcScreen | 0x10u;
+		r.m_anchors[1].screenPos[0] = 612.85f; r.m_anchors[1].screenPos[1] = 436.0f;
+		r.m_anchors[1].prevScreenPos[0] = 612.0f; r.m_anchors[1].prevScreenPos[1] = 436.0f;
+		r.m_anchors[2] = {};
+		r.m_anchors[2].flags = kW2DKindCalcScreen | 0x10u;
+		r.m_anchors[2].screenPos[0] = 1016.0f; r.m_anchors[2].screenPos[1] = 524.0f;
+		r.m_anchors[2].prevScreenPos[0] = 1016.0f; r.m_anchors[2].prevScreenPos[1] = 524.0f;
+		r.m_prevClusters.push_back({ 612.5f, 436.5f, 135.0f, 11.0f, 128u, 0u });
+		r.m_prevClusters.push_back({ 1016.0f, 524.0f, 100.0f, 12.0f, 180u, 0u });
+		const uint16_t ntOutline = draw({545, 680, 431, 442, 128}, false, true);
+		const uint16_t ntCenter  = draw({966, 1066, 518, 530, 180}, false, true);
+		const uint16_t hpBar1    = draw({594, 629, 443, 447, 900}, true, false);
+		const uint16_t hpBar2    = draw({1002, 1026, 531, 535, 600}, true, false);
+		check(ntOutline == 1u && hpBar1 == 1u,
+		      "central integer-snapped vOnly nametag avoids provenHud poisoning and locks its RHW HP bar (#489)");
+		check(ntCenter == 2u && hpBar2 == 2u,
+		      "RHW HP bar directly below matched vOnly nametag inherits anchor even near crosshair (#489)");
 	}
 
 	{

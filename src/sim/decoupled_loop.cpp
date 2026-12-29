@@ -528,7 +528,7 @@ void ReadMenuAndPadDisabledFast(uint8_t &outMenuActive, uint8_t &outPadDisabled)
 	outPadDisabled = 0u;
 	__try {
 		outMenuActive  = *reinterpret_cast<const volatile uint8_t *>(gta::kFrontEndMenuActive);
-		outPadDisabled = *reinterpret_cast<const volatile uint8_t *>(0x00B73458u + 0x10Eu);
+		outPadDisabled = *reinterpret_cast<const volatile uint8_t *>(gta::kPadActiveState + 0x10Eu);
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
 	}
 }
@@ -657,9 +657,14 @@ void DecoupledLoop::PaceBeforeTimerUpdate()
 		InstallSubtickEngine();
 
 	const uint32_t capFps = GetMaxFps();
-	const uint32_t effCfgSimHz = (g_cfg.cameraInterp || (capFps > 0u && g_cfg.simHz > capFps)) ? g_cfg.simHz : 0u;
+	const uint32_t effCfgSimHz = ResolveEffectiveSimHz(g_cfg.simHz, capFps, g_cfg.cameraInterp, SentinelEnv().hasAmazing);
 	uint32_t hz = 0u, presentStride = 0u;
 	ComputeSimPacing(effCfgSimHz, capFps, hz, presentStride);
+	// GTA:SA sniper bullet range degrades above 60 Hz (#314); keep simulation <=60 Hz while sniper is active
+	// ONLY when GPU Replay is actually active so Render FPS never hard-locks to 60 FPS (#490).
+	if (ShouldCapSniperSimHz(hz, presentStride, g_cfg.simHz, capFps,
+	                         g_cfg.cameraInterp, IsLocalPedUsingSniper()))
+		hz = 60u;
 	// Never throttle ESC Pause Menu, login/fixed-camera screens, or open UI/cursor (chat/inventory/CEF/ImGui)
 	// down to low SimHz (e.g. 20 Hz) — keep menus & custom cursors buttery smooth while focused!
 	if (hz > 0u && presentStride == 0u && (capFps == 0u || capFps > hz) &&

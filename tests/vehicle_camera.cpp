@@ -4,6 +4,7 @@
 #error This test requires assertions
 #endif
 #include "input/camera_1000hz.h"
+#include "sim/subtick_policy.h"
 
 #include <cassert>
 #include <cstdio>
@@ -74,6 +75,51 @@ static int CheckHandoff()
 	check(h.u == 0.0f, "late tick without history reset");
 	h.Update(0.99f, 1000, 10800, 1000000);
 	check(h.u == 0.98f, "early tick carry cap");
+
+	// Issue #429 (60 Hz Sim / 100 Hz PedTick): back-to-back 0-subtick PreRender->PreRender cycles
+	// must play full 16-17 ms span at 1.00x instead of dividing by 1.15 into 13.9/14.8 ms.
+	constexpr int64_t kNom100 = 10000, kHi100 = 10800;
+	check(ResolveSubtickPlaybackPeriodQpc(13500, kNom100, kHi100, 16700, 17000, 13500, true, true, false) == 17000,
+	      "0-subtick PreRender->PreRender cycle compressed 17ms span (#429)");
+	check(ResolveSubtickPlaybackPeriodQpc(13500, kNom100, kHi100, 16600, 16000, 13500, true, true, false) == 16000,
+	      "0-subtick PreRender->PreRender cycle compressed 16ms span (#429)");
+	// Healthy 200 Hz C-bug PreRender (realDt <= onTargetHi, preRenderGap <= onTargetHi) keeps /1.15 catch-up.
+	check(ResolveSubtickPlaybackPeriodQpc(5000, 5000, 5400, 5000, 5750, 5000, true, false, false) == 5000,
+	      "200 Hz C-bug PreRender should not inflate period on minor carry");
+	// Issue #429 (#476412): Final subtick before Game+List (SimHz=60 / PedTick=200, nomPer=5ms, gameGap=8ms)
+	// must extend playback to cover Game+List instead of freezing at alpha=1.0 during Game+List,
+	// while non-final subticks keep low-latency nomPer and extreme stalls cap stretch at 2x span.
+	check(ResolveSubtickPlaybackPeriodQpc(5000, 5000, 5400, 5000, 6500, 6800, false, false, false, 8000, true, 30000) == 8000,
+	      "final subtick before Game+List did not extend to gameGapEmaQpc (#429)");
+	check(ResolveSubtickPlaybackPeriodQpc(5000, 5000, 5400, 5000, 5000, 6800, false, false, false, 8000, false, 30000) == 5000,
+	      "non-final subtick inflated period unnecessarily");
+	check(ResolveSubtickPlaybackPeriodQpc(2000, 2000, 2160, 2000, 2000, 2000, false, false, false, 20000, true, 30000) == 4000,
+	      "extreme gameGap stretch must cap at 2x span (0.50x velocity floor)");
+	check(mc::sim::IsLastSubtickBeforeRender(10000, 10000, 16667, 1000, 5000, 16667, 1500, 500, 1, 8),
+	      "IsLastSubtickBeforeRender missed final subtick before nextRenderQpc (#429)");
+	check(!mc::sim::IsLastSubtickBeforeRender(5000, 5000, 16667, 1000, 5000, 16667, 1500, 500, 0, 8),
+	      "IsLastSubtickBeforeRender false positive when another subtick fits");
+	// Issue #442 (#477435): sensfix.asi lowers accelH (0.0001124) in m53 without lowering accelV (0.000630),
+	// which previously seeded m53 pitch at +0.002520 (9x yaw -0.000281). Vanilla & Y-Axis fix must stay untouched.
+	check(fabsf(ComputeSeedScalePitch(53, -2.5f, 4.0f, 0.0001124f, 0.000630f, 1.0f, 1.0f) - 0.000281f) < 1e-6f,
+	      "sensfix.asi m53 unscaled accelV seeded 9x pitch kick (#442)");
+	check(fabsf(ComputeSeedScalePitch(53, -2.5f, 4.0f, 0.0025f, 0.0015f, 1.0f, 1.0f) - 0.0060f) < 1e-6f,
+	      "vanilla m53 pitch seed altered");
+	check(fabsf(ComputeSeedScalePitch(53, -2.5f, 4.0f, 0.0025f, 0.0025f, 1.0f, 1.0f) - 0.0100f) < 1e-6f,
+	      "Y-Axis fix m53 pitch seed altered");
+	// Mixed 10 ms / 16.7 ms cadence uses symmetric 3:1 EMA; >2x spike recovery still decays 1:1.
+	check(UpdatePreRenderGapEmaQpc(16000, 10000, kNom100) == 14500,
+	      "normal cadence PreRender gap EMA biased downward (#429)");
+	check(UpdatePreRenderGapEmaQpc(30000, 10000, kNom100) == 20000,
+	      "post-spike PreRender gap EMA lost fast 1:1 decay");
+	// #258/#462717: Large aircraft far V-zoom camera arm (-41.04, 0, 19.96) -> 45.64 m (armSq=2082.7) must not be
+	// rejected as rej=3 in vehicle modes, while detached >80 m arms and >40 m on-foot arms are still rejected.
+	const float planeArmSq = 41.04f * 41.04f + 19.96f * 19.96f;
+	check(planeArmSq <= MaxSubtickCameraArmSq(18) && planeArmSq <= MaxSubtickCameraArmSq(3) &&
+	      planeArmSq <= MaxSubtickCameraArmSq(22) && planeArmSq <= MaxSubtickCameraArmSq(15),
+	      "large aircraft 45.6m camera arm rejected in vehicle mode (#258/#462717)");
+	check(85.0f * 85.0f > MaxSubtickCameraArmSq(18) && planeArmSq > MaxSubtickCameraArmSq(4),
+	      "detached camera arm still rejected cleanly");
 	return failures;
 }
 

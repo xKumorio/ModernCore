@@ -57,6 +57,12 @@ bool ReadLocalVehicleLiveDelta(uint32_t, uint32_t *ids, uint32_t &count, LiveRig
 	count = 1u;
 	return true;
 }
+
+bool ReadLocalTrailerLiveDelta(uint32_t, uint32_t *, uint32_t &count, LiveRigidDelta &, int64_t)
+{
+	count = 0u;
+	return false;
+}
 }
 
 namespace {

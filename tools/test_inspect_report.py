@@ -1,8 +1,12 @@
 # Copyright (c) 2026 Softik Inquisitor. SPDX-License-Identifier: CC-BY-NC-SA-4.0
+import re
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import inspect_report as report
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class InspectTests(unittest.TestCase):
@@ -164,6 +168,218 @@ class InspectTests(unittest.TestCase):
             self.assertNotIn("drive", report.trace_summary(bad, 0.1)["within_50ms"][1])
         off = text.replace("2,101,31", "2,101,15")
         self.assertEqual(report.trace_summary(off)["drive"]["stops"], 0)
+
+    def test_refusals(self):
+        text = (
+            "upload of 16384x16384 fmt=0x15 needs a 1024 MB conversion copy with 512 MB of address space left, refusing\n"
+            "readback of 8192x8192 fmt=0x15 needs a 256 MB conversion copy with 128 MB of address space left, refusing\n"
+            "vertex buffer lock: 3584 MB CPU mirror with 512 MB of address space left, refusing\n"
+            "texture refused: 20000x20000 is past the advertised 16384x16384 caps\n"
+            "vertex buffer refused: len=4294967280 does not fit the 16-byte alignment\n"
+            "FrameCmdBuffer::AllocArena overflow (bytes=65536, used=1048576)\n"
+        )
+        found = report.summarize(text)["refusals"]
+        self.assertEqual(found["count"], 6)
+        self.assertEqual(found["kinds"], {"address_space": 3, "caps": 1, "alignment": 1, "arena_overflow": 1})
+        self.assertIn("16384x16384", found["first"])
+
+    def test_note_that_mentions_refusing_is_not_a_refusal(self):
+        text = "note: the textures kept refusing to load after the update\n"
+        self.assertNotIn("refusals", report.summarize(text))
+
+    def test_hooks_disabled(self):
+        text = (
+            "[22:27:18.377] [WARN] [T:22760] PatchTrampoline: 0x004A2C40 refused - prologue is E8 40 DA DD 01, expected 81 EC E8 01 00 "
+            "(0x02280685 (?)) - disabled: FxPrimBP empty-emitter skip (CPU opt)\n"
+            "PatchTrampoline: 0x005D9900 refused - prologue is 0F 84 11 22, expected 8B FF 55 8B "
+            "(gta_sa.exe+0x1D9900) - disabled: sub-tick camera\n"
+            "PatchTrampoline: 0x0072AB10 refused - prologue is E9 00 10 00 00, expected 55 8B EC "
+            "(samp.dll+0x2AB10) - disabled: car envmap\n"
+            "PatchTrampoline: 0x0040F100 refused - prologue is 90 90 90 90, expected 53 8B DC "
+            "(d3d9.dll+0xF100)\n"
+        )
+        found = report.summarize(text)["hooks_disabled"]
+        self.assertEqual(found["count"], 4)
+        self.assertEqual(found["features"], {"FxPrimBP empty-emitter skip (CPU opt)": 1, "sub-tick camera": 1, "car envmap": 1})
+        self.assertEqual(found["without_feature"], 1)
+        self.assertEqual(found["sites"][0], {"address": "0x004A2C40",
+                                             "owner": "0x02280685 (?)",
+                                             "feature": "FxPrimBP empty-emitter skip (CPU opt)"})
+        self.assertEqual(found["sites"][1], {"address": "0x005D9900",
+                                             "owner": "gta_sa.exe+0x1D9900",
+                                             "feature": "sub-tick camera"})
+        self.assertIsNone(found["sites"][3]["feature"], "a hook refused without a feature name stays readable")
+
+    def test_a_note_about_patchtrampoline_is_not_a_refused_hook(self):
+        self.assertNotIn("hooks_disabled", report.summarize("note: PatchTrampoline keeps failing here\n"))
+    def test_hook_refusal_pattern_follows_the_source(self):
+        """The parser is anchored to a log format that lives in another file; if that moves, this fails."""
+        patch_cpp = (ROOT / "src" / "core" / "patch.cpp").read_text(encoding="utf-8")
+        self.assertIn("PatchTrampoline: 0x%08X refused", patch_cpp,
+                      "the refusal line moved - HOOK_REFUSAL needs the same edit")
+        note_h = (ROOT / "src" / "core" / "refusal_note.h").read_text(encoding="utf-8")
+        self.assertIn('" - disabled: "', note_h,
+                      "the - disabled: separator moved - HOOK_REFUSAL needs the same edit")
+
+class ReadbackBurstPaceTests(unittest.TestCase):
+    """Each format is checked against the source line that prints it, so a changed printf fails here, not in a report."""
+
+    def source(self, relative):
+        return (ROOT / relative).read_text(encoding="utf-8", errors="replace")
+
+    def test_source_prints_the_formats_the_parser_reads(self):
+        device = self.source("src/gfx/d3d11_device_res.cpp")
+        self.assertIn('"SLOW_READBACK: %.1fms [%s] %ux%u fmt=0x%X pool=%u path=%u frame=%llu slow=%u phasesUs=%s caller=%s"',
+                      device)
+        self.assertIn('phaseUs[0] ? phaseUs : "n/a"', device, "the n/a fallback moved - sim_gpu_io and slow_readback need it")
+        main = self.source("src/main.cpp")
+        self.assertIn('"SIM_GPU_IO: frame=%llu texCrMs=%.2f creates=%u', main)
+        self.assertIn('"burstTop=%s burstKinds=%u burstUntracked=%u"', main)
+        pace = self.source("src/gfx/d3d11_presenter_pace.cpp")
+        self.assertIn('"FRAME id=%llu replay=%d dt=%.2f exec=%.2f pres=%.2f gpu=%.2f cmd=%uKB paceWait=%.2f focus=%d '
+                      'paceDepth=%u gpuBound=%d"', pace)
+
+    def test_phase_names_match_the_source_enum(self):
+        profile = self.source("src/core/readback_profile.h")
+        members = [m.strip() for m in re.search(r"enum Part \{([^}]*)\}", profile)[1].split(",")]
+        self.assertEqual(members[-1], "Count")
+        self.assertEqual(len(members) - 1, len(report.PHASE_NAMES),
+                         "ReadbackPhaseTicks::Part gained or lost a phase - PHASE_NAMES must follow it")
+
+    def test_slow_readback_split_and_na(self):
+        measured = ("SLOW_READBACK: 18.5ms [wait] 512x512 fmt=0x15 pool=1 path=2 frame=900 slow=3 "
+                    "phasesUs=10/20/30/40/50/60/70/80 caller=gta_sa.exe+0x1D9900")
+        plain = ("SLOW_READBACK: 9.0ms [wait] 256x256 fmt=0x15 pool=1 path=2 frame=901 slow=4 "
+                 "phasesUs=n/a caller=gta_sa.exe+0x1")
+        found = report.slow_readbacks(measured + "\n" + plain)
+        self.assertEqual((found["count"], found["measured"]), (2, 1))
+        self.assertEqual(found["worst"]["ms"], 18.5)
+        self.assertEqual(found["worst"]["phases_us"]["map"], 70)
+        self.assertEqual(found["worst"]["phases_us"]["enqueue"], 10)
+        self.assertNotIn("caller", str(found))
+        self.assertNotIn("gta_sa", str(found))
+        only_plain = report.slow_readbacks(plain)
+        self.assertEqual((only_plain["measured"], only_plain["worst"]["phases_us"]), (0, None))
+
+    def test_slow_readback_rejects_a_truncated_split(self):
+        self.assertEqual(report.slow_readbacks("SLOW_READBACK: 18.5ms [wait] 512x512 fmt=0x15 pool=1 path=2 frame=9 "
+                                               "slow=3 phasesUs=10/20/30 caller=x"), {})
+
+    def test_sim_gpu_io_burst(self):
+        head = ("SIM_GPU_IO: frame=4411 texCrMs=2.10 creates=2041 peakCrMs=0.40 size=2048x2048 fmt=0x15 mips=1 "
+                "rbAll=0 rbSim=0 rbMs=0.00 beforeCopyMs=0.00 mapMs=0.00 worstMs=0.00 failed=0 untimedMap=0 front=0 "
+                "isolated=0 submit=0 direct=0 vb=0 ib=0 peakSurface=0x0 peakSurfaceMs=0.00 ")
+        one_texture = head + "burstTop=256x256 fmt=0x15 mips=1 x2041 burstKinds=1 burstUntracked=0"
+        many = head + "burstTop=512x512 fmt=0x15 mips=1 x3 burstKinds=900 burstUntracked=2"
+        found = report.sim_gpu_io(one_texture + "\n" + many)
+        self.assertEqual(found["count"], 2)
+        self.assertEqual(found["worst"]["burst_kinds"], 900)
+        self.assertEqual(found["worst"]["burst_top"], "512x512 fmt=0x15 mips=1 x3")
+        self.assertEqual(found["worst"]["burst_untracked"], 2)
+        self.assertEqual(found["worst"]["creates"], 2041)
+        self.assertEqual(report.sim_gpu_io(head + "burstTop=n/a burstKinds=0 burstUntracked=0")["worst"]["burst_top"], "n/a")
+
+    def test_frame_pace(self):
+        text = ("FRAME id=10 replay=0 dt=16.67 exec=1.00 pres=0.50 gpu=0.81 cmd=12KB paceWait=1.72 focus=1 "
+                "paceDepth=0 gpuBound=0\n"
+                "FRAME id=11 replay=1 dt=16.70 exec=1.10 pres=0.40 gpu=0.90 cmd=12KB paceWait=1.00 focus=1 "
+                "paceDepth=2 gpuBound=1\n"
+                "FRAME id=12 replay=0 dt=16.60 exec=1.00 pres=0.50 gpu=0.80 cmd=12KB paceWait=0.10 focus=1 "
+                "paceDepth=1 gpuBound=1\n")
+        self.assertEqual(report.frame_pace(text), {"frames": 3, "pace_depth_max": 2, "gpu_bound_frames": 2})
+        self.assertEqual(report.frame_pace(text.replace("\n", "\r\n")),
+                         {"frames": 3, "pace_depth_max": 2, "gpu_bound_frames": 2})
+        self.assertEqual(report.frame_pace("FRAME id=1 replay=0 dt=1 paceDepth=1 gpuBound=0x"), {})
+
+    def test_fields_before_the_forensic_marker_are_read(self):
+        before = ("[10:00:00.000] [T:1] SLOW_READBACK: 18.5ms [wait] 512x512 fmt=0x15 pool=1 path=2 frame=9 slow=3 "
+                  "phasesUs=10/20/30/40/50/60/70/80 caller=x\n")
+        text = before + "ModernCore x Forensic Debug Session (30s)\n[MC_BUILD commit=" + "a" * 40 + " state=clean channel=ci]\n"
+        with patch.object(report, "identity", return_value={}):
+            result = report.summarize(text)
+        self.assertEqual(result["slow_readback"]["count"], 1)
+
+    def test_crlf_text_summarizes_like_lf(self):
+        # The engine writes CRLF. Every line of this corpus must be read the same way with either ending.
+        lines = [
+            "[10:00:00.100] [WARN] [T:4] PatchTrampoline: 0x005D9900 refused - prologue is 0F 84 11 22 33, "
+            "expected 8B FF 55 8B EC (gta_sa.exe+0x1D9900) - disabled: sub-tick camera",
+            "[10:00:01.000] [WARN] [T:4] upload of 16384x16384 fmt=0x15 needs a 1024 MB conversion copy with "
+            "512 MB of address space left, refusing",
+            "ModernCore 1.5 beta Forensic Debug Session (30s)",
+            "[MC_BUILD commit=" + "a" * 40 + " state=clean channel=ci]",
+            "[MC_CAPTURE version=2 mode=manual elapsedMs=30000 targetMs=30000]",
+            "[MC_INCIDENT frame=180 seq=7 syncUs=73000 remotePedsFullUs=642 private=6410]",
+            "[10:00:05.000] [T:9] SLOW_READBACK: 18.5ms [wait] 512x512 fmt=0x15 pool=1 path=2 frame=900 slow=3 "
+            "phasesUs=10/20/30/40/50/60/70/80 caller=gta_sa.exe+0x1D9900",
+            "[10:00:07.000] [T:9] SIM_GPU_IO: frame=4411 texCrMs=2.10 creates=2041 peakCrMs=0.40 size=2048x2048 "
+            "fmt=0x15 mips=1 burstTop=256x256 fmt=0x15 mips=1 x2041 burstKinds=1 burstUntracked=0",
+            "[10:00:08.000] [T:9] FRAME id=10 replay=0 dt=16.67 exec=1.00 pres=0.50 gpu=0.81 cmd=12KB paceWait=1.72 "
+            "focus=1 paceDepth=2 gpuBound=1",
+        ]
+        lf = "\n".join(lines) + "\n"
+        with patch.object(report, "identity", return_value={}):
+            self.assertEqual(report.summarize(lf.replace("\n", "\r\n")), report.summarize(lf))
+        self.assertEqual(report.summarize(lf)["slow_readback"]["count"], 1)
+        self.assertEqual(report.summarize(lf)["frame_pace"]["gpu_bound_frames"], 1)
+
+    def test_absent_fields_add_no_keys(self):
+        with patch.object(report, "identity", return_value={}):
+            result = report.summarize("ModernCore x Forensic Debug Session (30s)\n")
+        for key in ("slow_readback", "sim_gpu_io", "frame_pace"):
+            self.assertNotIn(key, result)
+
+
+class FocusFpsTests(unittest.TestCase):
+    def frame(self, dt, focus):
+        return (f"[00:00:00.000] [T:9] FRAME id=1 replay=0 dt={dt:.2f} exec=1.00 pres=0.50 gpu=0.81 cmd=12KB "
+                f"paceWait=0.10 focus={focus} paceDepth=0 gpuBound=0\n")
+
+    def test_fps_inside_and_outside_focus(self):
+        text = self.frame(10, 1) * 3 + self.frame(20, 0) * 2 + self.frame(10, 1)
+        found = report.focus_fps(text)
+        self.assertEqual(found["focused_fps"], 100.0)
+        self.assertEqual(found["unfocused_fps"], 50.0)
+        self.assertEqual((found["episodes"], found["longest_unfocused_s"], found["unfocused_s"]), (1, 0.04, 0.04))
+
+    def test_two_episodes_are_counted_separately(self):
+        text = self.frame(20, 0) + self.frame(10, 1) + self.frame(20, 0) + self.frame(20, 0)
+        self.assertEqual(report.focus_fps(text)["episodes"], 2)
+
+    def test_source_still_prints_focus(self):
+        pace = (ROOT / "src/gfx/d3d11_presenter_pace.cpp").read_text(encoding="utf-8", errors="replace")
+        self.assertIn("paceWait=%.2f focus=%d paceDepth=%u gpuBound=%d", pace)
+
+    def test_no_focus_field_adds_no_key(self):
+        with patch.object(report, "identity", return_value={}):
+            result = report.summarize("ModernCore x Forensic Debug Session (30s)\n")
+        self.assertNotIn("focus_fps", result)
+
+    def test_hitch_names_the_side_that_spent_the_time(self):
+        text = ("[06:07:20.385] [WARN] [T:25072] AUTO_HITCH #2 detected: dt=75.19ms (avg=23.66ms) "
+                "exec=3.90ms pres=0.19ms sim=24.39ms cmd=237KB dRB=0 dFull=12 dNoow=134 dFnt=0\n"
+                "[05:58:37.342] [WARN] [T:25072] AUTO_HITCH #1 detected: dt=63.32ms (avg=11.21ms) "
+                "exec=2.68ms pres=0.14ms sim=6.92ms cmd=117KB dRB=26 dFull=9 dNoow=110 dFnt=0\n")
+        found = report.hitches(text)
+        self.assertEqual(found["count"], 2)
+        self.assertEqual(found["worst"]["dt_ms"], 75.19)
+        self.assertEqual(found["worst"]["sim_ms"], 24.39)
+        # Only the second one spent more than a 60 Hz budget inside the sim step alone.
+        self.assertEqual(found["sim_bound"], 1)
+        self.assertEqual(report.hitches("no hitches here\n"), {})
+
+    def test_camera_judder_separates_replay_from_sim(self):
+        text = ("[7m. ULTRA-DEEP CAMERA / SUBTICK / PACING / INPUT FORENSICS]\n"
+                "    NEW_SIM(st)  n=  1496 | maxDYaw= 5.87deg | maxJerk= 5.87deg (>0.25: 297 >0.50: 177) | maxPos=30.1cm\n"
+                "    PURE_REP(st) n=  8579 | maxDYaw=10.26deg | maxJerk=62.27deg (>0.25: 646 >0.50: 265) | maxPos=59.9cm\n"
+                "  [JUDDER_RING Worst True Jerk] (score=62.27):\n")
+        found = report.camera_judder(text)
+        self.assertEqual(found["pure_rep"]["n"], 8579)
+        self.assertEqual(found["pure_rep"]["max_jerk_deg"], 62.27)
+        self.assertEqual(found["new_sim"]["max_jerk_deg"], 5.87)
+        self.assertEqual(found["worst_score"], 62.27)
+        self.assertEqual(report.camera_judder("nothing measured\n"), {})
+
 
 
 if __name__ == "__main__":

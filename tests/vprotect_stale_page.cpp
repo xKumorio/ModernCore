@@ -9,7 +9,7 @@ void LogInfo(const char *, ...) {}
 void LogWarn(const char *, ...) {}
 bool IsReadableRange(const void *, size_t) { return false; }
 bool PatchBytes(uintptr_t, const void *, const void *, size_t) { return false; }
-bool PatchTrampoline(uintptr_t, size_t, const uint8_t *, void *, void **) { return false; }
+bool PatchTrampoline(uintptr_t, size_t, const uint8_t *, void *, void **, const char *) { return false; }
 bool IsGta10US() { return false; }
 DegradeLevel SentinelLevel() { return DegradeLevel::kL3CoupledRetained; }
 JobSystem &JobSystem::Instance() { static JobSystem jobs; return jobs; }
@@ -84,5 +84,24 @@ int main()
 	std::printf("[PERF] cached call %.0f ns, VirtualProtect %.0f ns\n",
 	            static_cast<double>(t1.QuadPart - t0.QuadPart) * 1e9 / static_cast<double>(freq.QuadPart) / kCalls,
 	            static_cast<double>(t2.QuadPart - t1.QuadPart) * 1e9 / static_cast<double>(freq.QuadPart) / kCalls);
+
+	// Verify Arizona PAGE_READONLY <-> PAGE_READWRITE vtable toggle cache & external-RO recovery.
+	auto *vtPage = static_cast<uint8_t *>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READONLY));
+	if (!vtPage) return 4;
+	systemCalls = 0;
+	mc::sim::g_origVpArizona = &Counted;
+	DWORD vtOld = 0, vtRestore = 0;
+	auto azUnlock = [&] { return mc::sim::HkArizonaVirtualProtect(vtPage + 0x144, 8, PAGE_READWRITE, &vtOld); };
+	auto azRelock = [&] { return mc::sim::HkArizonaVirtualProtect(vtPage + 0x144, 8, vtOld, &vtRestore); };
+	Check(azUnlock() && vtOld == PAGE_READONLY && Write(vtPage + 0x144) && systemCalls == 1, "arizona first RO->RW opens page");
+	Check(azRelock() && vtRestore == PAGE_READWRITE && systemCalls == 1, "arizona RW->RO restore skips TLB shootdown");
+	Check(azUnlock() && vtOld == PAGE_READONLY && Write(vtPage + 0x144) && systemCalls == 1, "arizona repeated RO->RW hits cache");
+	Check(azRelock() && vtRestore == PAGE_READWRITE && systemCalls == 1, "arizona repeated RW->RO hits cache");
+	// External module restores RO or PAGE_GUARD: hook must detect without clearing guard and reopen cleanly.
+	VirtualProtect(vtPage, 4096, PAGE_READONLY, &other);
+	Check(azUnlock() && vtOld == PAGE_READONLY && Write(vtPage + 0x144) && systemCalls == 2, "arizona recovers after external RO");
+	VirtualProtect(vtPage, 4096, PAGE_READWRITE | PAGE_GUARD, &other);
+	Check(azUnlock() && vtOld == (PAGE_READWRITE | PAGE_GUARD) && systemCalls == 3, "arizona preserves PAGE_GUARD reporting");
+	VirtualFree(vtPage, 0, MEM_RELEASE);
 	return failures != 0;
 }

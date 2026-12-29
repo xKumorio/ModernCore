@@ -211,6 +211,15 @@ GeometryCache::GeometryCache()
 	Clear();
 }
 
+void GeometryCache::SetCapacity(uint32_t maxVerts, uint32_t maxIndices)
+{
+	if (maxVerts == 0u || maxIndices == 0u) return;
+	if (m_maxVerts == maxVerts && m_maxIndices == maxIndices) return;
+	m_maxVerts   = maxVerts;
+	m_maxIndices = maxIndices;
+	Clear();
+}
+
 void GeometryCache::Clear()
 {
 	m_slots.assign(2048u, Slot{});
@@ -227,8 +236,8 @@ void GeometryCache::Clear()
 	m_ibFree.clear();
 	m_vbDeferred.clear();
 	m_ibDeferred.clear();
-	m_vbFree.push_back({ 0u, mc::gfx::RetainedGpuRenderer::kMegaVbMaxVerts });
-	m_ibFree.push_back({ 0u, mc::gfx::RetainedGpuRenderer::kMegaIbMaxIndices });
+	m_vbFree.push_back({ 0u, m_maxVerts });
+	m_ibFree.push_back({ 0u, m_maxIndices });
 }
 
 GeometryCache::Slot *GeometryCache::FindSlot(const rw::RpGeometry *geom)
@@ -593,8 +602,10 @@ const CachedGeometry *GeometryCache::GetOrExtract(mc::gfx::ProxyD3D11Device9 *de
 	    (m_frameNewGeoms >= 16u || (m_frameNewVerts > 0u && m_frameNewVerts + nVerts > 49152u))) {
 		return nullptr;
 	}
-	// Only handle triangle lists/strips/fans in Retained Static World.
-	if ((mh->flags & rw::kRpMeshHeaderLinelist) != 0)
+	// Validate mesh header and compute exact upper bound on expanded indices BEFORE allocating
+	// Mega-VB spans or scratch buffers (prevents bad_alloc / overflow on corrupt Evolve/mod models, #485802).
+	uint32_t maxExpanded = 0u;
+	if (!ComputeBoundedExpandedIndices(*mh, m_maxIndices, maxExpanded))
 		return nullptr;
 
 	// Reserve Mega-VB span BEFORE packing vertices / expanding indices / computing bounds;
@@ -622,13 +633,9 @@ const CachedGeometry *GeometryCache::GetOrExtract(mc::gfx::ProxyD3D11Device9 *de
 
 	// Expand all submeshes into a single contiguous 32-bit triangle-list index slice via direct pointer writes.
 	const rw::RpMesh *meshes = rw::FirstMesh(mh);
-	const bool isStrip = (mh->flags & rw::kRpMeshHeaderTristrip) != 0;
-	const bool isFan   = (mh->flags & rw::kRpMeshHeaderTrifan) != 0;
-	const size_t maxExpanded = (isStrip || isFan)
-		? (static_cast<size_t>(mh->totalIndicesInMesh) * 3u)
-		: static_cast<size_t>(mh->totalIndicesInMesh);
 	m_scratchIndices.resize(maxExpanded);
 	uint32_t *const idxBase = m_scratchIndices.data();
+	uint32_t *const idxEnd  = idxBase + maxExpanded;
 	uint32_t *idxOut = idxBase;
 
 	CachedGeometry entry{};
@@ -651,6 +658,7 @@ const CachedGeometry *GeometryCache::GetOrExtract(mc::gfx::ProxyD3D11Device9 *de
 		cs.indexStart = static_cast<uint32_t>(idxOut - idxBase);
 
 		VisitMeshTriangles(rm, mh->flags, [&](uint32_t a, uint32_t b, uint32_t c) {
+			if (idxOut + 3 > idxEnd) return true;
 			idxOut[0] = a;
 			idxOut[1] = b;
 			idxOut[2] = c;

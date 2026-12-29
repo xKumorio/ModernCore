@@ -1,6 +1,15 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_device9.h"
 #include "d3d11_state_block.h"
+#include "d3d9_clip_plane.h"
+#include "d3d9_fvf.h"
+#include "d3d9_scissor_rect.h"
+#include "d3d9_shader_const_range.h"
+#include "d3d9_stage_limit.h"
+#include "d3d9_state_slot.h"
+#include "d3d9_transform_state.h"
+#include "d3d9_surface_usage.h"
+#include "fvf_blend.h"
 #include "../core/patch.h"
 #include "../core/util_inline.h"
 
@@ -75,17 +84,16 @@ void BuildFvfDeclElements(DWORD fvf, D3DVERTEXELEMENT9 out[16])
 	} else {
 		out[n++] = { 0, off, D3DDECLTYPE_FLOAT3, 0, D3DDECLUSAGE_POSITION, 0 };
 		off += 12;
-		if (pos == D3DFVF_XYZB1)      off += 4;
-		else if (pos == D3DFVF_XYZB2) off += 8;
-		else if (pos == D3DFVF_XYZB3) off += 12;
-		else if (pos == D3DFVF_XYZB4) off += 16;
-		else if (pos == D3DFVF_XYZB5) off += 20;
+		AppendFvfBlendElements(fvf, out, n, off);
 	}
 	if (fvf & D3DFVF_NORMAL) {
 		out[n++] = { 0, off, D3DDECLTYPE_FLOAT3, 0, D3DDECLUSAGE_NORMAL, 0 };
 		off += 12;
 	}
-	if (fvf & D3DFVF_PSIZE) off += 4;
+	if (fvf & D3DFVF_PSIZE) {
+		out[n++] = { 0, off, D3DDECLTYPE_FLOAT1, 0, D3DDECLUSAGE_PSIZE, 0 };
+		off += 4;
+	}
 	if (fvf & D3DFVF_DIFFUSE) {
 		out[n++] = { 0, off, D3DDECLTYPE_D3DCOLOR, 0, D3DDECLUSAGE_COLOR, 0 };
 		off += 4;
@@ -231,6 +239,8 @@ void ProxyD3D11Device9::InitDefaultState()
 	m_vsDirtyLo = 256u; m_vsDirtyHi = 0u; m_psDirtyLo = 256u; m_psDirtyHi = 0u;
 	m_vsConstB        = 0;
 	m_psConstB        = 0;
+	memset(m_vsConstI, 0, sizeof(m_vsConstI));
+	memset(m_psConstI, 0, sizeof(m_psConstI));
 	m_needPodSync     = true;
 	m_retainedRsDirty = true;
 }
@@ -255,6 +265,8 @@ void ProxyD3D11Device9::ReplayAllStateToCmd()
 				memcpy(pod->psConstF, m_psConstF, sizeof(m_psConstF));
 				pod->vsConstB = m_vsConstB;
 				pod->psConstB = m_psConstB;
+				memcpy(pod->vsConstI, m_vsConstI, sizeof(m_vsConstI));
+				memcpy(pod->psConstI, m_psConstI, sizeof(m_psConstI));
 				pod->fvf      = m_fvf;
 				cmd.Emit(CmdOp::SyncPodState, CmdSyncPodState{ podOff });
 				m_needPodSync = false; m_worldCmdDirty = false; m_vsDirtyLo = 256u; m_vsDirtyHi = 0u; m_psDirtyLo = 256u; m_psDirtyHi = 0u;
@@ -298,9 +310,18 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetRenderTarget(DWORD idx, IDirect3
 		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetRenderTargetMrt);
 		return D3DERR_INVALIDCALL;
 	}
+	if (!rt) {
+		// Target 0 is never empty in D3D9. Accepting the unbind cleared m_curRT, so EmitTargets() bound a
+		// NULL RTV and every draw until the next SetRenderTarget was rasterised into nothing, silently.
+		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetRenderTargetNull);
+		return D3DERR_INVALIDCALL;
+	}
 	FlushRetainedIfPending();
 	ApiLockGuard lock(&m_apiLock);
 	auto *s = static_cast<D11Surface9 *>(rt);
+	// A surface created without D3DUSAGE_RENDERTARGET has no RTV: binding it rendered into nothing and
+	// still returned D3D_OK. D3D9 refuses it, so a null pass-through stays allowed only for NULL.
+	if (s && !IsRenderTargetSurfaceUsage(s->Desc().Usage)) return D3DERR_INVALIDCALL;
 	const bool changed = (s != m_curRT);
 	if (changed) {
 		D11Surface9 *oldRt = m_curRT;
@@ -339,6 +360,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetDepthStencilSurface(IDirect3DSur
 	FlushRetainedIfPending();
 	ApiLockGuard lock(&m_apiLock);
 	auto *s = static_cast<D11Surface9 *>(ds);
+	// A surface not created as depth-stencil carries no DSV, so binding it turned depth testing off
+	// while the caller believed a buffer was bound. D3D9 refuses it too.
+	if (s && !IsDepthStencilSurfaceUsage(s->Desc().Usage)) return D3DERR_INVALIDCALL;
 	if (s == m_curDS) return D3D_OK;
 	if (s) s->AddRefPrivate();
 	if (m_curDS) m_curDS->ReleasePrivate();
@@ -364,6 +388,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetDepthStencilSurface(IDirect3DSur
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetTransform(D3DTRANSFORMSTATETYPE state, CONST D3DMATRIX *mat)
 {
 	if (!mat) return D3DERR_INVALIDCALL;
+	if (!IsValidTransformState(static_cast<uint32_t>(state))) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	if (m_recordingSb) {
 		auto &sn = m_recordingSb->Snap();
@@ -377,6 +402,14 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetTransform(D3DTRANSFORMSTATETYPE 
 		}
 		return D3D_OK;
 	}
+	return SetLiveTransform(state, *mat);
+}
+
+HRESULT ProxyD3D11Device9::SetLiveTransform(D3DTRANSFORMSTATETYPE state, const D3DMATRIX &mat)
+{
+	// D3D9 rejects a transform state that does not exist. Accepting it stored nothing while the caller
+	// kept its own copy, so the two silently disagreed about the world/view/projection matrix.
+	if (!IsValidTransformState(static_cast<uint32_t>(state))) return D3DERR_INVALIDCALL;
 	D3DMATRIX *dst = nullptr;
 	if (state == D3DTS_VIEW)            dst = &m_view;
 	else if (state == D3DTS_PROJECTION) dst = &m_proj;
@@ -385,21 +418,24 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetTransform(D3DTRANSFORMSTATETYPE 
 		dst = &m_texMat[state - D3DTS_TEXTURE0];
 	else return D3D_OK;
 
-	if (memcmp(dst, mat, sizeof(D3DMATRIX)) == 0)
+	if (memcmp(dst, &mat, sizeof(D3DMATRIX)) == 0)
 		return D3D_OK;
 	if (state == D3DTS_VIEW || state == D3DTS_PROJECTION) {
 		FlushRetainedIfPending();
 		m_viewProjDirty = true;
 	}
-	*dst = *mat;
+	*dst = mat;
 	if (state == D3DTS_WORLD) { m_worldCmdDirty = true; return D3D_OK; }
-	Cmd().Emit(CmdOp::SetTransform, CmdSetTransform{ static_cast<uint32_t>(state), *mat });
+	Cmd().Emit(CmdOp::SetTransform, CmdSetTransform{ static_cast<uint32_t>(state), mat });
 	return D3D_OK;
 }
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetTransform(D3DTRANSFORMSTATETYPE state, D3DMATRIX *mat)
 {
 	if (!mat) return D3DERR_INVALIDCALL;
+	// An unknown state used to read back as an identity matrix with D3D_OK - the same believable-zero
+	// answer the Get*State getters were fixed for, applied to the transform file.
+	if (!IsValidTransformState(static_cast<uint32_t>(state))) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	if (state == D3DTS_VIEW)            *mat = m_view;
 	else if (state == D3DTS_PROJECTION) *mat = m_proj;
@@ -413,10 +449,13 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetTransform(D3DTRANSFORMSTATETYPE 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::MultiplyTransform(D3DTRANSFORMSTATETYPE state, CONST D3DMATRIX *mat)
 {
 	if (!mat) return D3DERR_INVALIDCALL;
+	ApiLockGuard lock(&m_apiLock);
 	D3DMATRIX cur{};
-	GetTransform(state, &cur);
+	const HRESULT hrGet = GetTransform(state, &cur);
+	if (FAILED(hrGet)) return hrGet;
 	const D3DMATRIX next = Mul4x4(*mat, cur);
-	return SetTransform(state, &next);
+	// Unlike SetTransform, D3D9 multiplies the live matrix even while a state block is being recorded.
+	return SetLiveTransform(state, next);
 }
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetViewport(CONST D3DVIEWPORT9 *vp)
@@ -480,11 +519,18 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetMaterial(D3DMATERIAL9 *mat)
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetLight(DWORD idx, CONST D3DLIGHT9 *light)
 {
 	if (!light) return D3DERR_INVALIDCALL;
+	// SetLightImpl stores nothing past 65535, yet the call answered D3D_OK while GetLight(idx) answered
+	// D3DERR_INVALIDCALL for the same index: the light was silently dropped and no caller could tell.
+	if (idx >= 65536u) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	if (m_recordingSb) {
 		if (idx < 8u) {
 			m_recordingSb->Snap().lights[idx] = *light;
 			m_recordingSb->Snap().lightMask  |= static_cast<uint8_t>(1u << idx);
+		} else if (idx < 65536u) {
+			auto &entry = m_recordingSb->Snap().Far(idx);
+			entry.light = *light;
+			entry.hasLight = true;
 		}
 		return D3D_OK;
 	}
@@ -501,12 +547,17 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetLight(DWORD idx, D3DLIGHT9 *ligh
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::LightEnable(DWORD idx, BOOL enable)
 {
+	if (idx >= 65536u) return D3DERR_INVALIDCALL; // Same dropped-index asymmetry as SetLight.
 	ApiLockGuard lock(&m_apiLock);
 	const bool en = (enable != FALSE);
 	if (m_recordingSb) {
 		if (idx < 8u) {
 			m_recordingSb->Snap().lightEn[idx] = en;
 			m_recordingSb->Snap().lightEnMask |= static_cast<uint8_t>(1u << idx);
+		} else if (idx < 65536u) {
+			auto &entry = m_recordingSb->Snap().Far(idx);
+			entry.enabled = en;
+			entry.hasEnable = true;
 		}
 		return D3D_OK;
 	}
@@ -524,10 +575,38 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetLightEnable(DWORD idx, BOOL *ena
 	return D3D_OK;
 }
 
+HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetClipPlane(DWORD idx, CONST float *plane)
+{
+	if (!plane || !IsValidClipPlaneIndex(idx)) return D3DERR_INVALIDCALL;
+	ApiLockGuard lock(&m_apiLock);
+	memcpy(m_clipPlanes[idx], plane, sizeof(m_clipPlanes[idx]));
+	// The plane is kept so GetClipPlane can return it, but nothing clips against it: the D3D11 path has no
+	// user clip planes (the no-parent-adapter caps report MaxUserClipPlanes 0 to say so).
+	D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetClipPlane);
+	return D3D_OK;
+}
+
+HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetClipPlane(DWORD idx, float *plane)
+{
+	if (!plane || !IsValidClipPlaneIndex(idx)) return D3DERR_INVALIDCALL;
+	ApiLockGuard lock(&m_apiLock);
+	memcpy(plane, m_clipPlanes[idx], sizeof(m_clipPlanes[idx]));
+	return D3D_OK;
+}
+
+HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetCurrentTexturePalette(UINT *n)
+{
+	// Answered D3D_OK without writing anything when the out pointer was NULL. GetDeviceCaps advertises no
+	// palette support at all (TextureCaps has no palette bit), so the "0" a caller could read was invented.
+	if (!n) return D3DERR_INVALIDCALL;
+	*n = 0u;
+	return D3D_OK;
+}
+
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetRenderState(D3DRENDERSTATETYPE state, DWORD val)
 {
 	const uint32_t s = static_cast<uint32_t>(state);
-	if (s >= 256u) return D3D_OK;
+	if (!IsValidRenderStateSlot(s)) return D3DERR_INVALIDCALL; // D3D9 refuses an unknown state, it does not ignore it
 	ApiLockGuard lock(&m_apiLock);
 	if (m_recordingSb) {
 		m_recordingSb->Snap().rs[s] = val;
@@ -535,7 +614,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetRenderState(D3DRENDERSTATETYPE s
 		return D3D_OK;
 	}
 	if (m_rs[s] == val) return D3D_OK;
-	if (state == D3DRS_FOGCOLOR || state == D3DRS_FOGSTART || state == D3DRS_FOGEND)
+	if (state == D3DRS_FOGCOLOR || state == D3DRS_FOGSTART || state == D3DRS_FOGEND ||
+	    state == D3DRS_FOGTABLEMODE || state == D3DRS_FOGVERTEXMODE || state == D3DRS_FOGDENSITY)
 		FlushRetainedIfPending();
 	else if (state == D3DRS_AMBIENT)
 		FlushRetainedIfLit();
@@ -549,8 +629,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetRenderState(D3DRENDERSTATETYPE s
 {
 	if (!val) return D3DERR_INVALIDCALL;
 	const uint32_t s = static_cast<uint32_t>(state);
+	if (!IsValidRenderStateSlot(s)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
-	*val = (s < 256u) ? m_rs[s] : 0u;
+	*val = m_rs[s];
 	return D3D_OK;
 }
 
@@ -561,7 +642,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetTexture(DWORD stage, IDirect3DBa
 		m_resolvedTex = tex;
 		return D3D_OK;
 	}
-	if (stage >= kSamplerCount) return D3D_OK;
+	if (stage >= kSamplerCount) return D3DERR_INVALIDCALL; // past every recorded stage: D3D9 reports it
 	ApiLockGuard lock(&m_apiLock);
 	if (m_recordingSb) {
 		auto &sn = m_recordingSb->Snap();
@@ -599,8 +680,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetTexture(DWORD stage, IDirect3DBa
 {
 	stage = SamplerSlot(stage);
 	if (!pp) return D3DERR_INVALIDCALL;
+	if (stage >= kSamplerCount) return D3DERR_INVALIDCALL; // OK + nullptr would look like "no texture bound"
 	ApiLockGuard lock(&m_apiLock);
-	*pp = (stage < kSamplerCount) ? m_tex[stage] : nullptr;
+	*pp = m_tex[stage];
 	if (*pp) (*pp)->AddRef();
 	return D3D_OK;
 }
@@ -608,7 +690,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetTexture(DWORD stage, IDirect3DBa
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetTextureStageState(DWORD stage, D3DTEXTURESTAGESTATETYPE type, DWORD val)
 {
 	const uint32_t t = static_cast<uint32_t>(type);
-	if (stage >= 4u || t >= 33u) return D3D_OK;
+	if (!IsValidTextureStageStateSlot(stage, t, kTextureBlendStages)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	if (m_recordingSb) {
 		m_recordingSb->Snap().tss[stage][t] = val;
@@ -626,8 +708,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetTextureStageState(DWORD stage, D
 {
 	if (!val) return D3DERR_INVALIDCALL;
 	const uint32_t t = static_cast<uint32_t>(type);
+	if (!IsValidTextureStageStateSlot(stage, t, kTextureBlendStages)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
-	*val = (stage < 4u && t < 33u) ? m_tss[stage][t] : 0u;
+	*val = m_tss[stage][t];
 	return D3D_OK;
 }
 
@@ -635,7 +718,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetSamplerState(DWORD stage, D3DSAM
 {
 	stage = SamplerSlot(stage);
 	const uint32_t t = static_cast<uint32_t>(type);
-	if (stage >= kSamplerCount || t >= 16u) return D3D_OK;
+	if (!IsValidSamplerStateSlot(stage, t, kSamplerCount)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	if (m_recordingSb) {
 		m_recordingSb->Snap().smp[stage][t] = val;
@@ -654,14 +737,16 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetSamplerState(DWORD stage, D3DSAM
 	stage = SamplerSlot(stage);
 	if (!val) return D3DERR_INVALIDCALL;
 	const uint32_t t = static_cast<uint32_t>(type);
+	if (!IsValidSamplerStateSlot(stage, t, kSamplerCount)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
-	*val = (stage < kSamplerCount && t < 16u) ? m_smp[stage][t] : 0u;
+	*val = m_smp[stage][t];
 	return D3D_OK;
 }
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetScissorRect(CONST RECT *rc)
 {
 	if (!rc) return D3DERR_INVALIDCALL;
+	if (!IsValidScissorRect(rc->left, rc->top, rc->right, rc->bottom)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	if (m_recordingSb) {
 		m_recordingSb->Snap().scissor    = *rc;
@@ -725,6 +810,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetFVF(DWORD fvf)
 {
 	// Per D3D9 spec (relied upon by ID3DXSprite/SAMPFUNCS/ImGui), SetFVF(0) is a no-op.
 	if (fvf == 0) return D3D_OK;
+	// A non-zero FVF with no position bits has nothing to build a declaration from: BuildFvfDeclElements
+	// used to invent a POSITION float3 for it, so the first 12 bytes of every vertex became the position.
+	if (!IsValidFvf(fvf)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	D11VertexDecl9 *d = GetOrCreateFvfDecl(fvf);
 	if (m_recordingSb) {
@@ -821,9 +909,10 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetPixelShader(IDirect3DPixelShader
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetVertexShaderConstantF(UINT startReg, CONST float *data, UINT vec4Cnt)
 {
-	if (!data || vec4Cnt == 0 || startReg >= 256u) return D3D_OK;
+	if (!data || vec4Cnt == 0) return D3D_OK;
+	if (!IsValidShaderConstStart(startReg)) return D3DERR_INVALIDCALL; // D3D9 refuses a register past the file
 	ApiLockGuard lock(&m_apiLock);
-	const uint32_t cnt   = (std::min)(vec4Cnt, 256u - startReg);
+	const uint32_t cnt   = ShaderConstSpan(startReg, vec4Cnt);
 	const uint32_t bytes = cnt * 16u;
 	if (m_recordingSb) {
 		auto &sn = m_recordingSb->Snap();
@@ -843,17 +932,18 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetVertexShaderConstantF(UINT start
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetVertexShaderConstantF(UINT startReg, float *data, UINT vec4Cnt)
 {
-	if (!data || vec4Cnt == 0 || startReg >= 256u) return D3DERR_INVALIDCALL;
+	if (!data || !ShaderConstRangeFits(startReg, vec4Cnt)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
-	memcpy(data, &m_vsConstF[startReg * 4u], (std::min)(vec4Cnt, 256u - startReg) * 16u);
+	memcpy(data, &m_vsConstF[startReg * 4u], ShaderConstSpan(startReg, vec4Cnt) * 16u);
 	return D3D_OK;
 }
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetPixelShaderConstantF(UINT startReg, CONST float *data, UINT vec4Cnt)
 {
-	if (!data || vec4Cnt == 0 || startReg >= 256u) return D3D_OK;
+	if (!data || vec4Cnt == 0) return D3D_OK;
+	if (!IsValidShaderConstStart(startReg)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
-	const uint32_t cnt = (std::min)(vec4Cnt, 256u - startReg), bytes = cnt * 16u;
+	const uint32_t cnt = ShaderConstSpan(startReg, vec4Cnt), bytes = cnt * 16u;
 	if (m_recordingSb) {
 		auto &sn = m_recordingSb->Snap();
 		memcpy(&sn.psConstF[startReg * 4u], data, bytes);
@@ -900,15 +990,41 @@ void ProxyD3D11Device9::FlushDirtyShaderConsts()
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetPixelShaderConstantF(UINT startReg, float *data, UINT vec4Cnt)
 {
-	if (!data || vec4Cnt == 0 || startReg >= 256u) return D3DERR_INVALIDCALL;
+	if (!data || !ShaderConstRangeFits(startReg, vec4Cnt)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
-	memcpy(data, &m_psConstF[startReg * 4u], (std::min)(vec4Cnt, 256u - startReg) * 16u);
+	memcpy(data, &m_psConstF[startReg * 4u], ShaderConstSpan(startReg, vec4Cnt) * 16u);
+	return D3D_OK;
+}
+
+HRESULT ProxyD3D11Device9::SetShaderConstI(bool isPs, UINT start, const int *data, UINT count)
+{
+	if (!data) return D3DERR_INVALIDCALL;
+	if (count == 0u || start >= 16u) return D3D_OK;
+	ApiLockGuard lock(&m_apiLock);
+	const uint32_t cnt = (std::min)(count, 16u - start), bytes = cnt * 16u;
+	if (m_recordingSb) {
+		auto &sn = m_recordingSb->Snap();
+		memcpy(&(isPs ? sn.psConstI : sn.vsConstI)[start * 4u], data, bytes);
+		uint16_t &mask = isPs ? sn.psConstIMask : sn.vsConstIMask;
+		mask = static_cast<uint16_t>(mask | (((1u << cnt) - 1u) << start));
+		return D3D_OK;
+	}
+	int *live = &(isPs ? m_psConstI : m_vsConstI)[start * 4u];
+	if (memcmp(live, data, bytes) == 0) return D3D_OK;
+	memcpy(live, data, bytes);
+	auto &cmd = Cmd();
+	const uint32_t off = cmd.AllocArena(data, bytes);
+	if (off != FrameCmdBuffer::kInvalidArenaOff)
+		cmd.Emit(isPs ? CmdOp::SetPSConstI : CmdOp::SetVSConstI, CmdSetConstF{ start, cnt, off });
+	else
+		m_needPodSync = true;
 	return D3D_OK;
 }
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetVertexShaderConstantB(UINT start, CONST BOOL *data, UINT count)
 {
-	if (!data || count == 0 || start >= 16u) return D3D_OK;
+	if (!data || count == 0) return D3D_OK;
+	if (!IsValidShaderConstBoolStart(start)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	const UINT cnt = (std::min)(count, 16u - start);
 	if (m_recordingSb) { auto &sn = m_recordingSb->Snap(); for (UINT i = 0; i < cnt; ++i) { const uint16_t b = static_cast<uint16_t>(1u << (start + i)); sn.vsConstBMask |= b; sn.vsConstB = data[i] ? (sn.vsConstB | b) : (sn.vsConstB & ~b); } return D3D_OK; }
@@ -930,7 +1046,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetVertexShaderConstantB(UINT start
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetPixelShaderConstantB(UINT start, CONST BOOL *data, UINT count)
 {
-	if (!data || count == 0 || start >= 16u) return D3D_OK;
+	if (!data || count == 0) return D3D_OK;
+	if (!IsValidShaderConstBoolStart(start)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	const UINT cnt = (std::min)(count, 16u - start);
 	if (m_recordingSb) { auto &sn = m_recordingSb->Snap(); for (UINT i = 0; i < cnt; ++i) { const uint16_t b = static_cast<uint16_t>(1u << (start + i)); sn.psConstBMask |= b; sn.psConstB = data[i] ? (sn.psConstB | b) : (sn.psConstB & ~b); } return D3D_OK; }
@@ -952,7 +1069,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetPixelShaderConstantB(UINT start,
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetStreamSource(UINT stream, IDirect3DVertexBuffer9 *vb, UINT off, UINT stride)
 {
-	if (stream >= 4u) return D3D_OK;
+	if (stream >= 4u) return D3DERR_INVALIDCALL; // MaxStreams is 4, and OK would hide the missing data.
 	ApiLockGuard lock(&m_apiLock);
 	auto *v = static_cast<D11VertexBuffer9 *>(vb);
 	if (m_recordingSb) {
@@ -988,6 +1105,37 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetStreamSource(UINT stream, IDirec
 	if (*pp) (*pp)->AddRef();
 	if (off) *off = m_vbOff[stream];
 	if (stride) *stride = m_vbStride[stream];
+	return D3D_OK;
+}
+
+HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetStreamSourceFreq(UINT stream, UINT divider)
+{
+	if (!IsValidStreamIndex(stream)) return D3DERR_INVALIDCALL;
+	const StreamFreqDecoded decoded = DecodeStreamFreq(divider);
+	if (!decoded.valid) return D3DERR_INVALIDCALL;
+	ApiLockGuard lock(&m_apiLock);
+	if (m_recordingSb) {
+		auto &sn = m_recordingSb->Snap();
+		sn.streamFreq[stream] = divider;
+		sn.streamFreqMask    |= static_cast<uint16_t>(1u << stream);
+		return D3D_OK;
+	}
+	if (StoredStreamFreqOrDefault(m_streamFreq[stream]) == divider) return D3D_OK;
+	// INDEXEDDATA and INSTANCEDATA are applied by D3D11Executor (Draw*Instanced + per-instance input slots);
+	// only bare per-vertex dividers (> 1) have no D3D11 equivalent and remain noted as ignored.
+	m_streamFreq[stream] = divider;
+	if (decoded.kind == StreamFreqKind::Plain && decoded.divider > kStreamFreqDefault)
+		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetStreamSourceFreq);
+	Cmd().Emit(CmdOp::SetStreamFreq, CmdSetStreamFreq{ stream, divider });
+	return D3D_OK;
+}
+
+HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetStreamSourceFreq(UINT stream, UINT *s)
+{
+	if (!s) return D3DERR_INVALIDCALL;
+	if (!IsValidStreamIndex(stream)) return D3DERR_INVALIDCALL;
+	ApiLockGuard lock(&m_apiLock);
+	*s = StoredStreamFreqOrDefault(m_streamFreq[stream]);
 	return D3D_OK;
 }
 

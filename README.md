@@ -7,7 +7,7 @@
 # ModernCore
 
 **Direct3D 11.1 GPU-driven renderer & decoupled sub-tick engine for GTA: San Andreas**  
-Built for **GTA:SA 1.0 US & SA-MP** (<!-- AUTO:version -->`ModernCore v1.4`<!-- /AUTO:version -->, by Softik Inquisitor)
+Built for **GTA:SA 1.0 US & SA-MP** (<!-- AUTO:version -->`ModernCore v1.5`<!-- /AUTO:version -->, by Softik Inquisitor)
 
 [![Telegram](https://img.shields.io/badge/Telegram-@softik__inquisitor-26A5E4?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/softik_inquisitor)
 [![YouTube](https://img.shields.io/badge/YouTube-@softikq-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/@softikq)
@@ -45,7 +45,7 @@ Built for **GTA:SA 1.0 US & SA-MP** (<!-- AUTO:version -->`ModernCore v1.4`<!-- 
 
 GTA: San Andreas is a 2004 single-threaded DirectX 9 game. On a modern PC in crowded areas or big PvP fights, your GPU sits at 10-15% usage while one CPU core chokes on 2,000 draw calls per frame, old DX9 driver emulation, and PS2-era CPU occlusion. Even if you somehow push 300+ FPS, physics, swimming, and car braking break because game logic is hardcoded to 1 frame = 1 tick.
 
-**ModernCore** is a standalone x86 `.asi` plugin (<!-- AUTO:lines -->86,611 lines<!-- /AUTO:lines --> of C++20 and HLSL) for **GTA:SA 1.0 US and SA-MP** that moves the entire game onto Direct3D 11.1, splits simulation from rendering, and moves world batching and occlusion onto the GPU.
+**ModernCore** is a standalone x86 `.asi` plugin (<!-- AUTO:lines -->100,213 lines<!-- /AUTO:lines --> of C++20 and HLSL) for **GTA:SA 1.0 US and SA-MP** that moves the entire game onto Direct3D 11.1, splits simulation from rendering, and moves world batching and occlusion onto the GPU.
 
 No texture downscaling, no deleted map objects, and **no frame generation**. Every frame at 1500-3000+ FPS is a real 3D frame rendered with live 1000 Hz mouse input and GPU-interpolated vehicles, wheels, peds, and particles.
 
@@ -73,6 +73,20 @@ Intercepts `Direct3DCreate9` at startup and runs GTA:SA, RenderWare, SA-MP, ImGu
 - Renders directly to the swapchain backbuffer whenever possible (no redundant fullscreen copies).
 - On-the-fly D3D9 SM 1.x/2.0/3.0 shader transpiler to HLSL/DXBC with disk caching (keeps custom shaders and fixed-function fog working).
 
+Texture and surface limits are enforced before the resource is created, not after:
+
+> [!NOTE]
+> `GetDeviceCaps` reports `MaxTextureWidth/Height = 16384`, the native D3D11 FL11 limit. A request above it gets
+> `D3DERR_INVALIDCALL`, exactly like real D3D9, plus one log line
+> (`CreateTexture refused: 20000x20000 is past the advertised 16384x16384 caps`). Such a request used to be
+> accepted and fail later, while sizing the surface's CPU mirror.
+
+> [!TIP]
+> The size arithmetic is checked as well: `pitch * height` is computed in 64 bits, so `65536x65540` no longer
+> wraps to 1 MB, and a vertex/index buffer length of `0xFFFFFFF1` or more answers `D3DERR_OUTOFVIDEOMEMORY`
+> instead of rounding to zero. If a mod asks for a texture past the limit, the log says
+> `... past the advertised 16384x16384 caps` - that is a refusal by spec, not a crash.
+
 ### Decoupled loop & GPU sub-tick motion
 Works like Minecraft or CS2:
 - **Sim thread (30-100 Hz, configurable):** runs GTA physics, cars, swimming, animations, and SA-MP networking at the rate the 2004 engine expects. Nothing breaks.
@@ -82,7 +96,7 @@ Works like Minecraft or CS2:
 ### 1000 Hz RawInput & +C (`SubtickEngine`)
 - Passive RawInput thread reads mouse movement straight from the hardware sensor at 1000-8000 Hz without fighting `dinput8` or other plugins.
 - Reworked `mode 4 <-> mode 53` aim transition math keeps live camera vs bullet impact within ~1-2 cm at 30 m.
-- Optional high-Hz +C subtick mode (`/mc cbug 100..1000`) and adaptive GPU queue pacing so the crosshair never feels floaty on GPU-bound setups.
+- Optional high-Hz +C subtick mode (`/mc cbug 20..1000`) and adaptive GPU queue pacing so the crosshair never feels floaty on GPU-bound setups.
 
 ### GPU-driven retained renderer & Hi-Z occlusion
 - **Super-Bucket Mega-Draw:** captures buildings, vehicles, skinned peds, and Im3D effects (water, shadows, coronas) straight from RenderWare hooks into a unified GPU Mega-Buffer and `Texture2DArray` pool. Turns ~2,000 draw calls into a couple dozen GPU batches.
@@ -116,7 +130,7 @@ On supported clients, change `/mc` in the **Chat command** field next to the men
 | `/mc` | Print command list in chat |
 | `/mc fps <0 \| 10-10000>` | Render FPS limit (`0` = uncapped) |
 | `/mc tick <0 \| 20-1000>` | World sim tickrate (`100` default, `60-100` for PvP, `0` = classic 1:1) |
-| `/mc cbug <0 \| 100-1000>` | High-Hz +C input ticks on foot with a gun (`0` = off) |
+| `/mc cbug <0 \| 20-1000>` | Alias of `/mc pedtick`: tick rate of the local player for on-foot `+C` input and car physics (`0` = off, the local player follows SimHz) |
 | `/mc ao <0 \| 1 \| 2>` | Built-in DX11 Ambient Occlusion (`0` off, `1` med, `2` high) |
 | `/mc cam [0 \| 1]` | Toggle 0 ms RawInput camera + GPU motion interpolation |
 | `/mc fse [0 \| 1]` | Toggle Exclusive Fullscreen |
@@ -125,7 +139,34 @@ On supported clients, change `/mc` in the **Chat command** field next to the men
 | `/mc debug [sec] [note]` | Record debug telemetry and upload report |
 | `/mc reset` | Reset config to defaults |
 
+### GPU pacing (`GpuPace`)
+
+The render thread keeps only a few frames in flight by waiting on a GPU fence. That is what keeps a GPU-bound machine smooth — and on a fast GPU it can cost more than the frames it gates.
+
+| `ModernCore.ini` key | Values | Effect |
+| :--- | :---: | :--- |
+| `GpuPace` | `1` (default) / `0` | `1` = wait for the GPU fence: shallow queue, low input latency. `0` = never wait: uncapped FPS, roughly 1-2 frames more input latency. |
+
+> [!WARNING]
+> `GpuPace=0` is a measurement switch, not a free FPS button. On an RTX 2060 SUPER at 1080p the fence wait was **67% of every frame** (`paceWait` 1.72 ms of 2.58 ms) while the GPU itself was busy 0.81 ms, so disabling it tripled the frame rate — but on a GPU-bound card or a present-bound laptop it can bring back the 13-19 ms hitches the pacing exists to prevent. A/B it on your own machine with the FPS overlay and keep whichever feels smoother.
+
+> [!NOTE]
+> Nightly builds from 25.12.2026 log the pacing state on every full-log `FRAME` line, so a bug report shows which branch was taken instead of leaving it to guesswork: `paceDepth=2 gpuBound=0`.
+
 ---
+
+### Telemetry and reports
+
+ModernCore sends data to the project's report server (`telemetry.3b3t.org`, port 8765, `/api/report`). The current connection is **plain HTTP, not encrypted**.
+
+Setting `Telemetry` in `[ModernCore]` (`ModernCore.ini`) controls automatic sending. The default on `main` is `Telemetry=1`.
+
+- **Automatic reports** (`Telemetry=1`): crash logs, performance (hitch) reports, and background diagnostics.
+- **Anonymous FPS and hardware ping**: about 60 seconds after gameplay starts, then every 10 minutes while the game window is focused.
+- **Manual reports** (`/mc debug`): sent whenever you run the command, even with `Telemetry=0`. They also include the description you type.
+- **Opt out**: `Telemetry=0` turns off automatic reports and pings.
+
+What a report can contain: the game and report kind, a hardware fingerprint (`system.json`), the list of loaded modules, `ModernCore.ini`, the plugin log (`ModernCore.log`), and a text diagnostic dump (`ModernCore_dump.log`) when one exists. Logs may include local file paths (such as your Windows user folder) and any note you type after `/mc debug`.
 
 ## Building
 
@@ -141,14 +182,14 @@ Built with `/W4 /WX /GR- /EHs-c-`.
 <!-- AUTO:tree -->
 ```text
 src/
-  core/  config, logging, boot sentinel, auto-degrade (L0-L5), SA-MP hooks, profiler  (58 files, 14,602 lines)
-  gfx/  D3D9Bridge, D3D11.1 executor, shader transpiler, Mega-Draw, Hi-Z, HBAO, HUD cache  (81 files, 42,140 lines)
-  input/  1000 Hz RawInput thread, camera orbit & aim transition math  (7 files, 2,699 lines)
-  retained/  RenderWare leaf capture (buildings, cars, skinned peds, Im3D, World2D anchors)  (35 files, 12,053 lines)
-  sim/  decoupled loop, subtick engine, SSE2 math, O(1) model hash, CPU optimizations  (37 files, 10,725 lines)
-  ui/  in-game F12 menu & D3D11 telemetry HUD  (10 files, 3,870 lines)
-  Total: 229 files, 86,611 lines
-  Tests: 149
+  core/  config, logging, boot sentinel, auto-degrade (L0-L5), SA-MP hooks, profiler  (83 files, 17,636 lines)
+  gfx/  D3D9Bridge, D3D11.1 executor, shader transpiler, Mega-Draw, Hi-Z, HBAO, HUD cache  (135 files, 50,106 lines)
+  input/  1000 Hz RawInput thread, camera orbit & aim transition math  (9 files, 2,875 lines)
+  retained/  RenderWare leaf capture (buildings, cars, skinned peds, Im3D, World2D anchors)  (41 files, 13,630 lines)
+  sim/  decoupled loop, subtick engine, SSE2 math, O(1) model hash, CPU optimizations  (44 files, 11,354 lines)
+  ui/  in-game F12 menu & D3D11 telemetry HUD  (10 files, 3,942 lines)
+  Total: 323 files, 100,213 lines
+  Tests: 276
 ```
 <!-- /AUTO:tree -->
 
@@ -171,6 +212,10 @@ No. No speedhack, no aimbot, no animation speedup. Character movement and physic
 **Found a bug or crash?**  
 Run `/mc debug 30` in-game and drop the report number or `ModernCore.log` in our [Discord server](https://discord.gg/a9tQ66UfpX).
 If the game closes before you can run the command, set `StartupDiagnostics=1` and `LogEnabled=1` under `[ModernCore]` in `ModernCore.ini`. Reproduce the problem and save `ModernCore.log` before restarting.
+For hitches and other hard cases, turn on `/mc log`, reproduce the problem, turn it off with `/mc log 0`, and send `ModernCore.log`. It appends every tick, frame, resource and window event to `ModernCore.log`; chat and typed keys are left out. Turn it on only while hunting a bug.
+
+> [!TIP]
+> **A bug report answers more than it used to.** In nightly builds from 25.12.2026 the log carries the numbers that used to need a debugger: a refused hook ends with `- disabled: <feature>` (which ModernCore feature another plugin's hook took down); `SLOW_READBACK` lines end with `phasesUs=`, eight values in microseconds (enqueue / queue / pre-exec / exec / prepare / copy / map / finish), so an 18 ms readback shows whether it was waiting or copying. The split is measured only during `/mc debug rage`; otherwise it reads `phasesUs=n/a`. `SIM_GPU_IO` lines carry `burstTop=` / `burstKinds=` when a frame spike or long gap is logged (whether a load-screen burst is 2041 copies of one texture or 2041 different ones); `FRAME` lines carry `paceDepth=` / `gpuBound=` while full logging (`/mc log`) is on.
 
 ---
 

@@ -3,6 +3,7 @@
 // What the render thread does after a failure outside of a frame's commands (those are handled by the executor).
 #include "d3d11_presenter.h"
 #include "render_fault.h"
+#include "../core/thread_name.h"
 
 #include "../core/log.h"
 #include "../core/sentinel.h"
@@ -31,9 +32,12 @@ void D3D11Presenter::OnRenderThreadCrash(DWORD exCode)
 	}
 	m_syncFn = nullptr;
 	m_syncUser = nullptr;
+	m_queuedVisible.store(0, std::memory_order_release);
+	m_awaitingPendingVs.store(false, std::memory_order_release);
 	ReleaseSRWLockExclusive(&m_queueLock);
 	if (m_evSyncDone)   SetEvent(m_evSyncDone);
 	if (m_evMainPaused) SetEvent(m_evMainPaused);
+	if (m_evQueuePop)   SetEvent(m_evQueuePop);
 	SentinelOnTdr();
 }
 
@@ -80,6 +84,7 @@ bool D3D11Presenter::ResumeAfterFault(const RenderFault &fault)
 
 DWORD WINAPI D3D11Presenter::ThreadEntry(LPVOID param)
 {
+	mc::NameThread("ModernCore:Render");
 	auto *self = static_cast<D3D11Presenter *>(param);
 	RenderFault fault;
 	for (;;) {

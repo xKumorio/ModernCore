@@ -1,9 +1,11 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #pragma once
 
+#include "camera_diag_mode.h"
 #include <algorithm>
 #include <atomic>
 #include <d3d9.h>
+#include "camera_pose_delay.h"
 #include <math.h>
 #include <stdint.h>
 
@@ -80,6 +82,69 @@ inline void InterpolateCameraTarget(int16_t mode, const float prev[3], const flo
 	u = CameraTargetCarry(mode, u);
 	for (int i = 0; i < 3; ++i)
 		out[i] = curr[i] + (prev[i] - curr[i]) * u;
+}
+
+// Large aircraft (AT-400, Andromada, custom jets in far V zoom) and drive-by cameras (55/65) can orbit past 40 m.
+// Rejecting those as rej=3 froze SubCam while LocalLivePose kept interpolating, teleporting the vehicle relative to camera.
+inline constexpr float MaxSubtickCameraArmSq(int16_t mode) noexcept
+{
+	return (mode == 3 || mode == 15 || mode == 18 || mode == 22 || mode == 55 || mode == 65) ? 6400.0f : 1600.0f;
+}
+
+inline int64_t UpdatePreRenderGapEmaQpc(int64_t emaQpc, int64_t dtQpc, int64_t nomPer)
+{
+	const int64_t gapCl = (std::clamp)(dtQpc, nomPer, nomPer * 4LL);
+	if (emaQpc <= 0) return gapCl;
+	// Decay quickly (1:1) only when recovering from a CPU spike (> 2x nominal period);
+	// keep symmetric 3:1 EMA during normal mixed cadence (e.g. 60 Hz Sim / 100 Hz PedTick)
+	// so alternating 10 ms / 16.7 ms gaps do not bias downward and clamp at alpha = 1.0 (#429).
+	if (gapCl < emaQpc && emaQpc > nomPer * 2LL) return (emaQpc + gapCl) / 2LL;
+	return (emaQpc * 3LL + gapCl) / 4LL;
+}
+
+inline int64_t ResolveSubtickPlaybackPeriodQpc(int64_t usePer, int64_t nomPer, int64_t onTargetHi,
+                                               int64_t realDt, int64_t spanQpc, int64_t preRenderGapEmaQpc,
+                                               bool preRender, bool lastSubWasPreRender, bool seededEntry,
+                                               int64_t gameGapEmaQpc = 0, bool lastBeforeSim = false,
+                                               int64_t maxValidDt = 0)
+{
+	// Back-to-back 0-subtick PreRender->PreRender cycles (e.g. every 3rd frame at SimHz=60 / effPedHz=100)
+	// carry a full render-interval step (realDt > onTargetHi): play spanQpc at 1.00x instead of dividing
+	// by 1.15 into 13.9/14.8 ms, which froze vehicle, ped, and camera at alpha=1.0 (#429).
+	// Similarly, when Game+List takes longer than nomPer (gameGapEmaQpc > onTargetHi, e.g. SimHz=60 / PedTick=200
+	// with Game+List=5.4..8.3ms), extend the final subtick before origIdle() to cover gameGapEmaQpc (capped at
+	// 2x span so velocity never drops below 0.50x) and keep spanQpc at 1.00x so running motion never hits alpha=1.0 (#429).
+	if (!preRender && lastBeforeSim && gameGapEmaQpc > usePer) {
+		const int64_t maxSpanStretch = (std::max)(spanQpc, nomPer) * 2LL;
+		int64_t gapTarget = (std::min)(gameGapEmaQpc, maxSpanStretch);
+		if (maxValidDt > 0 && gapTarget > maxValidDt) gapTarget = maxValidDt;
+		if (gapTarget > usePer) usePer = gapTarget;
+	}
+	const bool cpuBoundCycle = seededEntry ||
+		(!preRender && (realDt > onTargetHi || (lastBeforeSim && gameGapEmaQpc > onTargetHi))) ||
+		(preRender && (realDt > onTargetHi || (!lastSubWasPreRender && preRenderGapEmaQpc > onTargetHi)));
+	if (cpuBoundCycle) {
+		if (spanQpc > usePer) usePer = spanQpc;
+	} else if (usePer != nomPer || spanQpc > onTargetHi) {
+		const int64_t minP = static_cast<int64_t>(static_cast<double>(spanQpc) / 1.15);
+		if (minP > usePer) usePer = minP;
+	}
+	return usePer;
+}
+
+// Guards initial pitch seed against mods like sensfix.asi that lower accelH for aiming (e.g. m53)
+// without lowering accelV (#442/#477435: 4.0*accelV = +0.002520 vs -2.5*accelH = -0.000281 -> 9x pitch kick).
+inline float ComputeSeedScalePitch(int16_t mode, float mulYaw, float mulPitch,
+                                   float accelH, float useV, float ySign, float empGain) noexcept
+{
+	const float yawMag = fabsf(mulYaw * accelH);
+	float pitMag = fabsf(mulPitch * useV);
+	const bool aimMode = (mode == 53 || mode == 55 || mode == 65 || mode == 7 || mode == 8 ||
+	                      mode == 16 || mode == 34 || mode == 45 || mode == 46 || mode == 51);
+	if (aimMode && yawMag > 1e-7f && pitMag > yawMag * 1.8f)
+		pitMag = yawMag;
+	const float pitchSign = (mulPitch < 0.0f) ? -1.0f : 1.0f;
+	return pitchSign * ySign * pitMag * empGain;
 }
 
 // Pure next-tick GTA:SA CCamera::Process transition cosine weight (pitch) & projected horizontal lever-arm ratio (yaw).
@@ -191,7 +256,7 @@ public:
 	// [SimThread] Called once per Sim tick when the frame's View/Proj matrices are sealed.
 	void PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &simProj, uint64_t frameId, int64_t simPeriodQpc, const void *snappedVehicle, int64_t tickQpc);
 	// [SimThread] Called after each subtick (or post-CGame::Process pre-render) so camera orientation & transition gain stay <2ms fresh!
-	void PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender = false);
+	void PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender = false, bool lastBeforeSim = false);
 
 	// [RenderThread] Computes zero-lag live View matrix, sub-tick alpha [0..1], FOV proj scale & radar delta yaw.
 	bool BuildLiveView(D3DMATRIX &outView, float &outSubTickAlpha, float &outProjScale, float &outRadarDYaw,
@@ -209,6 +274,8 @@ public:
 	bool    LastSimSnapped() const { return m_prevSnap.snapped; }
 	int64_t LastSubPublishQpc() const { return m_subLast.valid ? m_subLast.publishQpc : 0; }
 	int64_t LastSubPeriodQpc() const { return m_subLast.valid ? m_subLast.periodQpc : 0; }
+	int64_t LastSubAcceptedPublishQpc() const { return m_subCam.valid ? m_subCam.publishQpc : 0; }
+	int64_t LastSubAcceptedPeriodQpc() const { return m_subCam.valid ? m_subCam.periodQpc : 0; }
 	bool    LastSubSnapped() const { return m_subLast.valid && m_subLast.snapped; }
 
 	// [SimThread] Hook callback immediately after CPad::UpdateMouse drains DirectInput8.
@@ -260,7 +327,7 @@ public:
 private:
 	Camera1000Hz() = default;
 
-	static constexpr uint32_t kRingSlots  = 4u;
+	static constexpr uint32_t kRingSlots  = 8u; // Matches D3D11Presenter::kNumSlots=8 (prevents ring aliasing & useSub drops on ExecSlow bursts)
 	static constexpr uint32_t kMaxCamMode = 80u;
 
 	struct CalibAxisTrack {
@@ -384,6 +451,7 @@ private:
 	int16_t               m_prevMode        = -1;
 	bool                  m_prevInTransition = false;
 	bool                  m_lastAllowed     = false;
+	CameraDiagModeTracker m_diagMode;
 	bool                  m_lastTickRotated = false;
 	std::atomic<bool>     m_uiCursorActive{ false };
 	std::atomic<bool>     m_padMouseBlocked{ false };
@@ -403,6 +471,7 @@ private:
 	bool                  m_subSeededFromSim      = false;
 	uint32_t              m_subPrevTimeMs         = 0;
 	int64_t               m_preRenderGapEmaQpc    = 0;
+	int64_t               m_gameGapEmaQpc         = 0;
 	int64_t               m_qpcFreq               = 10000000LL;
 	bool                  m_frameHasMotion  = false;
 	bool                  m_hasBaseRaw      = false;

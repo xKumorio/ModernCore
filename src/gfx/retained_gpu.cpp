@@ -17,7 +17,8 @@
 namespace mc::gfx {
 
 bool RetainedGpuRenderer::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, bool isVirtualGpu,
-                               bool isLowEndIgpu, bool compactTexPool)
+                               bool isLowEndIgpu, bool compactTexPool, uint32_t adapterVramMb,
+                               bool isDiscreteGpu)
 {
 	m_dev = dev; m_ctx = ctx;
 	if (!m_dev || !m_ctx || !m_shaders.Init(m_dev)) return false;
@@ -27,23 +28,25 @@ bool RetainedGpuRenderer::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, bool
 	m_useDefaultSrvRing = isVirtualGpu || !m_mapNoOverwriteSrv;
 	m_sharedRing        = m_useDefaultSrvRing && m_mapUploads && m_mapNoOverwriteSrv;
 	m_updateUploads     = m_useDefaultSrvRing && !m_sharedRing;
-	m_ringCount         = m_useDefaultSrvRing ? 4u : kRingCount;
 	m_isLowEndIgpu      = isLowEndIgpu;
+	m_vramBudget        = ComputeRetainedVramBudget(m_useDefaultSrvRing, isDiscreteGpu, isLowEndIgpu,
+	                                                compactTexPool, adapterVramMb);
+	m_ringCount         = m_vramBudget.ringCount;
 	if (isVirtualGpu || isLowEndIgpu) m_anisoTier = 0u;
-	// Use compact Texture2DArray buckets on Intel/low-VRAM iGPUs (including 128 MB Iris Xe/UHD) to prevent 0x887A0020 TDR & 60ms AllocBucket spikes.
-	m_texPool.Init(m_dev, m_ctx, isVirtualGpu || isLowEndIgpu || compactTexPool);
+	m_texPool.Init(m_dev, m_ctx, m_vramBudget.compactTexPool,
+	               m_vramBudget.texPoolMaxBytes, m_vramBudget.texPoolMaxBuckets);
 
-	// Default-pool Mega-VB (32 MB) + Mega-IB (16 MB): zero persistent CPU VA.
+	// Default-pool Mega-VB + Mega-IB: zero persistent CPU VA, scaled to adapter VRAM tier.
 	// BindFlags + ALLOW_RAW_VIEWS enable ByteAddressBuffer vertex/index pulling for GPU Super-Bucket Mega-Draw.
 	D3D11_BUFFER_DESC vbd{};
-	vbd.ByteWidth = kMegaVbMaxVerts * sizeof(CanonicalRigidVertex);
+	vbd.ByteWidth = m_vramBudget.megaVbVerts * sizeof(CanonicalRigidVertex);
 	vbd.Usage     = D3D11_USAGE_DEFAULT;
 	vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_SHADER_RESOURCE;
 	vbd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
 	if (FAILED(m_dev->CreateBuffer(&vbd, nullptr, &m_megaVb))) { Shutdown(); return false; }
 
 	D3D11_BUFFER_DESC ibd{};
-	ibd.ByteWidth = kMegaIbMaxIndices * sizeof(uint32_t);
+	ibd.ByteWidth = m_vramBudget.megaIbIndices * sizeof(uint32_t);
 	ibd.Usage     = D3D11_USAGE_DEFAULT;
 	ibd.BindFlags = D3D11_BIND_INDEX_BUFFER | D3D11_BIND_SHADER_RESOURCE;
 	ibd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
@@ -280,13 +283,13 @@ void RetainedGpuRenderer::Shutdown()
 
 void RetainedGpuRenderer::UploadMeshVerts(uint32_t baseVert, const CanonicalRigidVertex *verts, uint32_t vertCount)
 {
-	if (!m_megaVb || !m_ctx || !verts || vertCount == 0 || baseVert + vertCount > kMegaVbMaxVerts) return;
+	if (!m_megaVb || !m_ctx || !verts || vertCount == 0 || baseVert + vertCount > m_vramBudget.megaVbVerts) return;
 	StageCopyToDefaultBuf(m_megaVb, baseVert * sizeof(CanonicalRigidVertex), verts, vertCount * static_cast<uint32_t>(sizeof(CanonicalRigidVertex)));
 }
 
 void RetainedGpuRenderer::UploadMeshIndices(uint32_t startIdx, const uint32_t *indices, uint32_t indexCount)
 {
-	if (!m_megaIb || !m_ctx || !indices || indexCount == 0 || startIdx + indexCount > kMegaIbMaxIndices) return;
+	if (!m_megaIb || !m_ctx || !indices || indexCount == 0 || startIdx + indexCount > m_vramBudget.megaIbIndices) return;
 	StageCopyToDefaultBuf(m_megaIb, startIdx * sizeof(uint32_t), indices, indexCount * static_cast<uint32_t>(sizeof(uint32_t)));
 }
 

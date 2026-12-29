@@ -93,6 +93,7 @@ bool ReadLocalPedLiveBoneDeltaOnly(uint32_t, uint32_t, float[3], int64_t) { retu
 void BeginRtLocalLivePoseFrame(int64_t, uint32_t) {}
 bool ReadLocalAttachLiveDeltas(uint32_t, LiveAttachBatch &, int64_t) { return false; }
 bool ReadLocalVehicleLiveDelta(uint32_t, uint32_t[kMaxLocalMotionSlots], uint32_t &, LiveRigidDelta &, int64_t) { return false; }
+bool ReadLocalTrailerLiveDelta(uint32_t, uint32_t *, uint32_t &, LiveRigidDelta &, int64_t) { return false; }
 } // namespace retained
 
 namespace gfx {
@@ -108,7 +109,7 @@ void TexArrayPool::SetMipGenPipeline(ID3D11VertexShader *, ID3D11PixelShader *, 
 
 // Minimal RetainedGpuRenderer harness that initializes the REAL motion delta GPU ring via InitMotionResources()
 // and delegates BeginFrame motion state so WARP tests exercise real VsFfp3D t7 passthrough motion!
-bool RetainedGpuRenderer::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, bool isVirtualGpu, bool, bool)
+bool RetainedGpuRenderer::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, bool isVirtualGpu, bool, bool, uint32_t, bool)
 {
 	m_dev = dev;
 	m_ctx = ctx;

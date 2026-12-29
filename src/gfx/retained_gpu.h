@@ -2,6 +2,7 @@
 #pragma once
 
 #include "retained_shaders.h"
+#include "retained_vram_budget.h"
 #include "world_lights.h"
 #include "../core/debug_skin.h"
 #include "tex_array_pool.h"
@@ -204,7 +205,8 @@ public:
 	static constexpr uint32_t kHiZMips             = 7u;
 	static constexpr uint32_t kMaxMotionEntities   = 4096u;
 	static constexpr uint32_t kFrameCbSlots        = 128u;
-	uint32_t FrameMaxDraws() const { return (m_useDefaultSrvRing || m_isLowEndIgpu) ? kFrameMaxDrawsVirt : kFrameMaxDraws; }
+	uint32_t FrameMaxDraws() const { return m_vramBudget.frameMaxDraws; }
+	const RetainedVramBudget &VramBudget() const { return m_vramBudget; }
 
 	struct CpuHiZSnapshot {
 		bool      valid       = false;
@@ -230,7 +232,8 @@ public:
 	// Measured with DXMT, 50 uploads in a frame of 1500 draws: 7.5-8.1 ms on the GPU, 4.0-4.5 ms when they are mapped.
 	void SetMapUploads(bool on) { m_mapUploads = on; }
 	bool Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, bool isVirtualGpu = false,
-	          bool isLowEndIgpu = false, bool compactTexPool = false);
+	          bool isLowEndIgpu = false, bool compactTexPool = false, uint32_t adapterVramMb = 0u,
+	          bool isDiscreteGpu = true);
 	void SetMipGenPipeline(ID3D11VertexShader *vs, ID3D11PixelShader *ps, ID3D11SamplerState *smp, ID3D11BlendState *bs, ID3D11DepthStencilState *ds, ID3D11RasterizerState *rs) { m_texPool.SetMipGenPipeline(vs, ps, smp, bs, ds, rs); }
 	void Shutdown();
 	void SetContext(ID3D11DeviceContext *ctx) { m_ctx = ctx; }
@@ -374,6 +377,7 @@ private:
 		uint16_t                  bucketId;
 		uint8_t                   cullMode;
 		uint8_t                   carShader;
+		uint8_t                   worldLit;
 		ID3D11ShaderResourceView *singleSrv;
 		ID3D11ShaderResourceView *envSrv;
 	};
@@ -389,6 +393,7 @@ private:
 		uint16_t                  bucketId;
 		uint8_t                   cullMode;
 		uint8_t                   carShader;
+		uint8_t                   worldLit;
 		ID3D11ShaderResourceView *singleSrv;
 		ID3D11ShaderResourceView *envSrv;
 		uint32_t                  mergedBase;
@@ -649,6 +654,7 @@ private:
 	ID3D11ShaderResourceView   *m_localPedDrawSrv         = nullptr;
 	std::vector<GpuDrawItem>    m_clLocalPedDraws;
 	uint32_t                    m_clLocalPedDrawCount     = 0u;
+	bool                        m_clLocalPedDrawsDirty    = false;
 	ID3D11Buffer               *m_motionBuf[kRingCount]   = {};
 	ID3D11ShaderResourceView   *m_motionSrv[kRingCount]   = {};
 	bool                       m_motionUseDefault[kRingCount] = {}; // [RenderThread]
@@ -687,9 +693,10 @@ private:
 	ID3D11Buffer               *m_im3dIb[kRingCount] = {};
 	uint32_t MergedSlot() const { return m_useDefaultSrvRing ? m_ringIdx : 0u; }
 	uint32_t Im3dSlot()   const { return m_ringIdx; }
-	uint32_t MaxMergedRefs() const { return m_useDefaultSrvRing ? (kMaxMergedRefs / 4u) : kMaxMergedRefs; }
-	uint32_t Im3DVbMaxVerts() const { return m_useDefaultSrvRing ? (kIm3DVbMaxVerts / 4u) : kIm3DVbMaxVerts; }
-	uint32_t Im3DIbMaxIndices() const { return m_useDefaultSrvRing ? (kIm3DIbMaxIndices / 4u) : kIm3DIbMaxIndices; }
+	uint32_t MaxMergedRefs() const { return m_vramBudget.maxMergedRefs; }
+	uint32_t Im3DVbMaxVerts() const { return m_vramBudget.im3dVbVerts; }
+	uint32_t Im3DIbMaxIndices() const { return m_vramBudget.im3dIbIndices; }
+	RetainedVramBudget          m_vramBudget{};
 	ID3D11BlendState           *m_bsAdditive   = nullptr; // SRCALPHA + ONE
 	ID3D11BlendState           *m_bsAddOne     = nullptr; // ONE + ONE
 	ID3D11BlendState           *m_bsNoColor    = nullptr; // ZERO + ONE (depth-only / no-op)

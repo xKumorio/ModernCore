@@ -60,4 +60,20 @@ private:
 	bool  m_hasHeading = false;
 };
 
+// Amazing Online's custom skinned ped & outfit pipeline (aggmain.asi + outfitfix.asi, #319/#528052)
+// gates skeleton/outfit updates on real-frustum visibility during CWorld::Process (wideOn == false).
+// Forcing off-screen or behind-camera peds and clump objects into the render list via ReplayFrustum
+// (nearShellR / guardSin) renders un-updated skinning hierarchies that stretch across the scene.
+// Buildings, rigid atomic props, and vehicles still use the full replay guard band.
+inline bool ShouldApplyWideReplayFrustum(bool hasAmazing, uint8_t entityType, uint8_t rwObjType) noexcept
+{
+	if (!hasAmazing)
+		return true;
+	if (entityType == 3u) // ENTITY_TYPE_PED
+		return false;
+	if (entityType == 4u && rwObjType == 2u) // ENTITY_TYPE_OBJECT + rpCLUMP (skinned outfits/accessories)
+		return false;
+	return true;
+}
+
 } // namespace mc::sim

@@ -1,11 +1,13 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "overlay_controller.h"
+#include "../core/version.h"
 #include "overlay_model.h"
 #include "../core/wine_env.h"
 #include "../sim/arizona_graphics.h"
 #include "../sim/subtick_policy.h"
 #include "../core/config.h"
 #include "../core/debug_session.h"
+#include "../core/full_log.h"
 #include "../core/log.h"
 #include "../core/samp_detect.h"
 #include "../core/telemetry.h"
@@ -31,7 +33,7 @@ void SendMcCommandList()
 {
 	char line[256]{};
 	if (g_cfg.language != 0u) {
-		SendSampChatInfo("{FF6EC7}=== ModernCore 1.4 beta Commands {CCCCCC}(tg @softik_inquisitor) {FF6EC7}===");
+		SendSampChatInfo("{FF6EC7}=== " MC_VERSION_TITLE " Commands {CCCCCC}(tg @softik_inquisitor) {FF6EC7}===");
 		_snprintf_s(line, sizeof(line), _TRUNCATE, "{FF6EC7}%s {CCCCCC}- open settings menu | {FF6EC7}/mc hud {CCCCCC}- toggle HUD | {FF6EC7}/mc lang {FFFFFF}[ru|en|zh] {CCCCCC}| {FF6EC7}/mc reset", g_cfg.hudToggleKeyName);
 		SendMcChatInfo(line);
 		SendMcChatInfo("{FF6EC7}/mc fps {FFFFFF}<0|10-10000> {CCCCCC}- FPS limit (0 = unlimited)");
@@ -43,9 +45,10 @@ void SendMcCommandList()
 		SendMcChatInfo("{FF6EC7}/mc keep {FFFFFF}<on|off> {CCCCCC}- do not redraw finished shadows and reflections between ticks");
 		SendMcChatInfo("{FF6EC7}/mc rescue {FFFFFF}<on|off|auto> {CCCCCC}- extra player & car tick after a slow one (auto = off under Wine)");
 		SendMcChatInfo("{FF6EC7}/mc debug {FFFFFF}[rage] [sec] [note] {CCCCCC}- save a report in ModernCore.log, rage adds frame history");
-		SendSampChatInfo("{FF6EC7}=== ModernCore 1.4 beta Commands {CCCCCC}(tg @softik_inquisitor) {FF6EC7}===");
+		SendMcChatInfo("{FF6EC7}/mc log {FFFFFF}[0|1] {CCCCCC}- append full tick/frame/resource trace to ModernCore.log (session only)");
+		SendSampChatInfo("{FF6EC7}=== " MC_VERSION_TITLE " Commands {CCCCCC}(tg @softik_inquisitor) {FF6EC7}===");
 	} else {
-		SendSampChatInfo("{FF6EC7}=== Команды ModernCore 1.4 beta {CCCCCC}(tg @softik_inquisitor) {FF6EC7}===");
+		SendSampChatInfo("{FF6EC7}=== Команды " MC_VERSION_TITLE " {CCCCCC}(tg @softik_inquisitor) {FF6EC7}===");
 		_snprintf_s(line, sizeof(line), _TRUNCATE, "{FF6EC7}%s {CCCCCC}- меню настроек | {FF6EC7}/mc hud {CCCCCC}- скрыть/показать HUD | {FF6EC7}/mc lang {FFFFFF}[ru|en|zh] {CCCCCC}| {FF6EC7}/mc reset", g_cfg.hudToggleKeyName);
 		SendMcChatInfo(line);
 		SendMcChatInfo("{FF6EC7}/mc fps {FFFFFF}<0|10-10000> {CCCCCC}- лимит FPS (0 = без лимита)");
@@ -57,7 +60,8 @@ void SendMcCommandList()
 		SendMcChatInfo("{FF6EC7}/mc keep {FFFFFF}<on|off> {CCCCCC}- не рисовать готовые тени и отражения заново между тиками");
 		SendMcChatInfo("{FF6EC7}/mc rescue {FFFFFF}<on|off|auto> {CCCCCC}- лишний такт персонажа/авто после медленного (auto = выкл в Wine)");
 		SendMcChatInfo("{FF6EC7}/mc debug {FFFFFF}[rage] [сек] [описание] {CCCCCC}- сохранить отчёт в ModernCore.log, rage добавит кадры");
-		SendSampChatInfo("{FF6EC7}=== Команды ModernCore 1.4 beta {CCCCCC}(tg @softik_inquisitor) {FF6EC7}===");
+		SendMcChatInfo("{FF6EC7}/mc log {FFFFFF}[0|1] {CCCCCC}- писать подробный лог тиков/кадров/ресурсов в ModernCore.log (на эту сессию)");
+		SendSampChatInfo("{FF6EC7}=== Команды " MC_VERSION_TITLE " {CCCCCC}(tg @softik_inquisitor) {FF6EC7}===");
 	}
 }
 
@@ -152,6 +156,19 @@ void __cdecl hkCmdMc(const char *arg)
 		_snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}0ms Camera + Sub-Tick Motion: {A8FFB0}%s {CCCCCC}(/mc cam)", g_cfg.cameraInterp ? "ON" : "OFF");
 		SendMcChatInfo(msg);
 		LogInfo("Overlay: user set CameraInterp=%d via /mc cam", g_cfg.cameraInterp ? 1 : 0);
+		return;
+	}
+	if (_strnicmp(arg, "log", 3) == 0 && (arg[3] == '\0' || arg[3] == ' ' || arg[3] == '\t')) {
+		const char *p = arg + 3;
+		while (*p == ' ' || *p == '\t') ++p;
+		if (!ParseToggle(p, g_cfg.fullLog)) {
+			SendMcChatInfo("-> ModernCore /mc log [0|1]");
+			return;
+		}
+		SyncFullLog();
+		char msg[200]{};
+		_snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Full log: {A8FFB0}%s {CCCCCC}(ModernCore.log, /mc log)", g_cfg.fullLog ? "ON" : "OFF");
+		SendMcChatInfo(msg);
 		return;
 	}
 	if (_stricmp(arg, "hud") == 0) {
@@ -323,6 +340,10 @@ void __cdecl hkCmdMc(const char *arg)
 		} else if (_stricmp(sub, "hiz") == 0) {
 			SetForSession(&Config::hiZCulling, !g_cfg.hiZCulling);
 			_snprintf_s(msg, sizeof(msg), _TRUNCATE, "-> MC A/B hiZCulling = %s (live)", g_cfg.hiZCulling ? "ON" : "OFF");
+		} else if (_stricmp(sub, "delay") == 0) {
+			// Like worldMips, this has no INI entry and needs no slot for a saved value.
+			g_cfg.cameraPoseDelay = !g_cfg.cameraPoseDelay;
+			_snprintf_s(msg, sizeof(msg), _TRUNCATE, "-> MC A/B cameraPoseDelay = %s (live, no interpolation lag when OFF)", g_cfg.cameraPoseDelay ? "ON" : "OFF");
 		} else if (_stricmp(sub, "mip") == 0) {
 			g_cfg.worldMips = !g_cfg.worldMips;
 			_snprintf_s(msg, sizeof(msg), _TRUNCATE, "-> MC A/B worldMips = %s (live)", g_cfg.worldMips ? "ON" : "OFF");
@@ -331,9 +352,10 @@ void __cdecl hkCmdMc(const char *arg)
 			_snprintf_s(msg, sizeof(msg), _TRUNCATE, "-> MC A/B worldTextGpu = %s (live)", g_cfg.worldTextGpu ? "ON" : "OFF");
 		} else {
 			_snprintf_s(msg, sizeof(msg), _TRUNCATE,
-			            "-> MC A/B: font=%d replay=%d cam=%d ret=%d hiz=%d wt=%d mip=%d | /mc ab <font|replay|cam|ret|skin|hiz|wt|mip>",
+			            "-> MC A/B: font=%d replay=%d cam=%d ret=%d hiz=%d wt=%d mip=%d delay=%d | /mc ab <font|replay|cam|ret|skin|hiz|wt|mip|delay>",
 			            g_cfg.fontAtlas ? 1 : 0, g_cfg.decoupledTick ? 1 : 0, g_cfg.cameraInterp ? 1 : 0,
-			            g_cfg.retainedStatic ? 1 : 0, g_cfg.hiZCulling ? 1 : 0, g_cfg.worldTextGpu ? 1 : 0, g_cfg.worldMips ? 1 : 0);
+			            g_cfg.retainedStatic ? 1 : 0, g_cfg.hiZCulling ? 1 : 0, g_cfg.worldTextGpu ? 1 : 0, g_cfg.worldMips ? 1 : 0,
+			            g_cfg.cameraPoseDelay ? 1 : 0);
 		}
 		SendMcChatInfo(msg);
 		LogInfo("%s", msg);

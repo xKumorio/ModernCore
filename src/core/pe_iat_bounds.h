@@ -23,6 +23,15 @@ inline bool PeRvaRangeValid(uint32_t imageSize, uint32_t rva, uint32_t len) noex
 	return len <= (imageSize - rva);
 }
 
+// Validate an array without forming rva + count * elemSize in wrapping uint32_t arithmetic.
+// A byte count that does not fit uint32_t cannot fit an image whose size is also uint32_t.
+inline bool PeRvaArrayRangeValid(uint32_t imageSize, uint32_t rva, uint32_t count, uint32_t elemSize) noexcept
+{
+	if (elemSize == 0u || count > 0xFFFFFFFFu / elemSize)
+		return false;
+	return PeRvaRangeValid(imageSize, rva, count * elemSize);
+}
+
 inline PeImportDirBounds ComputePeImportDirBounds(uint32_t imageSize, uint32_t dirRva, uint32_t dirSize,
                                                   uint32_t descSize = 20u) noexcept
 {

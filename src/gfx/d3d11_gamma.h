@@ -43,6 +43,22 @@ inline bool IsIdentityGammaRamp(const D3DGAMMARAMP &ramp) noexcept
 	return true;
 }
 
+inline bool IsDegenerateGammaRamp(const D3DGAMMARAMP &ramp) noexcept
+{
+	// Match Windows WDDM/GDI/DXGI safety rejection: refuse all-zero / collapsed-black / flat-constant ramps
+	// (e.g. uninitialized g_SavedGamma/g_CurrentGamma passed on Alt+Tab WM_ACTIVATEAPP, #437) so PsBlitGamma
+	// never blanks the swapchain when native D3D9 / IDXGIOutput::SetGammaControl would reject the ramp.
+	auto channelDegenerate = [](const WORD ch[256]) noexcept -> bool {
+		WORD lo = 65535u, hi = 0u;
+		for (uint32_t i = 0u; i < 256u; ++i) {
+			if (ch[i] < lo) lo = ch[i];
+			if (ch[i] > hi) hi = ch[i];
+		}
+		return hi < 4096u || static_cast<uint32_t>(hi - lo) < 4096u;
+	};
+	return channelDegenerate(ramp.red) || channelDegenerate(ramp.green) || channelDegenerate(ramp.blue);
+}
+
 inline void PackGammaLutRgba16(const D3DGAMMARAMP &ramp, uint16_t outRgba[256 * 4]) noexcept
 {
 	for (uint32_t i = 0u; i < 256u; ++i) {
@@ -92,8 +108,10 @@ struct SwapchainGammaState {
 	std::atomic<uint32_t> gen{ 0u };            // [Atomic: SimThread->RenderThread]
 	uint32_t              uploadedGen = 0u;     // [RenderThread]
 
-	void SetRamp(const D3DGAMMARAMP &r) noexcept
+	bool SetRamp(const D3DGAMMARAMP &r) noexcept
 	{
+		if (IsDegenerateGammaRamp(r))
+			return false;
 		const bool isIdent = IsIdentityGammaRamp(r);
 		AcquireSRWLockExclusive(&lock);
 		if (!hasRamp || memcmp(&ramp, &r, sizeof(r)) != 0) {
@@ -104,6 +122,7 @@ struct SwapchainGammaState {
 			active.store(!isIdent, std::memory_order_release);
 		}
 		ReleaseSRWLockExclusive(&lock);
+		return true;
 	}
 
 	bool IsActive() const noexcept { return active.load(std::memory_order_acquire); }

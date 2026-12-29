@@ -257,6 +257,38 @@ int main()
 	Check(InterlockedCompareExchange(&retryPosts, 0, 0) == 1, "concurrent boots uploaded one crash twice");
 	Check(GetFileAttributesA(g_pendingPath) == INVALID_FILE_ATTRIBUTES, "winning pending retry did not clear the file");
 	DeleteFileA(g_pendingPath);
+	const std::string b1 = mc::MakeMultipartBoundary("Report");
+	const std::string b2 = mc::MakeMultipartBoundary("Report");
+	const std::string bc = mc::MakeMultipartBoundary("Crash");
+	auto validBoundary = [](const std::string &b, const char *prefix) {
+		const size_t pLen = strlen(prefix);
+		if (b.size() != pLen + 32u || b.size() > 70u || b.compare(0, pLen, prefix) != 0) return false;
+		for (size_t i = pLen; i < b.size(); ++i)
+			if (!((b[i] >= '0' && b[i] <= '9') || (b[i] >= 'a' && b[i] <= 'f'))) return false;
+		return true;
+	};
+	Check(validBoundary(b1, "----ModernCoreReport"), "report boundary format/RFC2046 length");
+	Check(validBoundary(b2, "----ModernCoreReport"), "second report boundary format");
+	Check(validBoundary(bc, "----ModernCoreCrash"), "crash boundary format/RFC2046 length");
+	Check(b1 != b2, "consecutive multipart boundaries must be random");
+	{
+		// Ansi1251ToUtf8: exact length, no terminating null, correct Cyrillic.
+		Check(mc::Ansi1251ToUtf8("") == "", "empty string");
+		Check(mc::Ansi1251ToUtf8("abc") == "abc", "ASCII passthrough");
+		const char cp1251Privet[] = { '\xCF', '\xF0', '\xE8', '\xE2', '\xE5', '\xF2', '\0' };
+		const std::string privetUtf8 = "\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82";
+		Check(mc::Ansi1251ToUtf8(cp1251Privet) == privetUtf8, "CP1251 Cyrillic to UTF-8");
+		const std::string longCp1251(4000, '\xFF');
+		const std::string longUtf8 = mc::Ansi1251ToUtf8(longCp1251.c_str());
+		Check(longUtf8.size() == 8000, "long CP1251 string length (2 UTF-8 bytes per char, no trailing NUL)");
+		Check(!longUtf8.empty() && longUtf8.back() != '\0', "no embedded or trailing NUL");
+		// The ASCII case has to survive the same path unchanged, including its size.
+		const std::string longAscii(4000, 'a');
+		const std::string asciiUtf8 = mc::Ansi1251ToUtf8(longAscii.c_str());
+		Check(asciiUtf8 == longAscii, "long ASCII passthrough is byte-identical");
+		// A C string stops at the first null, and so does this function.
+		Check(mc::Ansi1251ToUtf8("abc\0def") == "abc", "embedded NUL ends the C string");
+	}
 	printf("report acknowledgements: %d failures\n", errors);
 	return errors ? 1 : 0;
 }

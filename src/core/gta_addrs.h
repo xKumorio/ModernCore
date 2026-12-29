@@ -11,6 +11,7 @@ constexpr uintptr_t kExeCheckA                 = 0x0082457Cu;
 constexpr uintptr_t kExeCheckB                 = 0x008245BCu;
 constexpr uint16_t  kExeCheckVal               = 0x94BFu;
 constexpr uintptr_t kRadmirActivatePatchSite   = 0x00747FAAu;
+constexpr uintptr_t kRwD3D9DynVbReleaseSite    = 0x007F5A32u; // RwD3D9DynamicVertexBufferCreate: test esi,esi; je +0x2E; mov eax,[esi+8] (stops before 0x7F5A39!)
 
 // Main loop & timing
 constexpr uintptr_t kIdle                      = 0x0053E920u;
@@ -59,6 +60,8 @@ constexpr uintptr_t kModelInfoMovzxOp          = 0x005343F7u; // 0xB7 = uint16 (
 constexpr uintptr_t kModelInfoPtrLoadImm       = 0x005343FDu; // imm32 pointer to CBaseModelInfo**
 constexpr uintptr_t kModelInfoCountCmpOp       = 0x004C5956u; // 81 F9 <imm32>
 constexpr uintptr_t kModelInfoCountImm         = 0x004C5958u;
+constexpr uintptr_t kModelInfoHashCountCmpOp   = 0x004C59D1u; // 81 F9 <imm32> CModelInfo::GetModelInfoFromHashKey
+constexpr uintptr_t kModelInfoHashCountImm     = 0x004C59D3u;
 constexpr uintptr_t kModelInfoGetPtrsSite      = 0x00403DA4u; // 8B 04 85 <imm32> CModelInfo::GetModelInfo
 
 // Pool layout probe sites inside CEntity::RegisterReference (FLA-relocatable)
@@ -135,6 +138,7 @@ constexpr uintptr_t kRsMouseSetPos             = 0x006194A0u;
 constexpr uintptr_t kPsGlobalPtr               = 0x00C17054u;
 constexpr uintptr_t kGameState                 = 0x00C8D4C0u;
 constexpr uintptr_t kPlayersArrayPed           = 0x00B7CD98u;
+constexpr uintptr_t kPlayerInFocus               = 0x00B7CD74u; // uint8_t index into kPlayersArrayPed (valid 0..1)
 constexpr uintptr_t kLocalPedPtr               = 0x00B6F5F0u;
 constexpr uintptr_t kLocalVehPtr               = 0x00BA18FCu;
 constexpr uintptr_t kWeaponFireInstantHit      = 0x0073FB10u;

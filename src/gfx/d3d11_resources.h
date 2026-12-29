@@ -9,6 +9,8 @@
 #include <string.h>
 #include <vector>
 
+#include "device_loss_policy.h"
+#include "texture_backup.h"
 #include "tex_array_pool.h"
 
 namespace mc::gfx {
@@ -60,6 +62,13 @@ public:
 		if (!m_blk) return nullptr;
 		m_blk->AddRef();
 		return m_blk;
+	}
+
+	void shareFrom(RawByteBuf &other) noexcept
+	{
+		auto *snapshot = other.retainShare();
+		clear();
+		m_blk = snapshot;
 	}
 
 	void swap(RawByteBuf &other) noexcept { std::swap(m_blk, other.m_blk); }
@@ -150,6 +159,13 @@ class DeferredReleaseQueue {
 public:
 	void Enqueue(IUnknown *obj, uint64_t retireFrame);
 	void FlushUpTo(uint64_t completedFrame, size_t maxRelease = 64u);
+	void FlushUpToAdaptive(uint64_t completedFrame)
+	{
+		const size_t approx = m_pendingCount.load(std::memory_order_relaxed);
+		const uint32_t va   = m_freeVaMb.load(std::memory_order_relaxed);
+		FlushUpTo(completedFrame, ComputeDeferredReleaseBatchLimit(approx, va));
+	}
+	void SetFreeVaMb(uint32_t freeVaMb) noexcept { m_freeVaMb.store(freeVaMb, std::memory_order_relaxed); }
 	void FlushAll();
 
 private:
@@ -157,8 +173,10 @@ private:
 		IUnknown *obj;
 		uint64_t  retireFrame;
 	};
-	SRWLOCK            m_lock = SRWLOCK_INIT;
-	std::vector<Entry> m_entries;
+	SRWLOCK               m_lock = SRWLOCK_INIT;
+	std::vector<Entry>    m_entries;
+	std::atomic<size_t>   m_pendingCount{ 0u };
+	std::atomic<uint32_t> m_freeVaMb{ 0u };
 };
 
 struct D3D9InlineConst {
@@ -207,6 +225,7 @@ struct TranspiledShader {
 	uint32_t                     defBoolVal        = 0;
 	bool                         usesRelativeConst = false;
 	bool                         usesBoolConst     = false;
+	bool                         usesIntConst      = false;
 	bool                         wroteFog          = false;
 	ID3D11VertexShader          *vs          = nullptr;
 	ID3D11PixelShader           *ps          = nullptr;
@@ -346,6 +365,14 @@ public:
 	                        bool pooled = false, DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN);
 	[[nodiscard]] bool EnsureCpuBuf(bool zeroInit = false);
 	bool TryTrimCpuBufIfTransient(bool forceDrop = false);
+	void SaveBackup();
+	bool TrySaveBackupAsync();
+	void DropBackup()
+	{
+		m_backupGen.fetch_add(1u, std::memory_order_seq_cst);
+		FreeTextureBackup(m_backup);
+	} // The GPU copy changed, the saved pixels are stale.
+	const TextureBackup &Backup() const { return m_backup; }
 	ID3D11RenderTargetView *EnsureRtv();
 
 	ID3D11Texture2D          *D3DTex() const { return m_tex; }
@@ -362,24 +389,8 @@ public:
 		m_tex = newTex; m_srv = newSrv;
 	}
 	void                      ResetDeviceViews(ID3D11Texture2D *newTex, ID3D11RenderTargetView *newRtv,
-	                                           ID3D11DepthStencilView *newDsv, ID3D11ShaderResourceView *newSrv)
-	{
-		if (newTex) newTex->AddRef();
-		if (newRtv) newRtv->AddRef();
-		if (newDsv) newDsv->AddRef();
-		if (newSrv) newSrv->AddRef();
-		if (m_tex)   m_tex->Release();
-		if (m_rtv)   m_rtv->Release();
-		if (m_dsv)   m_dsv->Release();
-		if (m_roDsv) { m_roDsv->Release(); m_roDsv = nullptr; }
-		if (m_srv)   m_srv->Release();
-		m_tex = newTex; m_rtv = newRtv; m_dsv = newDsv; m_srv = newSrv;
-		if (!newTex) {
-			m_pooledShadow = false;
-			m_shadowDeviceGen = 0u;
-		}
-		m_gpuWritten = false;
-	}
+	                                           ID3D11DepthStencilView *newDsv, ID3D11ShaderResourceView *newSrv);
+	bool                      RebuildForNewDevice(ID3D11Device *dev);
 	UINT                      SampleCount() const { return m_sampleCount; }
 	UINT                      Subresource() const { return m_subresource; }
 	const D3DSURFACE_DESC    &Desc() const { return m_desc; }
@@ -421,6 +432,7 @@ private:
 	bool                      m_isMainBB      = false;
 	bool                      m_isMainDS      = false;
 	bool                      m_internalOwned = false;
+	bool                      m_liveStandalone = false;
 	bool                      m_gpuWritten   = false;
 	bool                      m_uploadedOnce = false;
 	bool                      m_keepCpuBuf   = false;
@@ -435,6 +447,8 @@ private:
 	DXGI_FORMAT               m_shadowFmt    = DXGI_FORMAT_UNKNOWN;
 	RECT                      m_lockRect{};
 	RawByteBuf                m_cpuBuf;
+	TextureBackup             m_backup;
+	std::atomic<uint32_t>     m_backupGen{ 0u };
 	std::atomic<uint32_t>     m_inflightUploads{ 0u };
 	std::atomic<uint32_t>     m_locked{ 0u }; // [Atomic: SimThread->Any] guards m_cpuBuf against UAF trim while locked
 	int                       m_cpuPitch = 0;
@@ -532,6 +546,7 @@ public:
 	UINT                      BindFlags() const { return m_bindFlags; }
 	UINT                      MiscFlags() const { return m_miscFlags; }
 	bool                      HasSrvMip0() const { return m_srvMip0 != nullptr; }
+	void                      SetWantSrvMip0() { m_wantSrvMip0 = true; }
 	void                      SwapBacking(ID3D11Texture2D *newTex, ID3D11ShaderResourceView *newSrv, ID3D11ShaderResourceView *newSrvMip0,
 	                                      ID3D11Texture2D *&oldTex, ID3D11ShaderResourceView *&oldSrv, ID3D11ShaderResourceView *&oldSrvMip0)
 	{
@@ -540,6 +555,14 @@ public:
 		for (auto *s : m_surfs) if (s) s->SwapTexAndSrv(newTex, newSrv);
 	}
 	bool                      RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ctx);
+	// The last rebuild had nothing to refill this texture from. Render targets are redrawn, so they do not count.
+	bool                      PixelsLost() const { return m_pixelsLost && (m_usage & D3DUSAGE_RENDERTARGET) == 0 && !m_isDepth; }
+	bool                      HasInflightUploads() const
+	{
+		for (const auto *s : m_surfs)
+			if (s && s->HasInflightUploads()) return true;
+		return false;
+	}
 	static const void        *StaticVtbl() { return s_vtbl; }
 
 	uint32_t m_lastRetainFrame   = 0;
@@ -591,6 +614,7 @@ private:
 	D3DPOOL                   m_pool;
 	bool                      m_autoGenMips     = false;
 	bool                      m_canGenMips      = false;
+	bool                      m_pixelsLost      = false;
 	bool                      m_isDepth         = false;
 	bool                      m_poolable        = false;
 	bool                      m_wantSrvMip0     = false;
@@ -662,6 +686,8 @@ public:
 	}
 	uint64_t                  UniqueId() const { return m_uniqueId; }
 	bool                      RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ctx);
+	// The last rebuild had nothing to refill this texture from. Render targets are redrawn, so they do not count.
+	bool                      PixelsLost() const { return m_pixelsLost && (m_usage & D3DUSAGE_RENDERTARGET) == 0; }
 	uint32_t m_lastRetainFrame = 0;
 
 private:
@@ -674,6 +700,7 @@ private:
 	D3DFORMAT                 m_fmt;
 	D3DPOOL                   m_pool;
 	bool                      m_autoGenMips = false;
+	bool                      m_pixelsLost  = false;
 	DWORD                     m_prio     = 0;
 	DWORD                     m_lod      = 0;
 	uint64_t                  m_uniqueId = 0;
@@ -711,11 +738,15 @@ public:
 	bool                        IsDynamic() const { return (m_desc.Usage & D3DUSAGE_DYNAMIC) != 0; }
 	void                        FlushForDraw(class FrameCmdBuffer &cmd, uint64_t fid, uint32_t needStart, uint32_t needEnd);
 	bool                        RebuildForNewDevice(ID3D11Device *dev);
+	bool                        DataLost() const { return m_dataLost && !IsDynamic(); }
 	uint32_t m_lastRetainFrame   = 0;
 	uint64_t m_mainCmdWriteFrame = 0;
 
 private:
 	uint64_t m_uploadTicket = 0; // [Lock/Unlock caller] Consumed before accessing the CPU data.
+	TextureBackup        m_backup;
+	bool                 m_backupComplete   = false;
+	bool                 m_dataLost         = false;
 	ProxyD3D11Device9   *m_dev;
 	DualRefCount         m_refs;
 	ID3D11Buffer        *m_buf = nullptr;
@@ -739,7 +770,9 @@ private:
 	UINT                 m_overEnd          = 0;
 	UINT                 m_gpuStart         = 0;
 	UINT                 m_gpuEnd           = 0;
-	uint64_t             m_lastDiscardFrame = 0;
+	uint64_t             m_lastDiscardFrame   = 0;
+	uint64_t             m_preUploadDrawFrame = 0;
+	bool                 m_needsFrameStartUp  = false;
 	PrivateDataStore    *m_privData         = nullptr;
 };
 
@@ -773,11 +806,15 @@ public:
 	bool                       IsDynamic() const { return (m_desc.Usage & D3DUSAGE_DYNAMIC) != 0; }
 	void                       FlushForDraw(class FrameCmdBuffer &cmd, uint64_t fid, uint32_t needStart, uint32_t needEnd);
 	bool                       RebuildForNewDevice(ID3D11Device *dev);
+	bool                       DataLost() const { return m_dataLost && !IsDynamic(); }
 	uint32_t m_lastRetainFrame   = 0;
 	uint64_t m_mainCmdWriteFrame = 0;
 
 private:
 	uint64_t m_uploadTicket = 0; // [Lock/Unlock caller] Consumed before accessing the CPU data.
+	TextureBackup       m_backup;
+	bool                m_backupComplete   = false;
+	bool                m_dataLost         = false;
 	ProxyD3D11Device9  *m_dev;
 	DualRefCount        m_refs;
 	ID3D11Buffer       *m_buf = nullptr;
@@ -798,7 +835,9 @@ private:
 	UINT                m_overEnd          = 0;
 	UINT                m_gpuStart         = 0;
 	UINT                m_gpuEnd           = 0;
-	uint64_t            m_lastDiscardFrame = 0;
+	uint64_t            m_lastDiscardFrame   = 0;
+	uint64_t            m_preUploadDrawFrame = 0;
+	bool                m_needsFrameStartUp  = false;
 	PrivateDataStore   *m_privData         = nullptr;
 };
 
@@ -836,9 +875,11 @@ private:
 
 // The worker owns no proxy or immediate context. Early D3D9 Release can drop its reference immediately.
 struct VertexCompileJob {
-	static constexpr unsigned kMaxActive = 2;
+	static constexpr unsigned kMaxActive = 6;
 	static VertexCompileJob *Start(ID3D11Device *device, const DWORD *code, size_t size);
 	static VertexCompileJob *Reserve(ID3D11Device *device, unsigned activeLimit);
+	static unsigned ActiveCount() noexcept;
+	static unsigned PrewarmLimit() noexcept;
 	static bool Idle() noexcept; // No compilation is running.
 	void Submit(const DWORD *bytes, size_t size);
 	void Cancel();
@@ -873,6 +914,11 @@ public:
 	HRESULT STDMETHODCALLTYPE GetFunction(void *pData, UINT *pSizeOfData) override;
 
 	bool Pending() const { return m_job && !m_job->ready.load(std::memory_order_acquire); }
+	bool HasCompiledOrPending() const {
+		if (!m_job) return m_compiled.vs != nullptr;
+		if (!m_job->ready.load(std::memory_order_acquire)) return true;
+		return m_job->result.vs != nullptr;
+	}
 	const TranspiledShader &Compiled() const {
 		if (!m_job) return m_compiled;
 		while (Pending()) WaitForSingleObject(m_job->done, INFINITE);

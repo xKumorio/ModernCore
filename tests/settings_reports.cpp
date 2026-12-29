@@ -77,6 +77,25 @@ int main()
 		if (!LoadSettings(setting)) return 2;
 		Check(!g_cfg.startupDiagnostics, "startup diagnostics must be explicit");
 	}
+	if (!LoadSettings("HiZCulling=1\r\nCameraInterp=1\r\nRetainedDynamic=0\r\n")) return 2;
+	for (auto *command : {"ab hiz", "ab replay", "ab ret", "ab cam", "ab font", "ab delay", "ab wt", "ab mip"}) ui::hkCmdMc(command);
+	Check(!g_cfg.cameraPoseDelay && !g_cfg.worldTextGpu, "last A/B toggle ignored");
+	Check(!g_cfg.worldMips && !g_cfg.hiZCulling && !g_cfg.cameraInterp && !g_cfg.decoupledTick && !g_cfg.retainedStatic, "A/B inactive");
+	ui::hkCmdMc("fps 144");
+	LoadConfig();
+	Check(g_cfg.worldMips && g_cfg.cameraPoseDelay && g_cfg.hiZCulling && g_cfg.cameraInterp && g_cfg.decoupledTick && g_cfg.retainedStatic &&
+	      !g_cfg.retainedDynamic && g_cfg.retainedIm3D && g_cfg.fontAtlas && g_cfg.worldTextGpu &&
+	      GetMaxFps() == 144, "unrelated save persisted temporary A/B settings");
+	ui::hkCmdMc("ab cam");
+	ui::hkCmdMc("cam 0");
+	LoadConfig();
+	Check(!g_cfg.cameraInterp, "explicit camera command lost");
+	ui::hkCmdMc("ab hiz");
+	ui::hkCmdMc("ab mip");
+	ResetConfigDefaults();
+	Check(g_cfg.worldMips == Config{}.worldMips, "reset retained temporary mip setting");
+	LoadConfig();
+	Check(g_cfg.hiZCulling == Config{}.hiZCulling, "reset restored A/B overrides");
 	printf("Report settings failures=%d\n", failures);
 	return failures != 0;
 }

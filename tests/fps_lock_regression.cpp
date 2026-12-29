@@ -126,7 +126,8 @@ void TestSparseReplayGpuPace()
 	// never refreshed, although every Sim GPU measurement was between 4 and 8 ms.
 	constexpr uint64_t start = 232000u;
 	auto run = [&](float simMs, float replayMs, bool fresh) {
-		uint32_t depth = 1, hold = 0, cool = 0;
+		uint32_t depth = 1, cool = 0;
+		int32_t hold = 0;
 		for (uint64_t i = 1; i <= 1336; ++i) {
 			const uint64_t measured = fresh ? start + i - 1 : start;
 			const float r = Policy::RecentReplayMs(start + i, measured, replayMs);
@@ -250,7 +251,8 @@ void TestCefGpuPaceDepthNo1InFlightTrap()
 	// Case 1 (#57229 Vega 8 Arizona): effGpu=4.69ms, wsd=0. After a transient cooldown drops depth to 1,
 	// it MUST climb back to 2-in-flight instead of staying serialized at 1-in-flight forever!
 	{
-		uint32_t depth = 1u, hold = 0u, cool = 0u;
+		uint32_t depth = 1u, cool = 0u;
+		int32_t hold = 0;
 		for (int f = 0; f < 20; ++f)
 			GpuPaceDepthPolicy::Step(0u, 150.0f, 4.69f, true, false, false, depth, hold, cool);
 		Check(depth == 2u, "#57229 Arizona Vega 8 (effGpu=4.69ms, wsd=0) must climb back to 2-in-flight (got %u)", depth);
@@ -258,7 +260,8 @@ void TestCefGpuPaceDepthNo1InFlightTrap()
 
 	// Case 2 (#71973 GT 740M Arizona): effGpu=6.10ms, wsd=0. Must init & stay at 2-in-flight!
 	{
-		uint32_t depth = 0u, hold = 0u, cool = 0u;
+		uint32_t depth = 0u, cool = 0u;
+		int32_t hold = 0;
 		for (int f = 0; f < 20; ++f)
 			GpuPaceDepthPolicy::Step(0u, 110.0f, 6.10f, true, false, false, depth, hold, cool);
 		Check(depth == 2u, "#71973 Arizona GT 740M (effGpu=6.10ms, wsd=0) must keep 2-in-flight (got %u)", depth);
@@ -267,7 +270,8 @@ void TestCefGpuPaceDepthNo1InFlightTrap()
 
 	// Case 3 (WSD preemption guard invariant): real CEF preemption (wsdCool > 0) or heavy GPU (10.5ms) MUST drop to 1!
 	{
-		uint32_t depth = 2u, hold = 0u, cool = 32u;
+		uint32_t depth = 2u, cool = 32u;
+		int32_t hold = 0;
 		for (int f = 0; f < 20; ++f)
 			GpuPaceDepthPolicy::Step(0u, 120.0f, 4.69f, true, false, false, depth, hold, cool);
 		Check(depth == 1u, "Active wsdCool must still drop CEF pace depth to 1-in-flight (got %u)", depth);

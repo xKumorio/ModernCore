@@ -109,6 +109,13 @@ int main()
 		CHECK(AreSkinPipelineCallbacksStock(arizona, 0x1003C980u));
 		const uintptr_t moved[7] = { 0x00756DF0u, 0x00757400u, 0x007CB190u, 0x1003C980u, 0u, 0u, 0u };
 		CHECK(!AreSkinPipelineCallbacksStock(moved, 0x1003C980u));
+		// The log line that names the replaced entries walks the same predicate, so it has to agree with
+		// the check on both edges of the image.
+		CHECK(IsStockSkinCallback(0u));
+		CHECK(IsStockSkinCallback(0x00401000u));
+		CHECK(IsStockSkinCallback(0x00856FFFu));
+		CHECK(!IsStockSkinCallback(0x00400FFFu));
+		CHECK(!IsStockSkinCallback(0x00857000u));
 	}
 
 	// 6. Shaders left bound by the previous RW draw do not push the ped to the native path; foreign ones do.

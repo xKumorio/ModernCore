@@ -83,6 +83,23 @@ int main()
 	Check(!frame.sampled && !frame.count && !frame.Intersects(bridge), "stale lighting after frame reuse");
 	BuildWorldLights(frame, nullptr, 0);
 	Check(frame.sampled && !frame.count && !frame.Intersects(bridge), "empty scene");
+
+	// Sparse lights at opposite corners: a mesh in the empty gap between them must not get kWorldLightBit
+	// just because it falls inside the global AABB of all emitters.
+	{
+		GamePointLight sparse[2]{};
+		sparse[0].pos[0] = -400.f; sparse[0].pos[1] = -400.f; sparse[0].pos[2] = 10.f;
+		sparse[0].radius = 10.f; sparse[0].rgb[0] = 1.f;
+		sparse[1].pos[0] = 400.f; sparse[1].pos[1] = 400.f; sparse[1].pos[2] = 10.f;
+		sparse[1].radius = 10.f; sparse[1].rgb[1] = 1.f;
+		BuildWorldLights(frame, sparse, 2);
+		const float gapMesh[]  = { 0.f, 0.f, 10.f, 20.f };
+		const float corner0[]  = { -395.f, -395.f, 10.f, 10.f };
+		const float corner1[]  = { 395.f, 395.f, 10.f, 10.f };
+		Check(!frame.Intersects(gapMesh), "empty gap between sparse lights falsely intersected");
+		Check(frame.Intersects(corner0), "mesh near corner0 light missed");
+		Check(frame.Intersects(corner1), "mesh near corner1 light missed");
+	}
 	std::printf("world lights: %s (%d errors)\n", failures ? "FAILED" : "PASS", failures);
 	return failures != 0;
 }

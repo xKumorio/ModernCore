@@ -1,9 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_state_block.h"
-#include "../core/sentinel.h"
 
 #include <algorithm>
-#include <intrin.h>
 #include <string.h>
 
 namespace mc::gfx {
@@ -64,8 +62,26 @@ D11StateBlock9 *D11StateBlock9::Publish()
 	return this;
 }
 
+ProxyD3D11Device9::StateSnapshot::FarLight &ProxyD3D11Device9::StateSnapshot::Far(DWORD index)
+{
+	if (index >= farSlot.size()) farSlot.resize(index + 1u, 0u);
+	if (!farSlot[index]) {
+		farLights.push_back({ index, {}, false, false, false });
+		farSlot[index] = static_cast<uint16_t>(farLights.size());
+	}
+	return farLights[farSlot[index] - 1u];
+}
+
+// A standard block covers the lights that exist when it is created. It is never recorded into, so it needs no index.
+void ProxyD3D11Device9::AddFarLights(StateSnapshot &out) const
+{
+	out.farLights.reserve(m_farLightIds.size());
+	for (const DWORD id : m_farLightIds) out.farLights.push_back({ id, {}, false, true, true });
+}
+
 void D11StateBlock9::InitStandardMask(D3DSTATEBLOCKTYPE type)
 {
+	if (m_dev && type != D3DSBT_PIXELSTATE) m_dev->AddFarLights(m_snap);
 	if (type != D3DSBT_PIXELSTATE) {
 		for (D3DRENDERSTATETYPE rs : kVertexRs)
 			SetStateBit256(m_snap.rsMask, static_cast<uint32_t>(rs));
@@ -98,6 +114,7 @@ void D11StateBlock9::InitStandardMask(D3DSTATEBLOCKTYPE type)
 		m_snap.hasPs = true;
 		for (int i = 0; i < 4; ++i) m_snap.psConstMask[i] = ~0ull;
 		m_snap.psConstBMask = 0xFFFFu;
+		m_snap.psConstIMask = 0xFFFFu;
 	}
 	if (type != D3DSBT_PIXELSTATE) {
 		for (int s = 0; s < 4; ++s) {
@@ -115,10 +132,12 @@ void D11StateBlock9::InitStandardMask(D3DSTATEBLOCKTYPE type)
 		m_snap.lightEnMask = 0xFFu;
 		for (int i = 0; i < 4; ++i) m_snap.vsConstMask[i] = ~0ull;
 		m_snap.vsConstBMask = 0xFFFFu;
+		m_snap.vsConstIMask = 0xFFFFu;
 	}
 	if (type == D3DSBT_ALL) {
 		m_snap.texMask     = (1u << kSamplerCount) - 1u;
 		m_snap.vbMask      = 0x0Fu;
+		m_snap.streamFreqMask = 0xFFFFu;
 		m_snap.hasIb       = true;
 		m_snap.hasMaterial = true;
 		m_snap.xfMask      = 0x7Fu; // W, V, P, Tex0..3
@@ -161,14 +180,12 @@ HRESULT STDMETHODCALLTYPE D11StateBlock9::GetDevice(IDirect3DDevice9 **pp)
 
 HRESULT STDMETHODCALLTYPE D11StateBlock9::Capture()
 {
-	if (m_dev) m_dev->CaptureState(m_snap);
-	return D3D_OK;
+	return m_dev ? m_dev->CaptureState(m_snap) : D3D_OK;
 }
 
 HRESULT STDMETHODCALLTYPE D11StateBlock9::Apply()
 {
-	if (m_dev) m_dev->ApplyState(m_snap);
-	return D3D_OK;
+	return m_dev ? m_dev->ApplyState(m_snap) : D3D_OK;
 }
 
 void D11StateBlock9::ReleaseRefs()
@@ -185,22 +202,17 @@ void D11StateBlock9::ReleaseRefs()
 	if (m_snap.ps)    { m_snap.ps->ReleasePrivate();    m_snap.ps    = nullptr; }
 }
 
-void ProxyD3D11Device9::FlushRwDirtyStatesIfPending()
-{
-	if (!m_flushRwStateFn || m_recordingSb || m_inRwFlush || __readfsdword(0x24u) != m_simThreadId) return;
-	m_inRwFlush = true;
-	m_flushRwStateFn();
-	m_inRwFlush = false;
-}
-
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateStateBlock(D3DSTATEBLOCKTYPE type, IDirect3DStateBlock9 **pp)
 {
-	if (!pp) return D3DERR_INVALIDCALL;
-	FlushRwDirtyStatesIfPending();
+	if (!pp || (type != D3DSBT_ALL && type != D3DSBT_PIXELSTATE && type != D3DSBT_VERTEXSTATE)) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
+	if (m_recordingSb) return D3DERR_INVALIDCALL;
 	auto *sb = new D11StateBlock9(this);
 	sb->InitStandardMask(type);
-	sb->Capture();
+	if (const HRESULT hr = sb->Capture(); FAILED(hr)) {
+		sb->Release();
+		return hr;
+	}
 	*pp = sb->Publish();
 	return D3D_OK;
 }
@@ -208,26 +220,30 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateStateBlock(D3DSTATEBLOCKTYPE 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::BeginStateBlock()
 {
 	ApiLockGuard lock(&m_apiLock);
-	if (m_recordingSb) m_recordingSb->Release();
+	// A second module must not discard a recording another one has already started.
+	if (m_recordingSb || m_applyingSb) return D3DERR_INVALIDCALL;
 	m_recordingSb = new D11StateBlock9(this);
 	return D3D_OK;
 }
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::EndStateBlock(IDirect3DStateBlock9 **pp)
 {
+	// D3D9 rejects a NULL out pointer before it ends the recording. Returning D3D_OK instead dropped the
+	// block: every setter call made while recording was swallowed by the snapshot and never reached the
+	// device, so the game kept running with the state it thought it had just applied.
+	if (!pp) return D3DERR_INVALIDCALL;
 	ApiLockGuard lock(&m_apiLock);
 	if (!m_recordingSb) return D3DERR_INVALIDCALL;
 	D11StateBlock9 *sb = m_recordingSb;
 	m_recordingSb = nullptr;
-	if (pp) *pp = sb->Publish();
-	else sb->Release();
+	*pp = sb->Publish();
 	return D3D_OK;
 }
 
-void ProxyD3D11Device9::CaptureState(StateSnapshot &out)
+HRESULT ProxyD3D11Device9::CaptureState(StateSnapshot &out)
 {
-	FlushRwDirtyStatesIfPending();
 	ApiLockGuard lock(&m_apiLock);
+	if (m_recordingSb) return D3DERR_INVALIDCALL;
 	for (uint32_t s = 0; s < 256u; ++s) {
 		if (HasStateBit256(out.rsMask, s))
 			out.rs[s] = m_rs[s];
@@ -253,6 +269,9 @@ void ProxyD3D11Device9::CaptureState(StateSnapshot &out)
 			out.vbOff[st]    = m_vbOff[st];
 			out.vbStride[st] = m_vbStride[st];
 		}
+	}
+	for (uint32_t st = 0; st < kStreamFreqStreams; ++st) {
+		if (out.streamFreqMask & static_cast<uint16_t>(1u << st)) out.streamFreq[st] = m_streamFreq[st];
 	}
 	if (out.hasIb) {
 		if (m_ib) m_ib->AddRefPrivate();
@@ -286,6 +305,10 @@ void ProxyD3D11Device9::CaptureState(StateSnapshot &out)
 		if (out.lightMask & (1u << i))   GetLightImpl(i, out.lights[i]);
 		if (out.lightEnMask & (1u << i)) GetLightEnableImpl(i, out.lightEn[i]);
 	}
+	for (auto &e : out.farLights) {
+		if (e.hasLight)  GetLightImpl(e.index, e.light);
+		if (e.hasEnable) GetLightEnableImpl(e.index, e.enabled);
+	}
 	if (out.hasVp)      out.vp      = m_vp;
 	if (out.hasScissor) out.scissor = m_scissor;
 
@@ -301,11 +324,42 @@ void ProxyD3D11Device9::CaptureState(StateSnapshot &out)
 		for (uint32_t r = 0; r < 256u; ++r)
 			if (HasStateBit256(out.psConstMask, r)) memcpy(&out.psConstF[r * 4u], &m_psConstF[r * 4u], 16);
 	}
+	for (uint32_t r = 0; r < 16u; ++r) {
+		if (out.vsConstIMask & (1u << r)) memcpy(&out.vsConstI[r * 4u], &m_vsConstI[r * 4u], 16);
+		if (out.psConstIMask & (1u << r)) memcpy(&out.psConstI[r * 4u], &m_psConstI[r * 4u], 16);
+	}
 	if (out.vsConstBMask) out.vsConstB = static_cast<uint16_t>((out.vsConstB & ~out.vsConstBMask) | (m_vsConstB & out.vsConstBMask));
 	if (out.psConstBMask) out.psConstB = static_cast<uint16_t>((out.psConstB & ~out.psConstBMask) | (m_psConstB & out.psConstBMask));
+	return D3D_OK;
 }
 
-void ProxyD3D11Device9::ApplyState(const StateSnapshot &in)
+HRESULT ProxyD3D11Device9::ApplyState(const StateSnapshot &in)
+{
+	CRITICAL_SECTION *cs = m_apiLock.enabled ? &m_apiLock.cs : nullptr;
+	if (cs) EnterCriticalSection(cs);
+	const LONG depth       = cs ? cs->RecursionCount : 0;
+	const bool wasApplying = m_applyingSb;
+	HRESULT hr = D3DERR_INVALIDCALL;
+	// A flush callback can fault and be caught by the caller. This build has no unwinding, so neither
+	// the flag nor the locks taken further in would be given back.
+	__try {
+		// The setters would write this block into the one being recorded.
+		if (!m_recordingSb) {
+			m_applyingSb = true; // They also run flush callbacks, which must not start a recording halfway.
+			ApplyStateLocked(in);
+			hr = D3D_OK;
+		}
+	} __finally {
+		m_applyingSb = wasApplying;
+		if (cs) {
+			while (cs->RecursionCount > depth) LeaveCriticalSection(cs);
+			LeaveCriticalSection(cs);
+		}
+	}
+	return hr;
+}
+
+void ProxyD3D11Device9::ApplyStateLocked(const StateSnapshot &in)
 {
 	for (uint32_t s = 0; s < 256u; ++s) {
 		if (HasStateBit256(in.rsMask, s) && m_rs[s] != in.rs[s])
@@ -329,6 +383,11 @@ void ProxyD3D11Device9::ApplyState(const StateSnapshot &in)
 		    (m_vb[st] != in.vb[st] || m_vbOff[st] != in.vbOff[st] || m_vbStride[st] != in.vbStride[st]))
 			SetStreamSource(st, in.vb[st], in.vbOff[st], in.vbStride[st]);
 	}
+	for (uint32_t st = 0; st < kStreamFreqStreams; ++st) {
+		if (!(in.streamFreqMask & static_cast<uint16_t>(1u << st))) continue;
+		const uint32_t want = StoredStreamFreqOrDefault(in.streamFreq[st]);
+		if (StoredStreamFreqOrDefault(m_streamFreq[st]) != want) SetStreamSourceFreq(st, want);
+	}
 	if (in.hasIb && m_ib != in.ib) SetIndices(in.ib);
 	if (in.hasVdecl && in.vdecl) { if (m_vdecl != in.vdecl) SetVertexDeclaration(in.vdecl); }
 	else if (in.hasFvf && in.fvf) { if (m_fvf != in.fvf || m_vdecl != nullptr) SetFVF(in.fvf); }
@@ -346,6 +405,10 @@ void ProxyD3D11Device9::ApplyState(const StateSnapshot &in)
 	for (DWORD i = 0; i < 8u; ++i) {
 		if (in.lightMask & (1u << i))   SetLight(i, &in.lights[i]);
 		if (in.lightEnMask & (1u << i)) LightEnable(i, in.lightEn[i] ? TRUE : FALSE);
+	}
+	for (const auto &e : in.farLights) {
+		if (e.hasLight)  SetLight(e.index, &e.light);
+		if (e.hasEnable) LightEnable(e.index, e.enabled ? TRUE : FALSE);
 	}
 	if (in.hasVp)      SetViewport(&in.vp);
 	if (in.hasScissor) SetScissorRect(&in.scissor);
@@ -366,6 +429,10 @@ void ProxyD3D11Device9::ApplyState(const StateSnapshot &in)
 	};
 	applyConstRuns(in.vsConstMask, in.vsConstF, m_vsConstF, false);
 	applyConstRuns(in.psConstMask, in.psConstF, m_psConstF, true);
+	for (uint32_t r = 0; r < 16u; ++r) {
+		if (in.vsConstIMask & (1u << r)) SetVertexShaderConstantI(r, &in.vsConstI[r * 4u], 1);
+		if (in.psConstIMask & (1u << r)) SetPixelShaderConstantI(r, &in.psConstI[r * 4u], 1);
+	}
 	auto applyBoolMask = [&](uint16_t mask, uint16_t vals, uint32_t cur, bool isPs) {
 		if (!mask) return;
 		const uint32_t target = (cur & ~static_cast<uint32_t>(mask)) | (static_cast<uint32_t>(vals) & static_cast<uint32_t>(mask));
@@ -386,7 +453,15 @@ void ProxyD3D11Device9::ResetLightStore()
 	for (uint32_t s = 0; s < 8u; ++s) m_hwLightOwner[s] = 0xFFFFFFFFu;
 	m_lightStore.clear();
 	m_lightStoreEn.clear();
+	m_farLightIds.clear();
 	m_displacedLights.clear();
+}
+
+void ProxyD3D11Device9::NoteFarLight(DWORD idx)
+{
+	if (idx < 8u || (m_lightStoreEn[idx] & 2u)) return;
+	m_lightStoreEn[idx] = static_cast<uint8_t>(m_lightStoreEn[idx] | 2u);
+	m_farLightIds.push_back(idx);
 }
 
 void ProxyD3D11Device9::SetLightImpl(DWORD idx, const D3DLIGHT9 &light)
@@ -396,6 +471,7 @@ void ProxyD3D11Device9::SetLightImpl(DWORD idx, const D3DLIGHT9 &light)
 		m_lightStore.resize(idx + 1u, D3DLIGHT9{});
 		m_lightStoreEn.resize(idx + 1u, 0u);
 	}
+	NoteFarLight(idx);
 	const bool unchanged = (memcmp(&m_lightStore[idx], &light, sizeof(light)) == 0);
 	m_lightStore[idx] = light;
 	for (DWORD hw = 0; hw < 8u; ++hw) {
@@ -426,7 +502,8 @@ void ProxyD3D11Device9::LightEnableImpl(DWORD idx, bool en)
 		m_lightStore.resize(idx + 1u, D3DLIGHT9{});
 		m_lightStoreEn.resize(idx + 1u, 0u);
 	}
-	m_lightStoreEn[idx] = en ? 1u : 0u;
+	NoteFarLight(idx);
+	m_lightStoreEn[idx] = static_cast<uint8_t>((m_lightStoreEn[idx] & 2u) | (en ? 1u : 0u));
 	DWORD mapped = 8u;
 	for (DWORD hw = 0; hw < 8u; ++hw) {
 		if (m_hwLightOwner[hw] == idx) { mapped = hw; break; }
@@ -485,7 +562,7 @@ bool ProxyD3D11Device9::GetLightEnableImpl(DWORD idx, bool &out) const
 		out = false;
 		return idx < 8u;
 	}
-	out = (m_lightStoreEn[idx] != 0u);
+	out = (m_lightStoreEn[idx] & 1u) != 0u;
 	return true;
 }
 

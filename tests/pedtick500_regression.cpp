@@ -266,6 +266,12 @@ void TestPedTick100AndCbugInvariantsPreserved()
 	Check(mc::sim::IsSubtickTooHeavyForCpuBound(100u, 100u, simInt, renInt, 180000LL, 80000LL, probe),
 	      "#31220 PedTick=100 heavy 8ms subtick must stay suppressed");
 	probe = 0u;
+	Check(mc::sim::IsSubtickTooHeavyForCpuBound(100u, 100u, simInt, renInt, 125000LL, 54000LL, probe),
+	      "#308 PedTick=100 heavy 5.4ms subtick on 12.5ms frame (>=40% full frame) must stay suppressed");
+	probe = 0u;
+	Check(!mc::sim::IsSubtickTooHeavyForCpuBound(100u, 100u, simInt, renInt, 190000LL, 46000LL, probe),
+	      "#259 PedTick=100 4.6ms subtick on 19ms crowd frame (<40% full frame) must still run");
+	probe = 0u;
 	Check(!mc::sim::IsSubtickTooHeavyForCpuBound(100u, 100u, simInt, renInt, 180000LL, 20000LL, probe),
 	      "PedTick=100 lightweight 2ms subtick on 18ms GPU/Scene frame must still run");
 
@@ -379,6 +385,39 @@ void TestIssues222_224_225Regressions()
 	      "Subtick priority radii must preserve 25 m peds and 10 m vehicles/objects");
 }
 
+void TestIssue429SubtickChatTransitionPacing()
+{
+	// #429/#444762: Opening chat while driving (SimHz=60, PedTick=200) must finish the remaining
+	// renderInterval before running origIdle() so RenderThread completes alpha->1.0 without a subExit jump.
+	const int64_t kFreq = 10000000LL;
+	const int64_t kRender60 = kFreq / 60LL; // 16.667 ms
+	const int64_t kSim100   = kFreq / 100LL; // 10.0 ms
+	const int64_t now0      = 100000000LL;
+	const int64_t nextRen   = now0 + (kFreq * 6LL) / 1000LL; // 6 ms left in 60 Hz frame
+	Check(mc::sim::ComputeSubtickExitWaitTargetQpc(now0, nextRen, kRender60, kFreq, true, false) == nextRen,
+	      "#429 exit mid-frame at 60 Hz must wait until nextRenderQpc");
+	Check(mc::sim::ComputeSubtickExitWaitTargetQpc(now0, now0 + (kFreq * 45LL) / 1000LL, kFreq / 20LL, kFreq, true, false) ==
+	      now0 + (kFreq * 25LL) / 1000LL,
+	      "#429 exit wait at 20 Hz must cap at 25 ms so ESC/chat stays snappy");
+	Check(mc::sim::ComputeSubtickExitWaitTargetQpc(now0, nextRen, kRender60, kFreq, false, false) == 0,
+	      "#429 inactive subtick must not wait on exit");
+	Check(mc::sim::ComputeSubtickExitWaitTargetQpc(now0, nextRen, kRender60, kFreq, true, true) == 0,
+	      "#429 teleport/streamGrace must not wait on exit");
+
+	// Closing chat 2 ms after DecoupledLoop's last tick must seed entry clocks from lastDecoupledTickQpc
+	// so SubtickEngine never fires an immediate 2 ms zero-sleep origIdle() burst.
+	int64_t nextSim = 0, nextRender = 0;
+	const int64_t lastTick = now0 - (kFreq * 2LL) / 1000LL;
+	mc::sim::ComputeSubtickEntryClocks(now0, lastTick, kSim100, kRender60, nextSim, nextRender);
+	Check(nextRender == lastTick + kRender60 && nextSim == lastTick + kSim100,
+	      "#429 re-entry 2 ms after DecoupledLoop tick must pace next subtick (+8 ms) and next render (+14.7 ms)");
+
+	// Stale DecoupledLoop tick (>= renderInterval ago) must start immediately at now0.
+	mc::sim::ComputeSubtickEntryClocks(now0, now0 - kRender60 - 1000LL, kSim100, kRender60, nextSim, nextRender);
+	Check(nextRender == now0 && nextSim == now0,
+	      "#429 stale DecoupledLoop tick must start immediately without extra wait");
+}
+
 } // namespace
 
 int main()
@@ -392,6 +431,7 @@ int main()
 	TestPedTick100AndCbugInvariantsPreserved();
 	TestAmazingCrowdLightweightSubtickAndRwxCache();
 	TestIssues222_224_225Regressions();
+	TestIssue429SubtickChatTransitionPacing();
 	if (g_fails != 0) {
 		fprintf(stderr, "pedtick500_regression: FAILED (%d errors)\n", g_fails);
 		return 1;

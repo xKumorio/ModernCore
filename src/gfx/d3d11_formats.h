@@ -38,10 +38,15 @@ enum class UnmappedFormatAction {
 void LogUnmappedFormat(const char *operation, D3DFORMAT fmt, UnmappedFormatAction action);
 
 uint32_t   CalcMipRowPitch(D3DFORMAT fmt, uint32_t w);
-uint32_t   CalcMipSliceSize(D3DFORMAT fmt, uint32_t w, uint32_t h);
+// Returns false when pitch * height cannot be represented (see d3d9_slice_math.h); outBytes is untouched then.
+bool       CalcMipSliceSize(D3DFORMAT fmt, uint32_t w, uint32_t h, uint32_t &outBytes);
 
 void ConvertToBgra8(D3DFORMAT srcFmt, const uint8_t *src, int srcPitch,
                     uint8_t *dstBgra, int dstPitch, uint32_t w, uint32_t h);
+// Texels as the texture of GetFormatInfo stores them: 4 bytes, except 8 for L16.
+uint32_t UploadTexelBytes(D3DFORMAT srcFmt);
+void ConvertForUpload(D3DFORMAT srcFmt, const uint8_t *src, int srcPitch,
+                      uint8_t *dst, int dstPitch, uint32_t w, uint32_t h);
 void ConvertFromBgra8(D3DFORMAT dstFmt, const uint8_t *srcBgra, int srcPitch,
                       uint8_t *dst, int dstPitch, uint32_t w, uint32_t h);
 

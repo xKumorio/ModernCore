@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "overlay_controller.h"
+#include "../core/version.h"
 #include "overlay_model.h"
 #include "numeric_edit.h"
 #include "../core/config.h"
@@ -55,6 +56,7 @@ uint32_t               g_swallowComboUpVk  = 0u;
 bool                   g_cursorLocked      = false;
 bool                   g_patchedGtaMouse   = false;
 bool                   g_patched6194A0     = false;
+bool                   g_extUiAtLock       = false;
 int                    g_cursorShowAdds    = 0;
 int                    g_hideCursorFrames  = 0;
 uint8_t                g_orig541DF5[5]     = {};
@@ -189,16 +191,60 @@ void RestoreGtaMousePatches()
 	}
 	SetDiMouseAcquired(true);
 	g_patchedGtaMouse = false;
+	g_extUiAtLock     = false;
+}
+
+void TryPatchGtaMouseForMenu(bool extUiNow)
+{
+	if (g_patchedGtaMouse || !IsGta10US()) return;
+	uint8_t cur541DF5[5]{}, cur53F417[5]{}, cur53F41F[4]{}, cur6194A0[1]{};
+	if (!SafeReadBytes(reinterpret_cast<const void *>(gta::kPadMouseLock3), cur541DF5, 5) ||
+	    !SafeReadBytes(reinterpret_cast<const void *>(gta::kPadMouseLock1), cur53F417, 5) ||
+	    !SafeReadBytes(reinterpret_cast<const void *>(gta::kPadMouseLock2), cur53F41F, 4) ||
+	    !SafeReadBytes(reinterpret_cast<const void *>(gta::kRsMouseSetPos), cur6194A0, 1))
+		return;
+	// Only patch GTA mouse lock when SA-MP / CEF hasn't already NOPed 0x53F417 or 0x541DF5.
+	// Do NOT gate on IsExternalUiActive(): if a 3rd-party client/mod (e.g. ExsellentClient,
+	// SAMPFUNCS, ImGui) leaves D3D9 ShowCursor(TRUE) or a UI flag set while GTA's mouse sites
+	// are still live, skipping this leaves the cursor stuck at screen center and camera spinning.
+	const bool alreadyLockedByMod = (cur53F417[0] == 0x90u || cur541DF5[0] == 0x90u);
+	if (alreadyLockedByMod) return;
+	memcpy(g_orig541DF5, cur541DF5, 5);
+	memcpy(g_orig53F417, cur53F417, 5);
+	memcpy(g_orig53F41F, cur53F41F, 4);
+	memcpy(g_orig6194A0, cur6194A0, 1);
+
+	static constexpr uint8_t kNop5[5]  = { 0x90, 0x90, 0x90, 0x90, 0x90 };
+	static constexpr uint8_t kSkip4[4] = { 0x33, 0xC0, 0x0F, 0x84 };
+	static constexpr uint8_t kRet1[1]  = { 0xC3 };
+	PatchBytes(gta::kPadMouseLock3, cur541DF5, kNop5, 5);
+	PatchBytes(gta::kPadMouseLock1, cur53F417, kNop5, 5);
+	PatchBytes(gta::kPadMouseLock2, cur53F41F, kSkip4, 4);
+	// Vanilla GTA:SA 1.0 US RsMouseSetPos (0x006194A0) is a 5-byte tail-jump `E9 4B BF 12 00`
+	// (`jmp psMouseSetPos`). Replacing only byte 0 (`E9 -> C3`) matches SA-MP's own cursor lock
+	// and preserves bytes 1..4 (vanilla target or external detour rel32) intact on restore.
+	g_patched6194A0 = (cur6194A0[0] != 0xC3u) &&
+	                  PatchBytes(gta::kRsMouseSetPos, cur6194A0, kRet1, 1);
+	__try {
+		*reinterpret_cast<uint32_t *>(gta::kPadMouseDeltaX) = 0;
+		*reinterpret_cast<uint32_t *>(gta::kPadMouseDeltaY) = 0;
+		reinterpret_cast<void(__cdecl *)()>(gta::kPadClearMouseHistory)(); // CPad::ClearMouseHistory
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+	}
+	SetDiMouseAcquired(false);
+	g_extUiAtLock     = extUiNow;
+	g_patchedGtaMouse = true;
 }
 
 void ApplyMenuCursorLock(bool lock)
 {
 	if (lock == g_cursorLocked) {
 		if (lock) {
+			TryPatchGtaMouseForMenu(IsExternalUiActive());
 			ClipCursor(nullptr);
 			SetCursor(PickMenuCursor());
 		} else {
-			if (g_patchedGtaMouse && IsGta10US() && !IsExternalUiActive())
+			if (g_patchedGtaMouse && IsGta10US() && (!IsExternalUiActive() || g_extUiAtLock))
 				RestoreGtaMousePatches();
 			if (g_hideCursorFrames > 0) {
 				--g_hideCursorFrames;
@@ -214,54 +260,19 @@ void ApplyMenuCursorLock(bool lock)
 	mc::input::Camera1000Hz::Instance().SetUiCursorActive(lock);
 
 	if (lock) {
-		const bool extUiNow = IsExternalUiActive();
-		if (!g_patchedGtaMouse && IsGta10US() && !extUiNow) {
-			uint8_t cur541DF5[5]{}, cur53F417[5]{}, cur53F41F[4]{}, cur6194A0[1]{};
-			if (SafeReadBytes(reinterpret_cast<const void *>(gta::kPadMouseLock3), cur541DF5, 5) &&
-			    SafeReadBytes(reinterpret_cast<const void *>(gta::kPadMouseLock1), cur53F417, 5) &&
-			    SafeReadBytes(reinterpret_cast<const void *>(gta::kPadMouseLock2), cur53F41F, 4) &&
-			    SafeReadBytes(reinterpret_cast<const void *>(gta::kRsMouseSetPos), cur6194A0, 1)) {
-				// Only patch GTA mouse lock when SA-MP / CEF hasn't already NOPed 0x53F417.
-				const bool alreadyLockedByMod = (cur53F417[0] == 0x90u || cur541DF5[0] == 0x90u);
-				if (!alreadyLockedByMod) {
-					memcpy(g_orig541DF5, cur541DF5, 5);
-					memcpy(g_orig53F417, cur53F417, 5);
-					memcpy(g_orig53F41F, cur53F41F, 4);
-					memcpy(g_orig6194A0, cur6194A0, 1);
-
-					static constexpr uint8_t kNop5[5]  = { 0x90, 0x90, 0x90, 0x90, 0x90 };
-					static constexpr uint8_t kSkip4[4] = { 0x33, 0xC0, 0x0F, 0x84 };
-					static constexpr uint8_t kRet1[1]  = { 0xC3 };
-					PatchBytes(gta::kPadMouseLock3, cur541DF5, kNop5, 5);
-					PatchBytes(gta::kPadMouseLock1, cur53F417, kNop5, 5);
-					PatchBytes(gta::kPadMouseLock2, cur53F41F, kSkip4, 4);
-					// Vanilla GTA:SA 1.0 US RsMouseSetPos (0x006194A0) is a 5-byte tail-jump `E9 4B BF 12 00`
-					// (`jmp psMouseSetPos`). Replacing only byte 0 (`E9 -> C3`) matches SA-MP's own cursor lock
-					// and preserves bytes 1..4 (vanilla target or external detour rel32) intact on restore.
-					g_patched6194A0 = (cur6194A0[0] != 0xC3u) &&
-					                  PatchBytes(gta::kRsMouseSetPos, cur6194A0, kRet1, 1);
-					__try {
-						*reinterpret_cast<uint32_t *>(gta::kPadMouseDeltaX) = 0;
-						*reinterpret_cast<uint32_t *>(gta::kPadMouseDeltaY) = 0;
-						reinterpret_cast<void(__cdecl *)()>(gta::kPadClearMouseHistory)(); // CPad::ClearMouseHistory
-					} __except (EXCEPTION_EXECUTE_HANDLER) {
-					}
-					SetDiMouseAcquired(false);
-					g_patchedGtaMouse = true;
-				}
-			}
-		}
+		TryPatchGtaMouseForMenu(IsExternalUiActive());
 		ClipCursor(nullptr);
 		EnsureCursorVisibleBalanced();
 		SetCursor(PickMenuCursor());
 	} else {
 		if (g_gameHwnd && GetCapture() == g_gameHwnd)
 			ReleaseCapture();
-		const bool extUiNow = IsExternalUiActive();
-		if (g_patchedGtaMouse && IsGta10US() && !extUiNow) {
+		const bool extUiNow  = IsExternalUiActive();
+		const bool keepExtUi = extUiNow && !g_extUiAtLock;
+		if (g_patchedGtaMouse && IsGta10US() && !keepExtUi) {
 			RestoreGtaMousePatches();
 		}
-		RestoreCursorVisibilityBalanced(extUiNow);
+		RestoreCursorVisibilityBalanced(keepExtUi);
 	}
 	g_cursorLocked = lock;
 }
@@ -457,27 +468,38 @@ bool ComboContainsVk(const uint32_t *vks, uint8_t count, uint32_t vk)
 bool IsComboActiveNow(const uint32_t *vks, uint8_t count, uint32_t justPressedVk, bool altFlagFromLp, bool useAltFlag)
 {
 	if (count == 0u) return false;
-	const bool usesAlt = ComboContainsVk(vks, count, VK_MENU);
-	if (!usesAlt) {
-		const bool altDown = useAltFlag ? altFlagFromLp : ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0);
-		if (altDown) return false;
-	}
 	for (uint8_t i = 0u; i < count; ++i) {
 		if (vks[i] == justPressedVk) continue;
 		if ((GetAsyncKeyState(static_cast<int>(vks[i])) & 0x8000) == 0) return false;
 	}
+	const bool usesAlt = ComboContainsVk(vks, count, VK_MENU);
+	if (!usesAlt) {
+		const bool altDown = useAltFlag ? altFlagFromLp : ((GetKeyState(VK_MENU) & 0x8000) != 0);
+		if (altDown) return false;
+	}
 	return true;
 }
 
-// A binding like "M" or "SHIFT+M" is also a character, so while SA-MP input is open it belongs to the text.
+// Suppress non-function-key bindings (letters, DEL/INS/HOME/END, modifier chords) while chat, dialogs,
+// Arizona _chat.asi / CEF cursor, or GTA input lock is active (#327). Pure F1-F12 (e.g. default F12)
+// stays available over login dialogs and chat so the menu remains reachable.
+bool IsChatOrUiInputBlockingOpen()
+{
+	if (IsExternalUiActive() || IsGtaInputLocked()) return true;
+	if (g_gameHwnd && IsWindow(g_gameHwnd)) {
+		CURSORINFO ci{};
+		ci.cbSize = sizeof(ci);
+		if (GetCursorInfo(&ci) && ((ci.flags & CURSOR_SHOWING) != 0) && (ci.hCursor != nullptr))
+			return true;
+	}
+	return false;
+}
+
 bool IsTypingToggleCombo(const uint32_t *vks, uint8_t count)
 {
 	if (count == 0u || UiIsMenuOpen()) return false;
-	for (uint8_t i = 0u; i < count; ++i) {
-		if (vks[i] == VK_SHIFT) continue;
-		if ((MapVirtualKeyW(vks[i], MAPVK_VK_TO_CHAR) & 0x7FFFu) < 0x20u) return false;
-	}
-	return SampIsUiActive();
+	if (count == 1u && vks[0] >= VK_F1 && vks[0] <= VK_F12) return false;
+	return IsChatOrUiInputBlockingOpen();
 }
 
 void SetMenuOpen(bool open)
@@ -960,7 +982,7 @@ void TickOverlayController()
 					if (IsMcCommandRegistered())
 						_snprintf_s(commandHint, sizeof(commandHint), _TRUNCATE, " | /%s", g_cfg.chatCommandName);
 					_snprintf_s(wmsg, sizeof(wmsg), _TRUNCATE,
-					            "{FF6EC7}<ModernCore 1.4 beta> {FFFFFF}loaded! %s%s",
+					            "{FF6EC7}<" MC_VERSION_TITLE "> {FFFFFF}loaded! %s%s",
 					            g_cfg.hudToggleKeyName, commandHint);
 					SendSampChatInfo(wmsg);
 				}
@@ -992,21 +1014,27 @@ void TickOverlayController()
 		g_f12PollWasDown = nowF12;
 
 		// Poll HUD Telegram link hover & click while menu is closed.
+		// Use GetKeyState (not GetAsyncKeyState) so we never clear Windows' 0x0001 async pressed bit for 3rd-party mods.
 		if (!UiIsMenuOpen()) {
 			static bool s_lbtnDown = false;
-			const int primBtn = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
-			const bool nowLbtn = (GetAsyncKeyState(primBtn) & 0x8000) != 0;
 			const HWND hwnd = (g_gameHwnd && IsWindow(g_gameHwnd)) ? g_gameHwnd : GetForegroundWindow();
 			bool tgHov = false;
-			if (fgOk && hwnd && IsCursorVisibleNow()) {
+			const bool cursorVis = fgOk && hwnd && IsCursorVisibleNow();
+			if (cursorVis) {
 				POINT pt{};
 				if (GetCursorPos(&pt) && ScreenToClient(hwnd, &pt))
 					tgHov = HitTestHudTg(hwnd, pt.x, pt.y);
 			}
 			g_hudTgHovered.store(tgHov, std::memory_order_relaxed);
-			if (tgHov && nowLbtn && !s_lbtnDown)
-				TryOpenTgUrl();
-			s_lbtnDown = nowLbtn;
+			if (cursorVis) {
+				const int primBtn = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+				const bool nowLbtn = (GetKeyState(primBtn) & 0x8000) != 0;
+				if (tgHov && nowLbtn && !s_lbtnDown)
+					TryOpenTgUrl();
+				s_lbtnDown = nowLbtn;
+			} else {
+				s_lbtnDown = false;
+			}
 		}
 	}
 

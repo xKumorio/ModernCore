@@ -78,6 +78,11 @@ int main()
 		});
 		ok = WaitForSingleObject(issued, 1000) == WAIT_OBJECT_0;
 		if (ok) ok = cmd->HasPendingVs();
+		if (ok && vs) {
+			auto *d11vs = static_cast<D11VertexShader9 *>(vs);
+			// Non-blocking inspection helper must report pending VS without waiting on m_job->done.
+			ok &= d11vs->Pending() && d11vs->HasCompiledOrPending();
+		}
 		std::printf("Create and bind during compilation: %s\n", ok ? "PASS" : "FAIL");
 	}
 	sim.join();

@@ -40,6 +40,51 @@ inline bool IsBucketableDesc(const D3D11_TEXTURE2D_DESC &d)
 	}
 }
 
+inline uint64_t EstimateTexPoolBucketBytes(DXGI_FORMAT fmt, uint32_t w, uint32_t h, uint32_t mips, uint32_t cap) noexcept
+{
+	const uint64_t px = static_cast<uint64_t>(w) * static_cast<uint64_t>(h);
+	uint64_t lvl0 = px * 4ull;
+	if (fmt == DXGI_FORMAT_BC1_UNORM) lvl0 = (px + 1ull) / 2ull;
+	else if (fmt == DXGI_FORMAT_BC2_UNORM || fmt == DXGI_FORMAT_BC3_UNORM) lvl0 = px;
+	const uint64_t perSlice = (mips > 1u) ? (lvl0 + lvl0 / 3ull) : lvl0;
+	return perSlice * static_cast<uint64_t>(cap);
+}
+
+// Sizes fixed-capacity sibling Texture2DArray buckets without letting 1-2 large 512/1024px buckets
+// monopolize a compact/low-VRAM pool (e.g. 64 MB on GT 730, #251/#458155). Returns 0 if even the
+// minimum slice count exceeds the per-bucket share (caller keeps that texture on direct-SRV fallback).
+inline uint32_t ComputeTexPoolBucketCap(DXGI_FORMAT fmt, uint32_t w, uint32_t h, uint32_t mips,
+                                        bool compact, uint64_t maxPoolBytes) noexcept
+{
+	const bool isBC = (fmt == DXGI_FORMAT_BC1_UNORM || fmt == DXGI_FORMAT_BC2_UNORM ||
+	                   fmt == DXGI_FORMAT_BC3_UNORM);
+	uint32_t cap = 16u;
+	if (isBC) {
+		const bool isBc1 = (fmt == DXGI_FORMAT_BC1_UNORM);
+		if (w <= 128u && h <= 128u)      cap = compact ? 128u : 512u;
+		else if (w <= 256u && h <= 256u) cap = compact ? 64u  : 256u;
+		else if (w <= 512u && h <= 512u) cap = compact ? 32u  : (isBc1 ? 128u : 64u);
+		else                             cap = (!compact && isBc1) ? 32u : 16u;
+	} else {
+		cap = (w <= 256u && h <= 256u) ? (compact ? 16u : 64u) : 16u;
+	}
+
+	constexpr uint64_t kDefaultPool = 512ull * 1024ull * 1024ull;
+	constexpr uint64_t kCompactPool = 128ull * 1024ull * 1024ull;
+	if (compact || (maxPoolBytes > 0ull && maxPoolBytes < kDefaultPool)) {
+		const uint64_t poolCap = (maxPoolBytes > 0ull) ? maxPoolBytes : kCompactPool;
+		const uint64_t share   = poolCap / 8ull;
+		const uint64_t maxBucketBytes = (share > (2ull * 1024ull * 1024ull)) ? share : (2ull * 1024ull * 1024ull);
+		const uint32_t minCap  = isBC ? 4u : 2u;
+		const uint64_t perSlice = EstimateTexPoolBucketBytes(fmt, w, h, mips, 1u);
+		while (cap > minCap && perSlice * static_cast<uint64_t>(cap) > maxBucketBytes)
+			cap >>= 1u;
+		if (perSlice * static_cast<uint64_t>(cap) > maxBucketBytes)
+			return 0u;
+	}
+	return cap;
+}
+
 struct TexArrayHandle {
 	static constexpr uint16_t kInvalidBucket = 0xFFFFu;
 	uint16_t bucketId = kInvalidBucket;
@@ -55,8 +100,17 @@ public:
 	static constexpr uint32_t kMaxBuckets        = 256u;
 	static constexpr uint32_t kMaxBucketsCompact = 128u;
 	static constexpr uint32_t kMaxSlices         = 512u;
+	static constexpr uint64_t kMaxPoolBytesDefault = 512ull * 1024ull * 1024ull;
+	static constexpr uint64_t kMaxPoolBytesCompact = 128ull * 1024ull * 1024ull;
+	static constexpr uint64_t kMaxMipGenBytes      = 192ull * 1024ull * 1024ull;
 
-	void Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, bool compact = false);
+	static uint64_t EstimateBucketBytes(DXGI_FORMAT fmt, uint32_t w, uint32_t h, uint32_t mips, uint32_t cap) noexcept
+	{
+		return EstimateTexPoolBucketBytes(fmt, w, h, mips, cap);
+	}
+
+	void Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, bool compact = false,
+	          uint64_t maxBytesOverride = 0ull, uint32_t maxBucketsOverride = 0u);
 	void SetMipGenPipeline(ID3D11VertexShader *vs, ID3D11PixelShader *ps, ID3D11SamplerState *smp,
 	                       ID3D11BlendState *bs, ID3D11DepthStencilState *ds, ID3D11RasterizerState *rs);
 	void Shutdown();
@@ -71,6 +125,8 @@ public:
 	ID3D11ShaderResourceView *BuildMippedCopy(ID3D11ShaderResourceView *srcSrv, uint32_t w, uint32_t h);
 
 	uint32_t                  BucketCount() const { return static_cast<uint32_t>(m_buckets.size()); }
+	uint64_t                  EstimatedBytes() const { return m_totalBytes; }
+	uint64_t                  EstimatedMipGenBytes() const { return m_mipGenBytes; }
 	ID3D11ShaderResourceView *BucketSrv(uint32_t bucketId) const;
 	uint32_t                  Epoch() const { return m_epoch; }
 
@@ -95,6 +151,8 @@ private:
 		uint32_t                  capacity        = 0;
 		uint32_t                  used            = 0;
 		uint32_t                  emptySinceFrame = 0;
+		uint64_t                  bytes           = 0;
+		bool                      isMipGen        = false;
 		std::vector<uint16_t>     freeSlices;
 	};
 
@@ -123,7 +181,7 @@ private:
 	void        EraseSlot(EntrySlot *s);
 	void        RehashEntries(size_t newCap);
 
-	bool        AllocBucket(Bucket &b);
+	bool        AllocBucket(Bucket &b, uint32_t cap);
 	void        CopyMipsToSlice(const Bucket &b, uint16_t slice, ID3D11Texture2D *srcTex);
 	bool        CopyWithGpuMipGen(const Bucket &b, uint16_t slice, ID3D11Texture2D *srcTex, DXGI_FORMAT srcFmt);
 	template <typename AfterMips>
@@ -152,6 +210,10 @@ private:
 	uint32_t                               m_framePromotions = 0;
 	uint32_t                               m_frameGrows      = 0;
 	bool                                   m_compact         = false;
+	uint64_t                               m_maxBytesOverride = 0;
+	uint32_t                               m_maxBucketsOverride = 0;
+	uint64_t                               m_totalBytes      = 0;
+	uint64_t                               m_mipGenBytes     = 0;
 	uint64_t                               m_lastKey         = 0;
 	uint32_t                               m_lastRev         = 0;
 	uint32_t                               m_lastValidMips   = 0xFFFFFFFFu;

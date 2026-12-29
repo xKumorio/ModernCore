@@ -109,6 +109,35 @@ int main(int argc, char **)
 			}
 		}
 
+		// #309/#326 sharpness guard: a solid background pixel adjacent to a sharp high-contrast MSAA edge
+		// must stay 100% untouched (zero 3x3 neighbor blur bleeding onto non-edge pixels).
+		{
+			const float bg[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+			const float edgeBar[8] = { 6.5f, 8.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+			ctx->ClearRenderTargetView(msRtv.Get(), bg);
+			ctx->UpdateSubresource(cb.Get(), 0u, nullptr, edgeBar, 0u, 0u);
+			ID3D11ShaderResourceView *none = nullptr;
+			ctx->PSSetShaderResources(0u, 1u, &none);
+			ctx->OMSetRenderTargets(1u, msRtv.GetAddressOf(), nullptr);
+			ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+			ctx->OMSetDepthStencilState(nullptr, 0u);
+			ctx->RSSetState(rs.Get());
+			const D3D11_VIEWPORT vp{ 0.0f, 0.0f, float(kW), float(kH), 0.0f, 1.0f };
+			ctx->RSSetViewports(1u, &vp);
+			ctx->IASetInputLayout(nullptr);
+			ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+			ctx->VSSetShader(vs.Get(), nullptr, 0u);
+			ctx->PSSetShader(ps.Get(), nullptr, 0u);
+			ctx->VSSetConstantBuffers(0u, 1u, cb.GetAddressOf());
+			ctx->PSSetConstantBuffers(0u, 1u, cb.GetAddressOf());
+			ctx->Draw(4u, 0u);
+			exec->BlitToBackbuffer(outRtv.Get(), kW, kH, msSrv.Get(), false, true, true);
+			if (!read() || px[5][1] != 0u || px[7][1] != 255u) {
+				printf("FAIL %ux: MSAA edge bled into solid neighbors (row5=%u row7=%u)\n", samples, px[5][1], px[7][1]);
+				ok = false;
+			}
+		}
+
 		// 0 = fixed-function, 1 = direct call, 2 and 3 = StretchRect with and without a view of the destination.
 		// A rail (0.94 px) must flicker clearly less than before, a window bar (0.45 px) and a sill (0.1 px) not more.
 		for (const float width : { 0.1f, 0.45f, 0.94f }) {

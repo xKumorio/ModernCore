@@ -190,6 +190,13 @@ VsToPs VsFfp3D(FfpVsIn inp)
 	o.pos = mul(posV, mProj); // mProj already holds exact Reversed-Z (near=1.0, far=0.0)
 	// Match the transpiled sky edge without shifting depth-tested world geometry or doubling the sprite offset.
 	bool ortho = viewportZ.z > 0.5f;
+	// Exact D3D9 constant NDC depth bias in D32_FLOAT RevZ (avoids exponent-dependent D3D11 rasterizer DepthBias jumps).
+	if (!ortho && mWorldInvT1.w != 0.0f && o.pos.w > 0.0f) {
+		float zRev = o.pos.z;
+		float zBiased = zRev - mWorldInvT1.w * o.pos.w;
+		if (zRev >= 0.0f && zRev <= o.pos.w) zBiased = clamp(zBiased, 0.0f, o.pos.w);
+		o.pos.z = zBiased;
+	}
 	if (ortho || (flags.x & kStateNoDepthHalfPx) != 0u) {
 		o.pos.x += viewport.z * o.pos.w;
 		o.pos.y -= viewport.w * o.pos.w;
@@ -379,7 +386,7 @@ cbuffer PsTexLightCB : register(b4) { float4 psTexLight; }; // x: t0 is an sRGB 
 float4 Tex0(float2 uv)
 {
 	float4 t = g_tex0.Sample(g_smp0, uv);
-	if (psTexLight.x > 0.5f) t.rgb = t.rgb <= 0.0031308f ? t.rgb * 12.92f : 1.055f * pow(abs(t.rgb), 1.0f / 2.4f) - 0.055f;
+	[branch] if (psTexLight.x > 0.5f) t.rgb = t.rgb <= 0.0031308f ? t.rgb * 12.92f : 1.055f * pow(abs(t.rgb), 1.0f / 2.4f) - 0.055f;
 	return t;
 }
 
@@ -865,14 +872,10 @@ bool CompileHlsl(const char *src, size_t len, const char *entry, const char *pro
 
 static constexpr char kResolveMsaaHlsl[] = R"(
 Texture2DMS<float4> g_texMs : register(t0);
-Texture2D<float4> g_means : register(t0);
 
-// A fixed-function resolve averages gamma-encoded colour. A bright line between two pixel rows then loses about half of
-// its light, so distant rails and window sills flicker while the camera moves. Two cheap passes keep it steady.
-// First pass: the mean of every pixel, by squared values (gamma 2.0, close to sRGB). A line much thinner than a pixel is
-// hit by one sample or none, so where little of the pixel is bright the mean of gamma codes is used instead: averaging
-// light would make those hits flash. The second target gets the same colour and marks pixels with an edge in alpha.
-void PsMsaaEdges(float4 pos : SV_POSITION, out float4 colour : SV_TARGET0, out float4 mean : SV_TARGET1)
+// Single-pass per-pixel linear-light MSAA resolve (gamma 2.0, close to sRGB). Conserves total light on
+// sub-pixel edges (eliminating distant rail flicker) with ZERO spatial neighbor blur (#309/#326).
+float4 PsResolveMsaa(float4 pos : SV_POSITION) : SV_TARGET
 {
 	uint w, h, count;
 	g_texMs.GetDimensions(w, h, count);
@@ -888,30 +891,13 @@ void PsMsaaEdges(float4 pos : SV_POSITION, out float4 colour : SV_TARGET0, out f
 		lo = min(lo, s.rgb);
 		hi = max(hi, s.rgb);
 	}
-	colour = first; // exact where nothing has to be averaged
-	if (edge) {
-		code /= count;
-		const float3 luma = float3(0.299, 0.587, 0.114);
-		const float lit = dot(code.rgb - lo, luma) / max(dot(hi - lo, luma), 1.0 / 255.0);
-		colour = float4(lerp(code.rgb, sqrt(light / count), saturate(2.0 * lit)), code.a);
-	}
-	mean = float4(colour.rgb, edge ? 1.0 : 0.0);
-}
-
-// Second pass, only next to edges and colour only: a small blur over the neighbour means, again by squared values,
-// so a line keeps its brightness between rows. It reads nine texels at any sample count.
-float4 Mean(int2 p, int2 last) { const float4 m = g_means.Load(int3(clamp(p, 0, last), 0)); return float4(m.rgb * m.rgb, m.a); }
-float4 PsResolveMsaa(float4 pos : SV_POSITION) : SV_TARGET
-{
-	uint w, h;
-	g_means.GetDimensions(w, h);
-	const int2 p = int2(pos.xy), last = int2(w, h) - 1;
-	const float4 own = Mean(p, last);
-	const float4 sides = Mean(p + int2(-1, 0), last) + Mean(p + int2(1, 0), last) + Mean(p + int2(0, -1), last) + Mean(p + int2(0, 1), last);
-	[branch] if (own.a + sides.a == 0.0) discard;
-	const float4 corners = Mean(p - 1, last) + Mean(p + 1, last) + Mean(p + int2(1, -1), last) + Mean(p + int2(-1, 1), last);
-	const float a = 0.15, b = 1.0 - 2.0 * a;
-	return float4(sqrt(own.rgb * (b * b) + sides.rgb * (a * b) + corners.rgb * (a * a)), 1);
+	if (!edge) return first; // exact bit-for-bit preservation on flat/interior pixels
+	code /= count;
+	const float3 luma = float3(0.299, 0.587, 0.114);
+	const float lit = dot(code.rgb - lo, luma) / max(dot(hi - lo, luma), 1.0 / 255.0);
+	// Suppress 1/8 single-sample flashes (lit <= 0.125) while keeping >=2/8 coverage in pure linear light
+	// so thin bars do not amplify peak swing and 0.94 px rails conserve light with zero spatial blur.
+	return float4(lerp(code.rgb, sqrt(light / count), saturate((lit - 0.13) * 8.0)), code.a);
 }
 )";
 
@@ -922,7 +908,7 @@ bool FfpShaders::Init(ID3D11Device *dev)
 	const size_t psLen = sizeof(kFfpPsHlsl) - 1;
 	std::vector<uint8_t> psDxbc, psAtMsaaBc, psTexModNoAtBc, psTexModAtBc, psTexModAtMsaaBc, psTexOnlyNoAtBc, psColorNoAtBc;
 	std::vector<uint8_t> psColorAtBc, psTfacNoAtBc, psTfacTexAlphaAtBc, psConstTexAlphaBc, psCarEnvNoAtBc, psCarEnvAtBc;
-	std::vector<uint8_t> blitVsDxbc, blitRectVsDxbc, hudTileVsDxbc, blitPsDxbc, blitOpaquePsDxbc, blitGammaPsDxbc, resolveMsaaPsDxbc, msaaEdgesPsDxbc, solidPsDxbc, hudCompPsDxbc;
+	std::vector<uint8_t> blitVsDxbc, blitRectVsDxbc, hudTileVsDxbc, blitPsDxbc, blitOpaquePsDxbc, blitGammaPsDxbc, resolveMsaaPsDxbc, solidPsDxbc, hudCompPsDxbc;
 
 	if (!CompileHlsl(kFfpVsHlsl, vsLen, "VsFfp3D",             "vs_5_0", vs3dDxbc)           ||
 	    !CompileHlsl(kFfpVsHlsl, vsLen, "VsFfpRHW",            "vs_5_0", vsRhwDxbc)          ||
@@ -946,7 +932,6 @@ bool FfpShaders::Init(ID3D11Device *dev)
 	    !CompileHlsl(kFfpPsHlsl, psLen, "PsBlitOpaque",        "ps_5_0", blitOpaquePsDxbc)   ||
 	    !CompileHlsl(kFfpPsHlsl, psLen, "PsBlitGamma",         "ps_5_0", blitGammaPsDxbc)    ||
 	    !CompileHlsl(kResolveMsaaHlsl, sizeof(kResolveMsaaHlsl) - 1, "PsResolveMsaa", "ps_5_0", resolveMsaaPsDxbc)  ||
-	    !CompileHlsl(kResolveMsaaHlsl, sizeof(kResolveMsaaHlsl) - 1, "PsMsaaEdges",   "ps_5_0", msaaEdgesPsDxbc)    ||
 	    !CompileHlsl(kFfpPsHlsl, psLen, "PsSolid",             "ps_5_0", solidPsDxbc)        ||
 	    !CompileHlsl(kFfpPsHlsl, psLen, "PsHudComp",           "ps_5_0", hudCompPsDxbc)) {
 		return false;
@@ -979,7 +964,6 @@ bool FfpShaders::Init(ID3D11Device *dev)
 	    FAILED(dev->CreatePixelShader(blitOpaquePsDxbc.data(),    blitOpaquePsDxbc.size(),   nullptr, &psBlitOpaque))        ||
 	    FAILED(dev->CreatePixelShader(blitGammaPsDxbc.data(),     blitGammaPsDxbc.size(),    nullptr, &psBlitGamma))         ||
 	    FAILED(dev->CreatePixelShader(resolveMsaaPsDxbc.data(),   resolveMsaaPsDxbc.size(),  nullptr, &psResolveMsaa))       ||
-	    FAILED(dev->CreatePixelShader(msaaEdgesPsDxbc.data(),     msaaEdgesPsDxbc.size(),    nullptr, &psMsaaEdges))         ||
 	    FAILED(dev->CreatePixelShader(solidPsDxbc.data(),         solidPsDxbc.size(),        nullptr, &psSolid))             ||
 	    FAILED(dev->CreatePixelShader(hudCompPsDxbc.data(),       hudCompPsDxbc.size(),      nullptr, &psHudComp))) {
 		Shutdown();
@@ -1015,7 +999,6 @@ void FfpShaders::Shutdown()
 	if (psBlitOpaque)       { psBlitOpaque->Release();       psBlitOpaque        = nullptr; }
 	if (psBlitGamma)        { psBlitGamma->Release();        psBlitGamma         = nullptr; }
 	if (psResolveMsaa)      { psResolveMsaa->Release();      psResolveMsaa       = nullptr; }
-	if (psMsaaEdges)        { psMsaaEdges->Release();        psMsaaEdges         = nullptr; }
 	if (psSolid)            { psSolid->Release();            psSolid             = nullptr; }
 	if (psHudComp)          { psHudComp->Release();          psHudComp           = nullptr; }
 }

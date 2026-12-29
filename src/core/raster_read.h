@@ -49,14 +49,37 @@ uintptr_t ForwardedRasterRead(uintptr_t caller, uintptr_t frame, uintptr_t src, 
 	return MatchesRasterRead(args[0], env, read) ? args[0] : 0;
 }
 
+// Generic bounded stack scan when another Arizona/SAMPFUNCS/mod hook wraps GetRenderTargetData (#240/#258):
+// locates the exact x86 stdcall frame [kRasterReadReturn, <this>, src, dst] and validates the RW callsite bytes.
+template<class Read>
+uintptr_t ScannedRasterRead(uintptr_t frame, uintptr_t src, uintptr_t dst, const EnvInfo &env, Read read)
+{
+	if (!frame || !env.hasArizona || !env.isGta10US || env.hasAmazing) return 0;
+	static_assert(sizeof(uintptr_t) == 4);
+	constexpr size_t kScanSlots = 48u;
+	if (frame > UINTPTR_MAX - (kScanSlots + 4u) * sizeof(uintptr_t)) return 0;
+	uintptr_t words[kScanSlots + 4u]{};
+	if (!read(reinterpret_cast<const void *>(frame), words, sizeof(words))) return 0;
+	for (size_t i = 1u; i < kScanSlots; ++i) {
+		if (words[i] == gta::kRasterReadReturn && words[i + 2u] == src && words[i + 3u] == dst)
+			return MatchesRasterRead(words[i], env, read) ? words[i] : 0;
+	}
+	return 0;
+}
+
 inline uintptr_t RasterReadOrigin(uintptr_t caller, uintptr_t frame, uintptr_t src, uintptr_t dst)
 {
 	const auto &env = SentinelEnv();
 	if (MatchesRasterRead(caller, env, SafeReadBytes)) return caller;
-	if (!env.hasArizona || !env.hasSAMPFUNCS || !env.isGta10US || env.hasAmazing) return 0;
-	uintptr_t begin = 0, end = 0;
-	if (!GetModuleImageRange(GetModuleHandleW(L"SAMPFUNCS.asi"), begin, end)) return 0;
-	return ForwardedRasterRead(caller, frame, src, dst, env, begin, end, SafeReadBytes);
+	if (!env.hasArizona || !env.isGta10US || env.hasAmazing) return 0;
+	if (env.hasSAMPFUNCS) {
+		uintptr_t begin = 0, end = 0;
+		if (GetModuleImageRange(GetModuleHandleW(L"SAMPFUNCS.asi"), begin, end)) {
+			if (const uintptr_t sf = ForwardedRasterRead(caller, frame, src, dst, env, begin, end, SafeReadBytes))
+				return sf;
+		}
+	}
+	return ScannedRasterRead(frame, src, dst, env, SafeReadBytes);
 }
 
 } // namespace mc

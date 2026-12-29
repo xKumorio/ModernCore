@@ -147,6 +147,58 @@ int main()
 	}
 	geom.flags |= rw::kRpGeomNormals;
 	Check(cache.Route(tree, true, true) == PrelightRoute::Ordinary, "meshes with normals changed");
+
+	// Hash-collision regression (#308): up to 4 verified geometries landing in the same set
+	// must all remain Ordinary instead of permanently evicting each other into passthrough.
+	cache.Clear();
+	static rw::RpGeometry pool[25000]{};
+	static uint8_t counts[8192]{};
+	rw::RpGeometry *colliders[4]{};
+	auto setOf = [](const rw::RpGeometry *g) -> uint32_t {
+		const auto key = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g) >> 4u);
+		return (key * 2654435761u) >> 19u;
+	};
+	uint32_t targetSet = UINT32_MAX;
+	for (auto &g : pool) {
+		const uint32_t s = setOf(&g);
+		if (++counts[s] == 4u) { targetSet = s; break; }
+	}
+	int found = 0;
+	if (targetSet != UINT32_MAX) {
+		for (auto &g : pool) {
+			if (setOf(&g) == targetSet) {
+				colliders[found++] = &g;
+				if (found == 4) break;
+			}
+		}
+	}
+	Check(found == 4, "failed to locate 4 colliding geometry addresses in test pool");
+	int repTokens[4] = {10, 11, 12, 13};
+	for (int i = 0; i < found; ++i) {
+		colliders[i]->flags = 0x2eu;
+		colliders[i]->preLitLum = &night;
+		colliders[i]->repEntry = &repTokens[i];
+		cache.Remember(colliders[i], false);
+	}
+	for (int i = 0; i < found; ++i) {
+		rw::RpAtomic a{};
+		a.geometry = colliders[i];
+		Check(cache.Route(a, true, false) == PrelightRoute::Ordinary,
+		      "colliding verified geometry was evicted into slow passthrough");
+	}
+	cache.Evict(colliders[0]);
+	{
+		rw::RpAtomic a0{};
+		a0.geometry = colliders[0];
+		Check(cache.Route(a0, true, false) == PrelightRoute::Client, "evicted way still trusted");
+		for (int i = 1; i < found; ++i) {
+			rw::RpAtomic ai{};
+			ai.geometry = colliders[i];
+			Check(cache.Route(ai, true, false) == PrelightRoute::Ordinary,
+			      "evicting one way disturbed sibling ways in same set");
+		}
+	}
+
 	std::printf("instance_prelight failures=%d\n", failures);
 	return failures ? 1 : 0;
 }

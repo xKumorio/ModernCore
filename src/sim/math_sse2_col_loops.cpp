@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "math_sse2.h"
+#include "surface_index.h"
 
 #include <immintrin.h>
 #include <malloc.h>
@@ -82,11 +83,13 @@ __forceinline bool PointInTri2D(uint8_t orient, const CompressedVec &va, const C
 
 __forceinline bool IsSeeThroughFast(uint8_t mat) noexcept
 {
+	if (!SurfaceIndexValid(mat)) return false;
 	return ((*reinterpret_cast<const uint32_t *>(0x00B79538u + 0x94u + static_cast<uint32_t>(mat) * 12u) >> 12u) & 1u) != 0u;
 }
 
 __forceinline bool IsShootThroughFast(uint8_t mat) noexcept
 {
+	if (!SurfaceIndexValid(mat)) return false;
 	return ((*reinterpret_cast<const uint32_t *>(0x00B79538u + 0x94u + static_cast<uint32_t>(mat) * 12u) >> 13u) & 1u) != 0u;
 }
 

@@ -2,6 +2,7 @@
 #include "d3d11_cmd_stream.h"
 #include "d3d_util.h"
 #include "stretch_liveness_policy.h"
+#include "exec_cmd_budget.h"
 #include "../core/config.h"
 #include "../core/debug_diag.h"
 #include "../core/debug_session.h"
@@ -9,6 +10,7 @@
 #include "../core/log.h"
 #include "../core/stall_progress.h"
 #include <algorithm>
+#include <stdio.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +19,63 @@ namespace mc::gfx {
 
 namespace {
 constexpr uint32_t kMaxFanTris = 16384u;
+
+// Only ever called for the three busiest ops of a slow frame, so the switch costs nothing.
+const char *CmdOpName(uint8_t op)
+{
+	switch (static_cast<CmdOp>(op)) {
+	case CmdOp::UploadBuffer: return "UploadBuffer";
+	case CmdOp::UploadTex2D: return "UploadTex2D";
+	case CmdOp::GenerateMips: return "GenerateMips";
+	case CmdOp::ResetState: return "ResetState";
+	case CmdOp::SyncPodState: return "SyncPodState";
+	case CmdOp::SetTargets: return "SetTargets";
+	case CmdOp::SetViewport: return "SetViewport";
+	case CmdOp::SetScissor: return "SetScissor";
+	case CmdOp::Clear: return "Clear";
+	case CmdOp::StretchRect: return "StretchRect";
+	case CmdOp::SetRS: return "SetRS";
+	case CmdOp::SetTSS: return "SetTSS";
+	case CmdOp::SetSampler: return "SetSampler";
+	case CmdOp::SetTexture: return "SetTexture";
+	case CmdOp::SetTransform: return "SetTransform";
+	case CmdOp::SetMaterial: return "SetMaterial";
+	case CmdOp::SetLight: return "SetLight";
+	case CmdOp::LightEnable: return "LightEnable";
+	case CmdOp::SetVS: return "SetVS";
+	case CmdOp::SetPS: return "SetPS";
+	case CmdOp::SetVSConstF: return "SetVSConstF";
+	case CmdOp::SetPSConstF: return "SetPSConstF";
+	case CmdOp::SetVSConstB: return "SetVSConstB";
+	case CmdOp::SetPSConstB: return "SetPSConstB";
+	case CmdOp::SetVSConstI: return "SetVSConstI";
+	case CmdOp::SetPSConstI: return "SetPSConstI";
+	case CmdOp::SetStream: return "SetStream";
+	case CmdOp::SetStreamFreq: return "SetStreamFreq";
+	case CmdOp::SetIndices: return "SetIndices";
+	case CmdOp::SetVDecl: return "SetVDecl";
+	case CmdOp::SetFvf: return "SetFvf";
+	case CmdOp::DrawPrim: return "DrawPrim";
+	case CmdOp::DrawIndexed: return "DrawIndexed";
+	case CmdOp::DrawUP: return "DrawUP";
+	case CmdOp::DrawIndexedUP: return "DrawIndexedUP";
+	case CmdOp::RetainedUploadVerts: return "RetainedUploadVerts";
+	case CmdOp::RetainedUploadIndices: return "RetainedUploadIndices";
+	case CmdOp::RetainedUploadSkinnedVerts: return "RetainedUploadSkinnedVerts";
+	case CmdOp::RetainedUploadSkinnedIndices: return "RetainedUploadSkinnedIndices";
+	case CmdOp::RetainedBatch: return "RetainedBatch";
+	case CmdOp::RetainedSkinnedBatch: return "RetainedSkinnedBatch";
+	case CmdOp::RetainedIm3DBatch: return "RetainedIm3DBatch";
+	case CmdOp::RetainedEvictTex: return "RetainedEvictTex";
+	case CmdOp::RetainedTrimPools: return "RetainedTrimPools";
+	case CmdOp::RetainedUploadMotion: return "RetainedUploadMotion";
+	case CmdOp::SetPassthroughMotion: return "SetPassthroughMotion";
+	case CmdOp::WorldTextBatch: return "WorldTextBatch";
+	case CmdOp::SetRadarTransform: return "SetRadarTransform";
+	case CmdOp::World2DAnchors: return "World2DAnchors";
+	}
+	return "?";
+}
 } // namespace
 
 // -----------------------------------------------------------------------------
@@ -39,6 +98,7 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
                                  ID3D11RenderTargetView *overrideMainRtv, ID3D11Texture2D *overrideMainTex,
                                  float subTickAlpha, bool preserveReplay, float projScale, float radarDYaw, bool prepareOnly, bool willPinReplay)
 {
+	if (FAILED(m_deviceLostHr)) return false;
 	const bool dumping = DebugDumpBeginRenderExec(buf.FrameSeq(), isReplay);
 	const bool manual = g_manualTrace.load(std::memory_order_relaxed);
 	DebugDriveScope drive(manual && !preserveReplay ? g_debugCaptureId.load(std::memory_order_acquire) : 0u,
@@ -52,7 +112,7 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 	m_curRepMapCnt = 0u; m_curRepExtraDraws = 0u;
 	m_replayLiveView = liveViewOverride; m_replayProjScale = projScale; m_replayRadarDYaw = radarDYaw;
 	m_subTickBackAlpha = (subTickAlpha < 0.0f) ? 1.0f : ((subTickAlpha > 1.0f) ? 0.0f : (1.0f - subTickAlpha));
-	m_curPassthroughMotionId = 0; m_radarMode = 0; m_radarScissorActive = false; m_w2dSuppress = false;
+	m_curPassthroughMotionId = 0; m_radarMode = 0; m_radarScissorActive = false; m_w2dSuppress = false; m_w2dSuppressDepth = 0u; m_sawRhwZMask = false;
 	if (!keepReplay) { m_curFrameSeq = buf.FrameSeq(); m_lastResolvedMainSrv = nullptr; }
 	m_vsFrame3dDirty = m_vsFrameRhwDirty = true;
 	if (!isReplay || !m_hasSimPod || m_needBindReset) { InvalidateBindCache(); m_needBindReset = false; }
@@ -99,12 +159,19 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 	uint64_t qUpBuf = 0, qUpTex = 0, qRetUp = 0, qRetR = 0, qRetS = 0, qRetI = 0, qRetW = 0;
 	uint32_t cUpBuf = 0, cUpTex = 0, cRetUp = 0;
 	if (profExec) QueryPerformanceCounter(&exT0);
+	// A QPC pair around every command is only affordable while a debug session is recording, which is
+	// also the only time EXEC_SLOW reaches the log.
+	const bool profCmd = profExec && IsDebugSessionActive();
+	ExecCmdBudget cmdBudget;
+	uint8_t cmdOpCur = 0u;
+	int64_t cmdQpcAt = 0;
 	ID3D11Resource *mainColorRes = nullptr;
 	MainTargetInfo mtInfo{};
 	bool mtHit = false;
 	if (keepReplay) {
 		// Offscreen flush never renders to mainRtv and must not overwrite m_cachedMtInfo for the pinned Replay slot.
-	} else if (isReplay && m_cachedMtSeq == buf.FrameSeq() && m_cachedMtRtv == mainRtv) {
+	} else if (isReplay && m_cachedMtSeq == buf.FrameSeq() && m_cachedMtRtv == mainRtv &&
+	           m_cachedMtAoActive == (g_cfg.ambientOcclusion > 0u)) {
 		mtInfo = m_cachedMtInfo;
 		mtHit  = true;
 	}
@@ -117,7 +184,7 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 		mainRtv->GetResource(&mainColorRes);
 	if (!keepReplay && !mtHit) {
 		mtInfo = AnalyzeMainTarget(buf, mainRtv, mainColorRes, !isReplay);
-		if (!isReplay) { m_cachedMtInfo = mtInfo; m_cachedMtSeq = buf.FrameSeq(); m_cachedMtRtv = mainRtv; }
+		if (!isReplay) { m_cachedMtInfo = mtInfo; m_cachedMtSeq = buf.FrameSeq(); m_cachedMtRtv = mainRtv; m_cachedMtAoActive = (g_cfg.ambientOcclusion > 0u); }
 	}
 	const bool effReusesOff = mtInfo.reusesOffscreenRt && !(isReplay && mtInfo.smallOffReuseOk);
 	const bool effBindsMain2 = (isReplay && !effReusesOff) ? mtInfo.replayBindsMainAsSrv : mtInfo.bindsMainAsSrv;
@@ -133,6 +200,7 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 	const bool useInShaderCf = !keepReplay && mtInfo.cfFold.valid && mtInfo.cfFold.inShaderOk &&
 	                           (isReplay || !mtInfo.bindsMainAsSrv) && (m_cbCfMulActive != nullptr) && (m_cbCfMulIdent != nullptr);
 	const bool prepSkip = prepareOnly && !isReplay && !keepReplay && directToBb &&
+	                      !mtInfo.hasUnsafeDynamicPreDraw &&
 	                      !mtInfo.reusesOffscreenRt && !effBindsMain2 && !dumping &&
 	                      !m_gpuProfActive && m_cbReplayValid && (!mtInfo.cfFold.valid || useInShaderCf);
 	m_hasHudSpans = (mtInfo.hudSpanCount > 0u);
@@ -140,8 +208,13 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 	const bool snapsOk = !keepReplay && !directToBb && mainColorRes && (isReplay || (willPinReplay && !mtInfo.overwritesMainFirst)) && EnsureSimColorSnapshots(mainColorRes);
 	const bool wantMsaa2d = !keepReplay && !directToBb && !m_prepSkipDraw && mtInfo.mainIsMsaa &&
 	                        mtInfo.msaa2dStartOff != UINT32_MAX && mainColorRes && EnsureMsaa2dTarget(mainColorRes);
-	bool msaa2dActive = false; m_curRtIsMsaa = false; if (m_retainedReady) m_retained.SetRtIsMsaa(false);
-	if (!isReplay && !keepReplay) { m_lastPrepSkippedDraw = prepSkip; m_lastSimDirectBb = directToBb && !mtInfo.reusesOffscreenRt && !effBindsMain2; }
+	bool msaa2dActive = false; m_curRtIsMsaa = false; m_curRtSampleCount = 1u; if (m_retainedReady) m_retained.SetRtIsMsaa(false);
+	if (!isReplay && !keepReplay) {
+		m_lastPrepSkippedDraw = prepSkip;
+		m_lastSimDirectBb = directToBb && !mtInfo.reusesOffscreenRt && !effBindsMain2;
+		m_lastSimUnsafeForReplay = mtInfo.hasUnsafeDynamicPreDraw;
+		CapturePreFrameBufBackups();
+	}
 	if (m_retainedReady && prepSkip) m_retained.SetPrepSkipDraw(true);
 	if (m_retainedReady && !keepReplay && !isReplay && !buf.MotionDeltas().empty())
 		m_retained.UploadMotionDeltas(buf.MotionDeltas().data(), static_cast<uint32_t>(buf.MotionDeltas().size()));
@@ -195,7 +268,7 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 
 	auto profPassthrough = [&](bool isStrip = false) {
 		const bool onOff  = (m_execMainRtv && m_curRtv != m_execMainRtv);
-		const bool isCust = (m_vs && m_vs->Compiled().vs) || (m_ps && m_ps->Compiled().ps);
+		const bool isCust = (m_vs && m_vs->HasCompiledOrPending()) || (m_ps && m_ps->Compiled().ps);
 		if (m_gpuProfActive) SwitchGpuProfBucket(onOff ? GpuProfBucket::Off : (isCust ? GpuProfBucket::Cust : GpuProfBucket::Ffp));
 		if (!isReplay && !keepReplay && IsDebugSessionActive()) DebugSessionRecordPassthrough(IsRhwPosAtZero(m_vdecl, m_fvf), isCust, (m_tex[1] != nullptr && m_tss[1][D3DTSS_COLOROP] > D3DTOP_DISABLE), isStrip, onOff);
 	};
@@ -220,14 +293,16 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 	const bool wantRecordCl = isReplay && m_driverCmdLists && m_defCtx && !m_replayCl &&
 	                          (m_replayClSeqCount >= 1u || hudCnt == 0u) && (m_replayClFailedSeq != buf.FrameSeq()) &&
 	                          (effectiveMainRtv != nullptr) && !dumping &&
-	                          !anyRepHudCapture &&
+	                          !anyRepHudCapture && !buf.HasPendingVs() &&
 	                          (!liveViewOverride || !m_retainedReady || m_retained.IsReplayViewInWideGuard(*liveViewOverride, projScale));
 	ID3D11DeviceContext  *savedImmCtx  = nullptr;
 	ID3D11DeviceContext1 *savedImmCtx1 = nullptr;
 	if (wantRecordCl) {
 		PreUploadUnsafeSingleGenBufs(buf);
 		BeginReplayClRecordCtx(buf, mtInfo, liveViewOverride, radarDYaw, savedImmCtx, savedImmCtx1);
+		RestorePreFrameBufBackups();
 	} else {
+		if (isReplay) RestorePreFrameBufBackups();
 		if (isReplay && !m_replayCl && IsDebugSessionActive()) {
 			const uint8_t r = (!m_driverCmdLists || !m_defCtx) ? 0u : ((m_replayClSeqCount < 1u) ? 1u : ((m_replayClFailedSeq == buf.FrameSeq()) ? 2u : ((!effectiveMainRtv) ? 3u : (dumping ? 4u : (anyRepHudCapture ? 5u : 6u)))));
 			DebugDeepRecordClSkip(r);
@@ -255,11 +330,23 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 
 	const bool retrying = m_skippedCmds.Active(&buf, buf.FrameSeq());
 	while (p + sizeof(CmdHeader) <= end) {
+		if (FAILED(m_deviceLostHr)) {
+			if (m_recordingReplayCl) AbortReplayCl("devLost");
+			break;
+		}
 		if ((++cmdLoopIter & 255u) == 0u)
 			g_stallProgress.RenderBeat(static_cast<uint32_t>(GetTickCount64()));
 		const auto *hdr = reinterpret_cast<const CmdHeader *>(p);
 		if (hdr->size < sizeof(CmdHeader) || p + hdr->size > end)
 			break;
+		if (profCmd) {
+			LARGE_INTEGER cmdNow{};
+			QueryPerformanceCounter(&cmdNow);
+			if (cmdQpcAt != 0)
+				cmdBudget.Add(cmdOpCur, static_cast<uint64_t>(cmdNow.QuadPart - cmdQpcAt));
+			cmdOpCur = static_cast<uint8_t>(hdr->op);
+			cmdQpcAt  = cmdNow.QuadPart;
+		}
 		const void *pay = hdr + 1;
 		const uint32_t cmdOff = static_cast<uint32_t>(p - cmdStart);
 		m_execCmdOff = cmdOff; m_execOp = hdr->op;
@@ -288,7 +375,7 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 			flushSimDynPrimBatch(); m_canCoalesceDynPrim = false;
 			ResolveColour(mainColorRes, 0u, m_msaa2dTex, 0u, m_msaa2dRtv);
 			msaa2dActive = true; activeMainRtv = m_msaa2dRtv; m_execMainRtv = m_msaa2dRtv;
-			m_curRtIsMsaa = false; if (m_retainedReady) m_retained.SetRtIsMsaa(false);
+			m_curRtIsMsaa = false; m_curRtSampleCount = 1u; if (m_retainedReady) m_retained.SetRtIsMsaa(false);
 			if (m_curRtv == effectiveMainRtv) {
 				if (m_curRtRes) m_curRtRes->Release();
 				m_curRtRes = m_msaa2dTex; m_curRtRes->AddRef();
@@ -359,6 +446,7 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 			m_canCoalesceDynPrim = false;
 			if (!isReplay) {
 				ResetOnDeviceReset();
+				m_sawRhwZMask = false;
 				msaa2dActive  = false;
 				activeMainRtv = effectiveMainRtv;
 				m_execMainRtv = activeMainRtv;
@@ -393,7 +481,7 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 			}
 			if (boundDsv != m_curDsv && m_retainedReady) m_retained.InvalidateHiZ();
 			m_curRtv = boundRtv; m_curDsv = boundDsv; m_curRoDsv = (isMainTarget && msaa2dActive) ? nullptr : c.roDsv;
-			m_curRtIsMsaa = isMainTarget && mtInfo.mainIsMsaa && !msaa2dActive && !directToBb; if (m_retainedReady) m_retained.SetRtIsMsaa(m_curRtIsMsaa && !m_isVirtualGpu);
+			m_curRtIsMsaa = isMainTarget && mtInfo.mainIsMsaa && !msaa2dActive && !directToBb; m_curRtSampleCount = m_curRtIsMsaa ? mtInfo.mainSampleCount : 1u; if (m_retainedReady) m_retained.SetRtIsMsaa(m_curRtIsMsaa && !m_isVirtualGpu);
 			m_curDsSrv = (isMainTarget && msaa2dActive) ? nullptr : c.dsSrv; m_dsvBoundRo = false;
 			m_curRtW = c.rtW; m_curRtH = c.rtH;
 			// Force CB/SRV re-bind on RT switch so Sim records CbReplayEntry for Replay (both MAIN and reused OFF).
@@ -450,7 +538,10 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 			flushSimDynPrimBatch(); m_canCoalesceDynPrim = false;
 			const bool targetsMain = c.rtv ? (c.rtv == mainRtv) : (m_curRtv == activeMainRtv);
 			if (isReplay && mainRtv && !targetsMain && (!effReusesOff || (leaveSome && mtInfo.KeepsTarget(c.rtv ? c.rtv : m_curRtv)))) break;
-			if (targetsMain) mainCopiedToSrc = false;
+			if (targetsMain) {
+				mainCopiedToSrc = false;
+				if ((c.flags & D3DCLEAR_ZBUFFER) != 0u) m_sawRhwZMask = false;
+			}
 			if (m_prepSkipDraw && targetsMain) {
 				if ((c.flags & D3DCLEAR_TARGET) || ((directToBb || (isReplay && mtInfo.overwritesMainFirst)) && !mtInfo.clearsColorFirst)) didDirectColorClear = true;
 				if ((c.flags & D3DCLEAR_ZBUFFER) && m_retainedReady) m_retained.InvalidateHiZ();
@@ -694,9 +785,22 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 		}
 		case CmdOp::SetVSConstB: m_vsConstB = static_cast<const CmdSetU32 *>(pay)->value; m_dirtyFlags |= 0x0020u; ++m_nonRhwStateEpoch; break;
 		case CmdOp::SetPSConstB: m_psConstB = static_cast<const CmdSetU32 *>(pay)->value; m_dirtyFlags |= 0x0040u; ++m_nonRhwStateEpoch; break;
+		case CmdOp::SetVSConstI:
+		case CmdOp::SetPSConstI: {
+			// Unlike the float ring, nothing on replay remembers these per draw, so always apply them.
+			const auto &c = *static_cast<const CmdSetConstF *>(pay);
+			const bool isPs = hdr->op == CmdOp::SetPSConstI;
+			if (const uint8_t *src = buf.ArenaPtr(c.arenaOff)) if (c.startReg < 16u) memcpy(&(isPs ? m_psConstI : m_vsConstI)[c.startReg * 4u], src, (std::min)(c.count, 16u - c.startReg) * 16u);
+			m_dirtyFlags |= isPs ? 0x0040u : 0x0020u; ++m_nonRhwStateEpoch; break;
+		}
 		case CmdOp::SetStream: {
 			const auto &c = *static_cast<const CmdSetStream *>(pay);
 			if (c.stream < 4u && (m_streams[c.stream] != c.buf || m_streamOff[c.stream] != c.offset || m_streamStr[c.stream] != c.stride)) { m_streams[c.stream] = c.buf; m_streamOff[c.stream] = c.offset; m_streamStr[c.stream] = c.stride; }
+			break;
+		}
+		case CmdOp::SetStreamFreq: {
+			const auto &c = *static_cast<const CmdSetStreamFreq *>(pay);
+			if (c.stream < kStreamFreqStreams) m_streamFreq[c.stream] = c.value;
 			break;
 		}
 		case CmdOp::SetIndices: { const auto &c = *static_cast<const CmdSetIndices *>(pay); m_ib = c.buf; m_ibFmt = c.fmt; break; }
@@ -706,6 +810,26 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 			if (skipDraw) break;
 			if (m_curRtv == activeMainRtv) mainCopiedToSrc = false;
 			const auto &c = *static_cast<const CmdDrawPrim *>(pay);
+			// D3D9 hardware instancing (ModernCore_INSTANCING.md step 3): same vertices, N instances. The
+			// coalescing and promote paths below assume one instance, so an instanced draw goes straight
+			// through the passthrough branch.
+			{
+				const uint32_t inst = InstanceCountFromStreamFreqs(m_streamFreq, kStreamFreqStreams);
+				if (inst > 1u) {
+					if (!isReplay && !keepReplay && !m_dynBufStats.empty())
+						MarkStreamsNotPromoted(buf, (m_curRtv == activeMainRtv) || mtInfo.reusesOffscreenRt);
+					if (m_hudCapturing) m_hudLayers[m_hudCaptureIdx].tileMask = 0xFFFFFFFFu;
+					++passDrawCnt;
+					profPassthrough();
+					BindPipelineForDraw(isReplay, cmdOff, c.primType, c.primCount);
+					if ((m_recordingReplayCl && m_clAbort) || m_intConstsLost) break;
+					if (dumping) DumpDrawState("DrawPrimInst", c.primType, c.primCount, static_cast<int32_t>(c.startVertex), 0u, liveViewOverride != nullptr);
+					if (m_prepSkipDraw && m_curRtv == effectiveMainRtv) break;
+					BindIaDrawState(m_streams, m_streamStr, m_streamOff, 4u, nullptr, DXGI_FORMAT_UNKNOWN, MapTopology(c.primType));
+					m_ctx->DrawInstanced(PrimToVertCountHelper(c.primType, c.primCount), inst, c.startVertex, 0u);
+					break;
+				}
+			}
 			// Replay fast path: draw coalesced multi-discard 2D/text batches directly from m_upVb (0 Map/0 discard!).
 			if (isReplay) {
 				if (const DynPrimSpan *dp = FindDynPrimSpan(cmdOff)) {
@@ -713,7 +837,7 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 					if (m_hudCapturing) m_hudLayers[m_hudCaptureIdx].tileMask |= dp->tileMask;
 					++passDrawCnt;
 					BindPipelineForDraw(true, cmdOff, static_cast<D3DPRIMITIVETYPE>(dp->primType), dp->primCount);
-					if (m_recordingReplayCl && m_clAbort) break;
+					if ((m_recordingReplayCl && m_clAbort) || m_intConstsLost) break;
 					const bool w2d = (dp->tagBaseIdx != UINT32_MAX);
 					UINT str = dp->stride, off = w2d ? (dp->baseVert * dp->stride) : 0u;
 					if (dp->primType == D3DPT_TRIANGLEFAN && dp->primCount > 0u && m_fanIb) {
@@ -742,7 +866,7 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 			++passDrawCnt;
 			profPassthrough();
 			BindPipelineForDraw(isReplay, cmdOff, c.primType, c.primCount);
-			if (m_recordingReplayCl && m_clAbort) break;
+			if ((m_recordingReplayCl && m_clAbort) || m_intConstsLost) break;
 			if (dumping) DumpDrawState("DrawPrim", c.primType, c.primCount, static_cast<int32_t>(c.startVertex), 0u, liveViewOverride != nullptr);
 			if (m_prepSkipDraw && m_curRtv == activeMainRtv) break;
 			const uint32_t moonTag = isReplay && liveViewOverride ? m_world2d.MoonTag(cmdOff) : UINT32_MAX;
@@ -782,7 +906,7 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 				}
 				profPassthrough();
 				BindPipelineForDraw(isReplay, cmdOff, c.primType, c.primCount);
-				if (m_recordingReplayCl && m_clAbort) break;
+				if ((m_recordingReplayCl && m_clAbort) || m_intConstsLost) break;
 				const INT drawBv = fanUseUpVb ? static_cast<INT>(fanBaseV) : c.baseVertex;
 				if (dumping) DumpDrawState("DrawIdxFan", c.primType, c.primCount, drawBv, startI, liveViewOverride != nullptr);
 				if (m_prepSkipDraw && m_curRtv == effectiveMainRtv) break;
@@ -796,13 +920,30 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 				break;
 			}
 			if (!m_ib) break;
+			{
+				const uint32_t inst = InstanceCountFromStreamFreqs(m_streamFreq, kStreamFreqStreams);
+				if (inst > 1u) {
+					if (!isReplay && !keepReplay && !m_dynBufStats.empty())
+						MarkIndexedBuffersNotPromoted(buf, c, repExecIdx);
+					if (m_hudCapturing) m_hudLayers[m_hudCaptureIdx].tileMask = 0xFFFFFFFFu;
+					++passDrawCnt;
+					profPassthrough();
+					BindPipelineForDraw(isReplay, cmdOff, c.primType, c.primCount);
+					if ((m_recordingReplayCl && m_clAbort) || m_intConstsLost) break;
+					if (dumping) DumpDrawState("DrawIdxInst", c.primType, c.primCount, c.baseVertex, c.startIndex, liveViewOverride != nullptr);
+					if (m_prepSkipDraw && m_curRtv == effectiveMainRtv) break;
+					BindIaDrawState(m_streams, m_streamStr, m_streamOff, 4u, m_ib, m_ibFmt, MapTopology(c.primType));
+					m_ctx->DrawIndexedInstanced(PrimToVertCountHelper(c.primType, c.primCount), inst, c.startIndex, c.baseVertex, 0u);
+					break;
+				}
+			}
 			if (isReplay) {
 				if (const DynIdxSpan *di = FindDynIdxSpan(cmdOff)) {
 					if (m_hudCapturing) m_hudLayers[m_hudCaptureIdx].tileMask |= di->tileMask;
 					++passDrawCnt;
 					profPassthrough();
 					BindPipelineForDraw(true, cmdOff, c.primType, c.primCount);
-					if (m_recordingReplayCl && m_clAbort) break;
+					if ((m_recordingReplayCl && m_clAbort) || m_intConstsLost) break;
 					if (dumping) DumpDrawState("DrawIdxProm", c.primType, c.primCount, di->drawBaseV, di->startIdx, liveViewOverride != nullptr);
 					if (di->tagBaseIdx != UINT32_MAX && di->useUpVb) {
 						const UINT str = di->stride, off = static_cast<UINT>(di->drawBaseV + static_cast<INT>(c.minVertex)) * di->stride;
@@ -817,6 +958,7 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 					++passDrawCnt;
 					profPassthrough();
 					BindPipelineForDraw(false, cmdOff, c.primType, c.primCount);
+					if (m_intConstsLost) break;
 					if (dumping) DumpDrawState("DrawIdxProm", c.primType, c.primCount, span.drawBaseV, span.startIdx, liveViewOverride != nullptr);
 					if (m_prepSkipDraw && m_curRtv == effectiveMainRtv) break;
 					if (span.tagBaseIdx != UINT32_MAX && span.useUpVb && liveViewOverride) {
@@ -831,7 +973,7 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 			++passDrawCnt;
 			profPassthrough(c.primType == D3DPT_TRIANGLESTRIP);
 			BindPipelineForDraw(isReplay, cmdOff, c.primType, c.primCount);
-			if (m_recordingReplayCl && m_clAbort) break;
+			if ((m_recordingReplayCl && m_clAbort) || m_intConstsLost) break;
 			if (dumping) DumpDrawState("DrawIndexed", c.primType, c.primCount, c.baseVertex, c.startIndex, liveViewOverride != nullptr);
 			if (m_prepSkipDraw && m_curRtv == effectiveMainRtv) break;
 			BindIaDrawState(m_streams, m_streamStr, m_streamOff, 4u, m_ib, m_ibFmt, MapTopology(c.primType));
@@ -861,7 +1003,7 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 			}
 			if (m_hudCapturing) m_hudLayers[m_hudCaptureIdx].tileMask |= tileMask;
 			profPassthrough(); BindPipelineForDraw(isReplay, cmdOff, c.primType, c.primCount);
-			if (m_recordingReplayCl && m_clAbort) break;
+			if ((m_recordingReplayCl && m_clAbort) || m_intConstsLost) break;
 			if (dumping) DumpDrawState("DrawUP", c.primType, c.primCount, static_cast<int32_t>(baseV), 0u, liveViewOverride != nullptr);
 			if (m_prepSkipDraw && m_curRtv == effectiveMainRtv) break;
 			// ResetState or an upload ring wrap may have discarded the cached UP span.
@@ -913,7 +1055,7 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 				++fanExpCnt; const uint32_t tris = c.primCount;
 				if (!cachedUp) { UploadIndexedFanIndices(iSrc, tris, c.idxFmt, startI, rebaseSub); if (!isReplay && !keepReplay && m_upCacheValid) m_upCache.push_back({ cmdOff, baseV, startI, tileMask, tagBase }); }
 				profPassthrough(); BindPipelineForDraw(isReplay, cmdOff, c.primType, c.primCount);
-				if (m_recordingReplayCl && m_clAbort) break;
+				if ((m_recordingReplayCl && m_clAbort) || m_intConstsLost) break;
 				if (dumping) DumpDrawState("DrawIdxUPFan", c.primType, c.primCount, drawBaseV, startI, liveViewOverride != nullptr);
 				if (m_prepSkipDraw && m_curRtv == effectiveMainRtv) break;
 				BindIaDrawState(&m_upVb, &str, &off, 1u, m_upIb, c.idxFmt, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -921,7 +1063,7 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 			} else {
 				if (!cachedUp) { UploadUpIndices(iSrc, c.idxBytes, c.idxFmt, startI, rebaseSub); if (!isReplay && !keepReplay && m_upCacheValid) m_upCache.push_back({ cmdOff, baseV, startI, tileMask, tagBase }); }
 				profPassthrough(); BindPipelineForDraw(isReplay, cmdOff, c.primType, c.primCount);
-				if (m_recordingReplayCl && m_clAbort) break;
+				if ((m_recordingReplayCl && m_clAbort) || m_intConstsLost) break;
 				if (dumping) DumpDrawState("DrawIndexedUP", c.primType, c.primCount, drawBaseV, startI, liveViewOverride != nullptr);
 				if (m_prepSkipDraw && m_curRtv == effectiveMainRtv) break;
 				BindIaDrawState(&m_upVb, &str, &off, 1u, m_upIb, c.idxFmt, MapTopology(c.primType));
@@ -985,6 +1127,11 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 		}
 		p += hdr->size;
 	}
+	if (profCmd && cmdQpcAt != 0) {
+		LARGE_INTEGER cmdTail{};
+		QueryPerformanceCounter(&cmdTail);
+		cmdBudget.Add(cmdOpCur, static_cast<uint64_t>(cmdTail.QuadPart - cmdQpcAt));
+	}
 	m_execCmdOff = kNoCommand;
 	if (wantRecordCl) {
 		const bool clOk = FinishReplayClRecordCtx(buf, mtInfo, savedImmCtx, savedImmCtx1, effectiveMainRtv, directToBb,
@@ -999,8 +1146,20 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 		m_preserveReplayActive = false; m_inReplayExec = false;
 		m_replayLiveView = nullptr; m_execMainRtv = nullptr;
 		if (clOk) return directToBb;
+		if (FAILED(m_deviceLostHr)) return false;
 		return Execute(buf, true, liveViewOverride, mainRtv, overrideMainRtv, overrideMainTex,
 		               subTickAlpha, preserveReplay, projScale, radarDYaw, false, willPinReplay);
+	}
+	if (FAILED(m_deviceLostHr)) {
+		m_hudCapturing = false;
+		if (m_prepSkipDraw) { if (m_retainedReady) m_retained.SetPrepSkipDraw(false); m_prepSkipDraw = false; }
+		if (m_curRtRes) { m_curRtRes->Release(); m_curRtRes = nullptr; }
+		m_curRtv = nullptr;
+		if (mainColorRes) mainColorRes->Release();
+		m_preserveReplayActive = false; m_inReplayExec = false;
+		m_replayLiveView = nullptr; m_execMainRtv = nullptr;
+		if (dumping) DebugDumpEndRenderExec();
+		return false;
 	}
 	flushSimDynPrimBatch(); if (!isReplay && !keepReplay) FlushShadowCbRing();
 	if (m_prepSkipDraw) { if (m_retainedReady) { m_retained.FlushPrepSkipUploads(); m_retained.SetPrepSkipDraw(false); } InvalidateBindCache(); m_prepSkipDraw = false; }
@@ -1055,8 +1214,19 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 				static DWORD s_lastSlowLogMs = 0; const DWORD nowMs = GetTickCount();
 				if (tot >= 8.0 && nowMs - s_lastSlowLogMs >= 1000u) {
 					s_lastSlowLogMs = nowMs;
-					LogInfo("EXEC_SLOW: total=%.1fms upBuf=%.1fms(%u) upTex=%.1fms(%u) retUp=%.1fms(%u) retDr=%.1fms(r=%.1f s=%.1f i=%.1f w=%.1f) other=%.1fms pass=%u cmds=%u arena=%zuKB",
-					        tot, mUb, cUpBuf, mUt, cUpTex, mRu, cRetUp, mRd, qRetR * inv, qRetS * inv, qRetI * inv, qRetW * inv, tot - (mUb + mUt + mRu + mRd), passDrawCnt, cmdLoopIter, buf.ArenaBytes() / 1024u);
+					// "other" is what the four buckets above could not attribute; the per-op split says
+					// which command was inside it, which is the only part a reader can act on.
+					char topOps[128] = "n/a";
+					ExecCmdCost top[3]{};
+					const size_t nTop = cmdBudget.Busiest(top);
+					if (nTop > 0u) {
+						_snprintf_s(topOps, _TRUNCATE, "%s:%.1fms(%u) %s:%.1fms(%u) %s:%.1fms(%u)",
+						            CmdOpName(static_cast<uint8_t>(top[0].op)), static_cast<double>(top[0].qpc) * inv, top[0].count,
+						            nTop > 1u ? CmdOpName(static_cast<uint8_t>(top[1].op)) : "-", nTop > 1u ? static_cast<double>(top[1].qpc) * inv : 0.0, nTop > 1u ? top[1].count : 0u,
+						            nTop > 2u ? CmdOpName(static_cast<uint8_t>(top[2].op)) : "-", nTop > 2u ? static_cast<double>(top[2].qpc) * inv : 0.0, nTop > 2u ? top[2].count : 0u);
+					}
+					LogInfo("EXEC_SLOW: total=%.1fms upBuf=%.1fms(%u) upTex=%.1fms(%u) retUp=%.1fms(%u) retDr=%.1fms(r=%.1f s=%.1f i=%.1f w=%.1f) other=%.1fms pass=%u cmds=%u arena=%zuKB | cmdTop=%s",
+					        tot, mUb, cUpBuf, mUt, cUpTex, mRu, cRetUp, mRd, qRetR * inv, qRetS * inv, qRetI * inv, qRetW * inv, tot - (mUb + mUt + mRu + mRd), passDrawCnt, cmdLoopIter, buf.ArenaBytes() / 1024u, topOps);
 				}
 			}
 		}

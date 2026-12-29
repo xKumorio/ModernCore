@@ -50,6 +50,9 @@ void AppendModForAddr(char *buf, size_t cap, uintptr_t addr)
 	_snprintf_s(buf, cap, _TRUNCATE, "0x%08X (?)", static_cast<unsigned>(addr));
 }
 
+// Same as AppendModForAddr above: no modules to walk in a host build, so the fallback finds nothing.
+bool NameTrampolineOwner(uintptr_t, char *, size_t) { return false; }
+
 void LogInfo(const char *fmt, ...)
 {
 	char buf[512]{};
@@ -554,6 +557,98 @@ void TestSupersededPluginNames()
 	Check(!skipped(longName.c_str()), "#13: truncated filename matched a plugin");
 }
 
+int RunPreloadChild(const char *asiPath, const char *dirArg)
+{
+	const std::string dir(dirArg);
+	const std::string localD3d9 = dir + "\\d3d9.dll";
+	const std::string logPath   = dir + "\\ModernCore.log";
+	wchar_t localD3d9W[MAX_PATH]{};
+	MultiByteToWideChar(CP_ACP, 0, localD3d9.c_str(), -1, localD3d9W, _countof(localD3d9W));
+
+	// Stage 1: Load ModernCore in an exe directory that has a local proxy d3d9.dll on disk (#463).
+	HMODULE hMc = LoadLibraryExA(asiPath, nullptr, 0);
+	if (!hMc) {
+		fprintf(stderr, "[FAIL] E2E-preload: LoadLibraryExA(ModernCore) failed (err=%lu)\n",
+		        static_cast<unsigned long>(GetLastError()));
+		return 1;
+	}
+	// Stage 2: Simulate an ASI loader loading the very next plugin via LoadLibraryExW BEFORE gta_sa.exe calls IAT LoadLibraryA.
+	HMODULE hNext = LoadLibraryExW(L"version.dll", nullptr, 0);
+	Check(hNext != nullptr, "E2E-preload: LoadLibraryExW(version.dll) failed");
+
+	// System d3d9.dll MUST already be preloaded before any subsequent plugin resolves a static d3d9.dll import.
+	HMODULE hPreSys = mc::FindLoadedSystemModule(L"d3d9.dll");
+	Check(hPreSys != nullptr && mc::IsSystemModulePath(hPreSys),
+	      "E2E-preload: system d3d9.dll was NOT preloaded on first LoadLibraryExW outside DllMain");
+
+	// Stage 3: Both bare "d3d9.dll" and "<exeDir>\\d3d9.dll" loads MUST resolve to system d3d9.dll,
+	// leaving the local proxy d3d9.dll completely unmapped.
+	HMODULE hBare = LoadLibraryExW(L"d3d9.dll", nullptr, 0);
+	HMODULE hFull = LoadLibraryExW(localD3d9W, nullptr, 0);
+	Check(hBare == hPreSys && mc::IsSystemModulePath(hBare),
+	      "E2E-preload: bare LoadLibraryExW(d3d9.dll) returned %p (expected sys %p)",
+	      static_cast<void *>(hBare), static_cast<void *>(hPreSys));
+	Check(hFull == hPreSys && mc::IsSystemModulePath(hFull),
+	      "E2E-preload: local-path LoadLibraryExW(<exeDir>\\d3d9.dll) returned %p (expected sys %p)",
+	      static_cast<void *>(hFull), static_cast<void *>(hPreSys));
+	Check(GetModuleHandleW(localD3d9W) == nullptr,
+	      "E2E-preload: local proxy d3d9.dll was mapped into the process!");
+
+	const std::string logTxt = ReadWholeFile(logPath.c_str());
+	Check(logTxt.find("preloaded system d3d9.dll") != std::string::npos,
+	      "E2E-preload: ModernCore.log missing preload message!\n%s", logTxt.c_str());
+	return (g_fails == 0) ? 0 : 1;
+}
+
+void RunPreloadSubprocess(const char *asiPath)
+{
+	const std::string dir = MakeTempDir("e2e_preload");
+	char selfExe[MAX_PATH]{};
+	GetModuleFileNameA(nullptr, selfExe, MAX_PATH);
+	const std::string childExe  = dir + "\\child_game.exe";
+	const std::string localD3d9 = dir + "\\d3d9.dll";
+	const std::string customMc  = dir + "\\CustomInjectedMC.dll";
+	const std::string iniPath   = dir + "\\ModernCore.ini";
+	const bool staged = CopyFileA(selfExe, childExe.c_str(), FALSE) != FALSE &&
+	                    CopySystemDll("d3d9.dll", localD3d9) &&
+	                    CopyFileA(asiPath, customMc.c_str(), FALSE) != FALSE;
+	Check(staged, "Test4(--e2e-preload): failed to stage child_game.exe + local d3d9.dll");
+	if (staged) {
+		const char *ini = "[ModernCore]\r\nEnabled=1\r\nTelemetry=0\r\nLogEnabled=1\r\nConfigVersion=22\r\n";
+		HANDLE hf = CreateFileA(iniPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (hf != INVALID_HANDLE_VALUE) {
+			DWORD w = 0;
+			WriteFile(hf, ini, static_cast<DWORD>(strlen(ini)), &w, nullptr);
+			CloseHandle(hf);
+		}
+		char cmd[MAX_PATH * 3 + 64]{};
+		_snprintf_s(cmd, sizeof(cmd), _TRUNCATE, "\"%s\" --e2e-preload \"%s\" \"%s\"",
+		            childExe.c_str(), customMc.c_str(), dir.c_str());
+		STARTUPINFOA si{};
+		si.cb = sizeof(si);
+		PROCESS_INFORMATION pi{};
+		const BOOL ok = CreateProcessA(childExe.c_str(), cmd, nullptr, nullptr, FALSE, 0, nullptr, dir.c_str(), &si, &pi);
+		Check(ok != FALSE, "Test4(--e2e-preload): CreateProcessA failed");
+		if (ok) {
+			const DWORD wr = WaitForSingleObject(pi.hProcess, 15000);
+			DWORD ec = 1;
+			if (wr == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &ec);
+			else TerminateProcess(pi.hProcess, 1);
+			CloseHandle(pi.hThread);
+			CloseHandle(pi.hProcess);
+			Check(wr == WAIT_OBJECT_0 && ec == 0u, "Test4(--e2e-preload): child failed (wait=%lu exit=%lu)",
+			      static_cast<unsigned long>(wr), static_cast<unsigned long>(ec));
+		}
+	}
+	DeleteFileA((dir + "\\ModernCore.log").c_str());
+	DeleteFileA((dir + "\\ModernCore_prev.log").c_str());
+	DeleteFileA(iniPath.c_str());
+	DeleteFileA(customMc.c_str());
+	DeleteFileA(localD3d9.c_str());
+	DeleteFileA(childExe.c_str());
+	RemoveDirectoryA(dir.c_str());
+}
+
 void Test4_LiveModernCoreEndToEnd()
 {
 	const char *asiPath = "build\\ModernCore.asi";
@@ -564,6 +659,7 @@ void Test4_LiveModernCoreEndToEnd()
 	RunE2eSubprocess("--e2e-early", "e2e_early", asiPath);
 	RunE2eSubprocess("--e2e-late", "e2e_late", asiPath);
 	RunE2eSubprocess("--e2e-disabled", "e2e_disabled", asiPath);
+	RunPreloadSubprocess(asiPath);
 }
 
 void TestUnicodePathConfigRoundTrip()
@@ -630,9 +726,15 @@ void TestVaTelemetryPreservesTrim()
 	Check(mc::SentinelQueryFreeVaMB() == 300u && mc::SentinelTakeVaTrimRequest(freeVaMB),
 	      "VA telemetry cannot steal the next eligible trim");
 	g_testFreeVaMB = 250u;
-	g_testTickMs += 5000u;
+	g_testTickMs += 1u;
 	Check(mc::SentinelQueryFreeVaMB() == 250u && mc::SentinelTakeVaTrimRequest(freeVaMB),
-	      "critical pressure still allows an earlier trim");
+	      "dropping from soft to critical VA escalates immediately without soft cooldown");
+	g_testTickMs += 4999u;
+	Check(mc::SentinelQueryFreeVaMB() == 250u && !mc::SentinelTakeVaTrimRequest(freeVaMB),
+	      "repeated critical trims still honor critical cooldown");
+	++g_testTickMs;
+	Check(mc::SentinelQueryFreeVaMB() == 250u && mc::SentinelTakeVaTrimRequest(freeVaMB),
+	      "critical pressure allows the next trim after critical cooldown");
 	g_testFreeVaMB = 0u;
 	g_testTickMs = 0u;
 }
@@ -647,6 +749,8 @@ int main(int argc, char **argv)
 		return RunE2eChild(argv[2], argv[3], false);
 	if (argc >= 4 && strcmp(argv[1], "--e2e-late") == 0)
 		return RunE2eChild(argv[2], argv[3], true);
+	if (argc >= 4 && strcmp(argv[1], "--e2e-preload") == 0)
+		return RunPreloadChild(argv[2], argv[3]);
 
 	Test1_InitPathsDoesNotRenameModule();
 	TestUnicodePathConfigRoundTrip();

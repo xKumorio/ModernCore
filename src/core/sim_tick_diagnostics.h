@@ -12,9 +12,17 @@ struct SimTickSample {
 	uint64_t texCrQpc, texUpQpc, presQpc;
 	uint32_t texCrCnt, readbacks, fonts;
 	TextureCreationPeak peakCreation{};
+	TexCreateBurst burst{};
 
 	bool ShouldProfile(bool focused) const { return active || (longGap && wasFocused && focused); }
 };
+
+// Part of the EndScene-to-Present span spent in the foreign Present hook (client or mod) before it reached us.
+inline float ForeignPresentMs(int64_t hookQpc, int64_t presentQpc, double qpcToMs)
+{
+	return (hookQpc > 0 && presentQpc > hookQpc)
+		? static_cast<float>(static_cast<double>(presentQpc - hookQpc) * qpcToMs) : 0.0f;
+}
 
 // [SimThread] The previous Present and the following game tick share one start-to-start interval.
 struct SimTickWindow {
@@ -32,7 +40,7 @@ struct SimTickWindow {
 			: 0.0f;
 		const SimTickSample sample{
 			valid && wasFocused && focused && gapMs < 500.0f, valid && gapMs >= 500.0f, wasFocused, gapMs,
-			dg.simTexCrQpc, dg.simTexUpQpc, dg.simPresQpc, dg.simTexCrCnt, rb - prevRb, fnt - prevFnt, dg.simPeakCreation
+			dg.simTexCrQpc, dg.simTexUpQpc, dg.simPresQpc, dg.simTexCrCnt, rb - prevRb, fnt - prevFnt, dg.simPeakCreation, dg.simBurst
 		};
 		// Filtering the sample must never move its costs into the next tick.
 		lastQpc = startQpc;
@@ -42,6 +50,7 @@ struct SimTickWindow {
 		dg.simTexCrQpc = dg.simTexUpQpc = dg.simPresQpc = 0;
 		dg.simTexCrCnt = 0;
 		dg.simPeakCreation = {};
+		dg.simBurst.Reset();
 		return sample;
 	}
 };

@@ -9,8 +9,34 @@ namespace mc::sim {
 // Caches empty CShadows::StoreStaticShadow (0x70BA00) results (up to -60% CPU in heavy mapping).
 bool InstallStaticShadowCache();
 
-// Disables GTA:SA 2004 PS2 CPU software occlusion (0x7201C0) + early-outs CEntity::IsEntityOccluded (0x71FAE0).
+// Disables GTA:SA 2004 PS2 CPU software occlusion by redirecting the sole CRenderer::ConstructRenderList
+// callsite (0x555859 -> 0x7201C0) while leaving 0x7201C0's prologue untouched for 1-byte external toggles
+// (MTA:SA CWorldSA::SetOcclusionsEnabled, MixSets, CLEO), plus early-out on CEntity::IsEntityOccluded (0x71FAE0).
 bool InstallOcclusionOff();
+
+// Validates a 5-byte relative CALL (E8 rel32) at callsiteAddr targeting expectedTarget and builds
+// a replacement CALL to hookTarget without touching expectedTarget's prologue bytes.
+inline bool BuildCallsitePatch(const uint8_t curBytes[5], uintptr_t callsiteAddr,
+                               uintptr_t expectedTarget, uintptr_t hookTarget,
+                               uint8_t outPatch[5]) noexcept
+{
+	if (!curBytes || !outPatch || curBytes[0] != 0xE8u) return false;
+	const int32_t curRel = static_cast<int32_t>(
+		static_cast<uint32_t>(curBytes[1]) |
+		(static_cast<uint32_t>(curBytes[2]) << 8) |
+		(static_cast<uint32_t>(curBytes[3]) << 16) |
+		(static_cast<uint32_t>(curBytes[4]) << 24));
+	const uintptr_t actualTarget = (callsiteAddr + 5u) + static_cast<uintptr_t>(static_cast<intptr_t>(curRel));
+	if (actualTarget != expectedTarget) return false;
+	const intptr_t diff = static_cast<intptr_t>(hookTarget) - static_cast<intptr_t>(callsiteAddr + 5u);
+	const uint32_t newRel = static_cast<uint32_t>(static_cast<int32_t>(diff));
+	outPatch[0] = 0xE8u;
+	outPatch[1] = static_cast<uint8_t>(newRel & 0xFFu);
+	outPatch[2] = static_cast<uint8_t>((newRel >> 8) & 0xFFu);
+	outPatch[3] = static_cast<uint8_t>((newRel >> 16) & 0xFFu);
+	outPatch[4] = static_cast<uint8_t>((newRel >> 24) & 0xFFu);
+	return true;
+}
 
 // Synchronizes day/night colors for retained and native building draws (0x5D6850).
 using BuildingDnRetainedActiveFn = bool (*)();
@@ -86,8 +112,64 @@ struct RwxPageCache {
 	}
 };
 
-// IAT-only (0 .text bytes touched) cache for KERNEL32!VirtualProtect in azmp.dll/samp.dll to eliminate
-// per-ped NtProtectVirtualMemory TLB-shootdown storms in 50-80 player crowds (#206).
+// 16-entry 4 KB page cache for per-draw PAGE_READONLY <-> PAGE_READWRITE data vtable toggles
+// (e.g. arizona.asi arizona_attach_render patching 8 bytes of IDirect3DDevice9 vtable every frame).
+struct RoDataPageCache {
+	static constexpr uint32_t kCap = 16u;
+	static constexpr size_t   kMaxBytes = 64u;
+	struct Entry {
+		uintptr_t page = 0u;
+		uint32_t  origProt = 0u;
+	};
+	Entry    entries[kCap]{};
+	uint32_t nextVictim = 0u;
+
+	void Clear() {
+		for (uint32_t i = 0u; i < kCap; ++i) entries[i] = {};
+		nextVictim = 0u;
+	}
+
+	static bool IsEligible(uintptr_t addr, size_t size, uintptr_t &outPage) {
+		if (!addr || size == 0u || size > kMaxBytes) return false;
+		return RwxPageCache::IsSinglePage(addr, size, outPage);
+	}
+
+	bool Lookup(uintptr_t page, uint32_t &outOrigProt) const {
+		if (!page) return false;
+		for (uint32_t i = 0u; i < kCap; ++i) {
+			if (entries[i].page == page) {
+				outOrigProt = entries[i].origProt;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	void Insert(uintptr_t page, uint32_t origProt) {
+		if (!page || !origProt) return;
+		for (uint32_t i = 0u; i < kCap; ++i) {
+			if (entries[i].page == page) { entries[i].origProt = origProt; return; }
+		}
+		for (uint32_t i = 0u; i < kCap; ++i) {
+			if (entries[i].page == 0u) { entries[i] = { page, origProt }; return; }
+		}
+		entries[nextVictim] = { page, origProt };
+		nextVictim = (nextVictim + 1u) % kCap;
+	}
+
+	void EvictRange(uintptr_t addr, size_t size) {
+		if (!addr || size == 0u) return;
+		const uintptr_t first = addr & ~static_cast<uintptr_t>(0xFFFu);
+		const uintptr_t end   = addr + size - 1u;
+		const uintptr_t last  = (end >= addr) ? (end & ~static_cast<uintptr_t>(0xFFFu)) : first;
+		for (uint32_t i = 0u; i < kCap; ++i) {
+			if (entries[i].page >= first && entries[i].page <= last) entries[i] = {};
+		}
+	}
+};
+
+// IAT-only (0 .text bytes touched) cache for KERNEL32!VirtualProtect in azmp.dll/samp.dll/arizona.asi
+// to eliminate per-ped/per-attachment NtProtectVirtualMemory TLB-shootdown storms (#206, #390502).
 bool InstallVirtualProtectRwxCache();
 void InvalidateVirtualProtectRwxCache(uintptr_t addr, size_t size);
 

@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <vector>
@@ -141,10 +142,11 @@ uint32_t ReadActiveLightCount(uintptr_t address)
 bool ReadLightCamera(float eye[3])
 {
 	// CPointLights::AddLight uses CPlaceable::GetPosition, before any render-thread reprojection.
+	// Static GTA global + matrix pointer: avoid per-emitter VirtualQuery syscalls (#390502).
 	uintptr_t matrix = 0;
-	if (!SafeReadBytes(reinterpret_cast<const void *>(gta::kTheCamera + 0x14u), &matrix, sizeof(matrix))) return false;
+	if (!FastReadGtaBytes(reinterpret_cast<const void *>(gta::kTheCamera + 0x14u), &matrix, sizeof(matrix))) return false;
 	const uintptr_t pos = matrix ? matrix + 0x30u : gta::kTheCamera + 4u;
-	if (!SafeReadBytes(reinterpret_cast<const void *>(pos), eye, 3 * sizeof(float))) return false;
+	if (!FastReadGtaBytes(reinterpret_cast<const void *>(pos), eye, 3 * sizeof(float))) return false;
 	return ValidLightFloat(eye[0]) && ValidLightFloat(eye[1]) && ValidLightFloat(eye[2]);
 }
 
@@ -165,9 +167,16 @@ void __cdecl CaptureAddLight(uint8_t type, rw::RwV3d pos, rw::RwV3d dir, float r
 	}
 	if (type > 1 || !(radius > 0.f) || !g_dev) return;
 	const uint64_t id = g_dev->CurrentFrameId();
+	static uint64_t s_eyeFrame = UINT64_MAX; // [SimThread]
+	static float s_eyeCached[3]{};
 	float eye[3];
 	if (g_overflow.Matches(id, kept)) memcpy(eye, g_overflow.eye, sizeof(eye));
-	else if (!ReadLightCamera(eye)) return;
+	else if (s_eyeFrame == id) memcpy(eye, s_eyeCached, sizeof(eye));
+	else {
+		if (!ReadLightCamera(eye)) return;
+		s_eyeFrame = id;
+		memcpy(s_eyeCached, eye, sizeof(eye));
+	}
 	const auto entity = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(owner));
 	const GamePointLight light{{pos.x, pos.y, pos.z}, {dir.x, dir.y, dir.z}, radius, {r, g, b}, entity, type, fog, uint8_t(shadows), 0u};
 	g_overflow.Add(id, kept, eye, light);
@@ -175,10 +184,13 @@ void __cdecl CaptureAddLight(uint8_t type, rw::RwV3d pos, rw::RwV3d dir, float r
 
 void InstallLightObserver()
 {
-	// First instruction of GTA:SA 1.0 US AddLight loads TheCamera.m_matrix.
-	static constexpr uint8_t expect[] = {0x8B, 0x0D, 0x3C, 0xF0, 0xB6, 0x00};
-	if (!LightBindings().count || !PatchTrampoline(gta::kPointLightAdd, sizeof(expect), expect,
-	                                              reinterpret_cast<void *>(&CaptureAddLight), reinterpret_cast<void **>(&g_addLight)))
+	// Keep 0x007000E0..E5 (mov ecx, [0x00B6F03C]) intact: SAMP mods (GameFixer/Optimiser/crashes.asi)
+	// toggle byte 0x007000E0 between 0xC3 (ret) and 0x8B post-spawn, which would corrupt an E9 at +0.
+	static constexpr uint8_t kPrefix[] = {0x8B, 0x0D, 0x3C, 0xF0, 0xB6, 0x00};
+	static constexpr uint8_t kMid[]    = {0x83, 0xEC, 0x10, 0x85, 0xC9}; // sub esp, 0x10; test ecx, ecx
+	if (!LightBindings().count ||
+	    !PatchOffsetTrampoline(gta::kPointLightAdd, kPrefix, sizeof(kPrefix), kMid, sizeof(kMid),
+	                           reinterpret_cast<void *>(&CaptureAddLight), reinterpret_cast<void **>(&g_addLight)))
 		LogWarn("WorldLights: overflow capture unavailable, using native light list");
 	else
 		LogInfo("WorldLights: overflow capture active (world budget %u)", gfx::kWorldLightCount);
@@ -195,10 +207,10 @@ void CaptureWorldLights(gfx::WorldLightFrame &frame)
 		g_lightThread.store(tid, std::memory_order_relaxed);
 	}
 	uint32_t count = 0;
-	if (!src.lights || !SafeReadBytes(reinterpret_cast<const void *>(src.count), &count, sizeof(count)) || !count) return;
+	if (!src.lights || !FastReadGtaBytes(reinterpret_cast<const void *>(src.count), &count, sizeof(count)) || !count) return;
 	static GamePointLight lights[gfx::kWorldLightCount]; // [SimThread]
 	count = (std::min)(count, gfx::kWorldLightCount);
-	if (!SafeReadBytes(reinterpret_cast<const void *>(src.lights), lights, count * sizeof(*lights))) return;
+	if (!FastReadGtaBytes(reinterpret_cast<const void *>(src.lights), lights, count * sizeof(*lights))) return;
 	const uint64_t id = g_dev->CurrentFrameId();
 	g_overflow.Build(frame, id, lights, count, g_lightScratch);
 	static bool reported = false;
@@ -404,9 +416,9 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 	const rw::RpMesh *rwMeshes = rw::FirstMesh(geom->mesh);
 	const float *camP = reinterpret_cast<const float *>(gta::kTheCamera + 0x9A4u);
 	const float cdx = ltm->pos.x - camP[0], cdy = ltm->pos.y - camP[1], cdz = ltm->pos.z - camP[2];
-	const bool isCamSky = (!isBuildingPipe && !isCarPipe && (cdx * cdx + cdy * cdy + cdz * cdz) < 0.04f);
+	const bool isCamSky = (!isBuildingPipe && (cdx * cdx + cdy * cdy + cdz * cdz) < 0.04f);
 	const bool ignoreStaleTtf = isCarPipe || isBuildingPipe;
-	if (isCamSky || !rs.zEnable || rs.stencilEnable || (rs.colorWriteMask & 0xFu) != 0xFu ||
+	if (isCamSky || rs.nonLinearFog || !rs.zEnable || rs.stencilEnable || (rs.colorWriteMask & 0xFu) != 0xFu ||
 	    (!ignoreStaleTtf && rs.stage0Ttf != D3DTTFF_DISABLE) ||
 	    fabsf(rs.depthBias) > 1e-7f || rs.alphaFuncUnsupported ||
 	    (rs.zFunc != D3DCMP_LESSEQUAL && rs.zFunc != D3DCMP_LESS && rs.zFunc != 0u) ||
@@ -812,7 +824,9 @@ void __cdecl hkCarEnvMapRenderCB(void *repEntry, void *object, uint8_t type, uin
 	auto *atomic = static_cast<rw::RpAtomic *>(object);
 	const bool extCar = ShouldRouteCurCarToPassthrough(g_dev ? g_dev->CurrentFrameId() : 0ull, reinterpret_cast<uintptr_t>(&hkCarEnvMapRenderCB), atomic);
 	if (!extCar && !g_inAllInOneFallback && g_cfg.retainedDynamic && type == 1u && TryCaptureSeh(atomic, flags, false, false, true)) { g_leafCapturedInNode = true; return; }
-	FlushLeafCaptureIfTransparent();
+	// Flush pending Retained opaque body/interior draws BEFORE passthrough tinted glass / custom car pipes draw,
+	// so alpha-blended Z-writing windows (e.g. Evolve VEHICLETINT) never render in front of or occlude the car interior.
+	FlushLeafCaptureRigidAndSkinned();
 	ScopedPassthroughMotion pm;
 	if (type == 1u) pm.TrackAtomicIf(atomic, false);
 	float sph[4];
@@ -839,8 +853,12 @@ void __fastcall hkCVehicleRender(void *veh, void *edx)
 	ScopedVehicleRenderGuard vehGuard; ScopedExternalCarPipeProbe carProbe(g_dev, veh, reinterpret_cast<uintptr_t>(&hkCarEnvMapRenderCB));
 	ScopedPassthroughMotion pm; uint32_t vMid = 0u;
 	if (veh && g_dev && g_dev->IsRenderingToMainTarget() && IsSubTickInterpActive()) {
-		vMid = MotionTracker::Instance().TrackEntity(veh, g_dev->CurrentFrameId());
-		pm.Push(vMid); RecordRenderedVehicleMotion(veh, vMid);
+		const uint64_t fid = g_dev->CurrentFrameId();
+		vMid = MotionTracker::Instance().TrackEntity(veh, fid);
+		pm.Push(vMid);
+		float vehRootPos[3]{};
+		if (RecordRenderedVehicleMotion(veh, vMid, fid, vehRootPos))
+			World2DAnchorCollector::Instance().RecordVehicleAnchor(vehRootPos, 1.0f, vMid);
 	}
 	ScopedActiveVehMotion activeVeh(veh, vMid);
 	g_origVehicleRender(veh, edx);
@@ -887,12 +905,46 @@ bool TryCaptureSkinnedSeh(void *self, rw::RpAtomic *atomic)
 		// animation starts or ends while the bones stay put: one tick of ghost body next to the real one.
 		const auto *privData = self ? *reinterpret_cast<const uintptr_t *const *>(static_cast<const uint8_t *>(self) + 0x14) : nullptr;
 		const uintptr_t knownBegin = RunSkinBeginWrapper(privData); // before the shader check: it may bind some
-		if (!AreSkinPipelineCallbacksStock(privData, knownBegin)) { ++g_skinPath.callbacks; return false; }
+		if (!AreSkinPipelineCallbacksStock(privData, knownBegin)) {
+			static bool s_loggedSkinCb = false;
+				if (!s_loggedSkinCb && privData) {
+					s_loggedSkinCb = true;
+					// Seven bare numbers left the reader to work out which one a mod had replaced, and the
+					// answer is usually a single entry out of seven. Name only those that are not the
+					// game's own callbacks, with the index so the site can be found in the disassembly.
+					char foreign[320]{};
+					size_t used = 0;
+					for (int i = 0; i < 7; ++i) {
+						if (IsStockSkinCallback(privData[i]) || (i == kSkinBeginCallback && privData[i] == knownBegin)) continue;
+						char one[160]{};
+						AppendModForAddr(one, sizeof(one), privData[i]);
+						const int written = _snprintf_s(foreign + used, sizeof(foreign) - used, _TRUNCATE,
+						                                "%sprivData[%d]=%s", used ? ", " : "", i, one);
+						if (written <= 0) break;
+						used += static_cast<size_t>(written);
+					}
+					LogInfo("SkinCapture: native fallback (foreign RpSkin callback %s)",
+					        foreign[0] ? foreign : "replaced out of the image");
+				}
+				++g_skinPath.callbacks;
+			return false;
+		}
 		if (g_dev->HasCustomShadersBound() &&
 		    !AreBoundShadersRwLeftovers(g_dev->BoundVertexShader(), g_dev->BoundPixelShader(),
 		                                *reinterpret_cast<const uintptr_t *>(gta::kRwD3D9LastVertexShader),
-		                                *reinterpret_cast<const uintptr_t *>(gta::kRwD3D9LastPixelShader)))
-			{ ++g_skinPath.shaders; return false; }
+		                                *reinterpret_cast<const uintptr_t *>(gta::kRwD3D9LastPixelShader))) {
+			static bool s_loggedSkinShd = false;
+			if (!s_loggedSkinShd) {
+				s_loggedSkinShd = true;
+				LogInfo("SkinCapture: native fallback (custom shader bound vs=%p/%p ps=%p/%p)",
+				        g_dev->BoundVertexShader(),
+				        reinterpret_cast<const void *>(*reinterpret_cast<const uintptr_t *>(gta::kRwD3D9LastVertexShader)),
+				        g_dev->BoundPixelShader(),
+				        reinterpret_cast<const void *>(*reinterpret_cast<const uintptr_t *>(gta::kRwD3D9LastPixelShader)));
+			}
+			++g_skinPath.shaders;
+			return false;
+		}
 		if (!atomic->geometry) return false;
 		static int32_t s_atmOff = 0, s_geomOff = 0;
 		if (s_atmOff <= 0 || s_geomOff <= 0) {
@@ -920,9 +972,17 @@ void ReportPrelightSkip(PrelightSkip reason, uintptr_t cb0, uintptr_t cb1,
 	bool &seen = (reason == PrelightSkip::ForeignCallbacks) ? seenCallbacks : seenEntry;
 	if (seen) return;
 	seen = true;
-	if (reason == PrelightSkip::ForeignCallbacks)
-		LogWarn("Prelight: instance pipeline is not stock (0x%08X/0x%08X), stale prelight stays with its owner",
-		        static_cast<unsigned>(cb0), static_cast<unsigned>(cb1));
+	if (reason == PrelightSkip::ForeignCallbacks) {
+		// The skip is decided by the pair, so print the pair next to the stock one: two anonymous numbers
+		// did not say which of the two callbacks a mod had taken over.
+		char have0[160]{}, have1[160]{}, stock0[160]{}, stock1[160]{};
+		AppendModForAddr(have0, sizeof(have0), cb0);
+		AppendModForAddr(have1, sizeof(have1), cb1);
+		AppendModForAddr(stock0, sizeof(stock0), gta::kD3D9DefaultInstance);
+		AppendModForAddr(stock1, sizeof(stock1), gta::kD3D9DefaultReinstance);
+		LogWarn("Prelight: instance pipeline is not stock (%s/%s, stock %s/%s), stale prelight stays with its owner",
+		        have0, have1, stock0, stock1);
+	}
 	else
 		LogWarn("Prelight: repEntry is not the stock D3D9 entry (size %u vs %u, serial %u vs %u), stale prelight stays",
 		        static_cast<unsigned>(entrySize), static_cast<unsigned>(expectSize),
@@ -1227,6 +1287,9 @@ static void BindLeafCaptureDevice(gfx::ProxyD3D11Device9 *dev)
 {
 	g_dev = dev;
 	g_lightThread.store(GetCurrentThreadId(), std::memory_order_relaxed);
+	const auto &vb = dev->RetainedVramBudgetInfo();
+	if (g_geomCache) g_geomCache->SetCapacity(vb.megaVbVerts, vb.megaIbIndices);
+	if (g_skinBatch) g_skinBatch->SetCapacity(vb.skinVbVerts, vb.skinIbIndices, vb.maxBoneFloat4s);
 	dev->SetRetainedCallbacks(&FlushLeafCaptureBatch, &OnRetainedDeviceReset,
 	                          &FlushLeafCaptureIfTransparent, &FlushLeafCaptureIfLit);
 }

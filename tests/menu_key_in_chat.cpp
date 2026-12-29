@@ -14,12 +14,20 @@
 #pragma comment(lib, "d3dcompiler.lib")
 #pragma comment(lib, "winhttp.lib")
 #define SampIsUiActive TestChatOpen
+#define IsGtaInputLocked TestInputLocked
 #include "ui/overlay_controller.cpp"
+#undef IsGtaInputLocked
 #undef SampIsUiActive
 #include <cstdio>
 
 static bool chatOpen;
-namespace mc { bool TestChatOpen() { return chatOpen; } }
+static bool inputLocked;
+static bool extCursorOn;
+namespace mc {
+bool TestChatOpen() { return chatOpen; }
+bool TestInputLocked() { return inputLocked; }
+}
+static bool TestExtCursor() { return extCursorOn; }
 
 static int failures;
 static void Check(bool ok, const char *what)
@@ -34,6 +42,7 @@ int main()
 	using namespace mc;
 	using namespace mc::ui;
 	InitOverlayController();
+	SetOverlayCursorContext(nullptr, &TestExtCursor);
 	auto press = [](uint32_t vk) { g_lastToggleMs = 0; return HandleMenuKeyMsg(WM_KEYDOWN, vk, 1); };
 	auto release = [](uint32_t vk) { return HandleMenuKeyMsg(WM_KEYUP, vk, static_cast<LPARAM>(0xC0000001u)); };
 	auto bind = [](uint32_t vk) { SetHudToggleCombo(&vk, 1); };
@@ -50,6 +59,26 @@ int main()
 	chatOpen = true;
 	Check(press('M') && !UiIsMenuOpen(), "the letter closes an open menu");
 	release('M');
+
+	// #327: DEL / navigation keys must not open the menu while chat, Arizona _chat/CEF cursor, or input lock is active.
+	bind(VK_DELETE);
+	chatOpen = true;
+	Check(!press(VK_DELETE) && !UiIsMenuOpen(), "DEL must not open menu while SA-MP chat is open");
+	release(VK_DELETE);
+	chatOpen = false;
+	extCursorOn = true;
+	Check(!press(VK_DELETE) && !UiIsMenuOpen(), "DEL must not open menu while external/CEF cursor is visible");
+	release(VK_DELETE);
+	extCursorOn = false;
+	inputLocked = true;
+	Check(!press(VK_DELETE) && !UiIsMenuOpen(), "DEL must not open menu while GTA input is locked");
+	release(VK_DELETE);
+	inputLocked = false;
+	Check(press(VK_DELETE) && UiIsMenuOpen(), "DEL opens menu when no chat/cursor/lock is active");
+	release(VK_DELETE);
+	chatOpen = true;
+	Check(press(VK_DELETE) && !UiIsMenuOpen(), "DEL still closes an already-open menu");
+	release(VK_DELETE);
 
 	bind(VK_F12);
 	Check(press(VK_F12) && UiIsMenuOpen(), "F12 opens the menu over the chat");

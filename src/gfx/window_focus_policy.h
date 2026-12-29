@@ -95,6 +95,15 @@ inline bool ShouldPostFullscreenDeactivation(bool fullscreenWindow, bool visible
 	return fullscreenWindow && !captioned && (needsDisplayRelease || (visible && !iconic));
 }
 
+// Amazing Online (libcef.dll CefRenderWidgetHostViewOSR::GetScreenInfo, #319) calls
+// CefRenderHandler::GetViewRect() on a background thread and aborts with CHECK_GT(view_rect.width, 0)
+// (0x80000003 at libcef.dll+0x27BB2D) if the HWND is minimized (GetClientRect == 0x0) while D3D9 stays
+// active without D3DERR_DEVICELOST. Lower Amazing's borderless window to HWND_BOTTOM instead of minimizing.
+inline bool ShouldMinimizeOnFullscreenDeactivation(bool hasAmazing) noexcept
+{
+	return !hasAmazing;
+}
+
 // Win / Alt+Tab: releasing the emulated display mode before SW_MINIMIZE makes Windows restore the game window
 // 20-40 ms later, unfocused and over the desktop. True FSE must still leave DXGI fullscreen before minimizing.
 inline bool ShouldMinimizeBeforeDisplayRelease(bool needsDisplayRelease, bool exclusiveFullscreen)
@@ -127,9 +136,18 @@ inline bool ShouldThrottleFseEnter(bool want, bool curFs, bool forceCheck, bool 
 	return nowMs < retryAfterMs;
 }
 
-inline uint64_t ComputeFseExitCooldownMs(bool forceExit, bool cfgFseStillEnabled, uint64_t nowMs)
+inline uint64_t ComputeFseExitCooldownMs(bool /*forceExit*/, bool cfgFseStillEnabled, uint64_t nowMs)
 {
-	return (forceExit || !cfgFseStillEnabled) ? 0ull : (nowMs + 500ull);
+	// Both focus-loss exits and OnFullscreenDeactivated(forceExit=true) must hold a 500 ms settle
+	// cooldown whenever FSE remains enabled in config, preventing rapid Alt+Tab FSE bounce loops.
+	return cfgFseStillEnabled ? (nowMs + 500ull) : 0ull;
+}
+
+// Keep an active focus-loss settle cooldown intact while unfocused; only clear it when FSE is
+// disabled, the window becomes user-windowed, or an Alt+Tab resets a permanent overlay yield.
+inline bool ShouldClearFseCooldownOnUnfocused(bool cfgFseStillEnabled, bool userWindowed, uint64_t retryAfterMs) noexcept
+{
+	return !cfgFseStillEnabled || userWindowed || retryAfterMs == UINT64_MAX;
 }
 
 } // namespace mc::gfx

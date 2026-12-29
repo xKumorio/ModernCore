@@ -112,19 +112,25 @@ bool QueryHudRadarGeomSeh(float &cx, float &cy, float &rx, float &ry)
 void __cdecl hkRadarDrawMap()
 {
 	float cx = 0, cy = 0, rx = 1, ry = 1;
-	const bool active = g_dev && IsSubTickInterpActive() && QueryHudRadarGeomSeh(cx, cy, rx, ry);
+	const bool interp = g_dev && IsSubTickInterpActive();
+	const bool active = interp && QueryHudRadarGeomSeh(cx, cy, rx, ry);
 	if (active) g_dev->SetRadarTransform(cx, cy, rx, ry, 1u);
+	else if (interp) g_dev->SetRadarTransform(0.0f, 0.0f, 1.0f, 1.0f, 0x10u);
 	g_origRadarDrawMap();
 	if (active) g_dev->SetRadarTransform(0.0f, 0.0f, 1.0f, 1.0f, 0u);
+	else if (interp) g_dev->SetRadarTransform(0.0f, 0.0f, 1.0f, 1.0f, 0x11u);
 }
 
 void __cdecl hkRadarDrawBlips()
 {
 	float cx = 0, cy = 0, rx = 1, ry = 1;
-	const bool active = g_dev && IsSubTickInterpActive() && QueryHudRadarGeomSeh(cx, cy, rx, ry);
+	const bool interp = g_dev && IsSubTickInterpActive();
+	const bool active = interp && QueryHudRadarGeomSeh(cx, cy, rx, ry);
 	if (active) g_dev->SetRadarTransform(cx, cy, rx, ry, 2u); // mode 2: rotate blips without scissor-clipping border icons
+	else if (interp) g_dev->SetRadarTransform(0.0f, 0.0f, 1.0f, 1.0f, 0x10u);
 	g_origRadarDrawBlips();
 	if (active) g_dev->SetRadarTransform(0.0f, 0.0f, 1.0f, 1.0f, 0u);
+	else if (interp) g_dev->SetRadarTransform(0.0f, 0.0f, 1.0f, 1.0f, 0x11u);
 }
 
 void __cdecl hkHudDraw()
@@ -276,7 +282,7 @@ void __cdecl hkCoronaDrawSprite(float sx, float sy, float sz, float halfW, float
 	const bool zFuncOk = !rs.zEnable || rs.zFunc == D3DCMP_LESSEQUAL || rs.zFunc == D3DCMP_LESS || rs.zFunc == D3DCMP_ALWAYS;
 	mc::gfx::D11Texture9 *pTex = ExtractStage0RwTexture();
 	ID3D11ShaderResourceView *srv = pTex ? pTex->Srv() : nullptr;
-	if (!srv || !blendOk || !zFuncOk || rs.stencilEnable || (rs.colorWriteMask & 0xFu) != 0xFu) {
+	if (!srv || !blendOk || !zFuncOk || rs.nonLinearFog || rs.stencilEnable || (rs.colorWriteMask & 0xFu) != 0xFu) {
 		g_corValid = false;
 		g_origCoronaDrawSpr(sx, sy, sz, halfW, halfH, r, g, b, intensity, rhw, angle, a);
 		return;
@@ -331,7 +337,7 @@ constexpr uint32_t kRwPrimTriFan   = 5u;
 
 bool IsSupportedIm3DState(const mc::gfx::ProxyD3D11Device9::RetainedRenderStates &rs, bool wantBlend, bool hasTex)
 {
-	if (rs.stencilEnable || rs.alphaFuncUnsupported || (rs.colorWriteMask & 0xFu) != 0xFu)
+	if (rs.nonLinearFog || rs.stencilEnable || rs.alphaFuncUnsupported || (rs.colorWriteMask & 0xFu) != 0xFu)
 		return false;
 	if (rs.zEnable && rs.zFunc != D3DCMP_LESSEQUAL && rs.zFunc != D3DCMP_LESS && rs.zFunc != D3DCMP_ALWAYS)
 		return false;
@@ -751,7 +757,8 @@ bool InstallIm3DCapture(mc::gfx::ProxyD3D11Device9 *dev)
 		if (hasTailJmp && tailTgt != gta::kRadarDrawBlips && IsExecutableCodeAddr(tailTgt))
 			okRadBlips = PatchTrampoline(gta::kHudDrawRadarJmpBlips, 5, nullptr, reinterpret_cast<void *>(&hkRadarDrawBlips), reinterpret_cast<void **>(&g_origRadarDrawBlips));
 		if (!okRadBlips)
-			okRadBlips = PatchTrampoline(gta::kRadarDrawBlips, 6, kExpRadBlips, reinterpret_cast<void *>(&hkRadarDrawBlips), reinterpret_cast<void **>(&g_origRadarDrawBlips));
+			okRadBlips = PatchTrampoline(gta::kRadarDrawBlips, 6, kExpRadBlips, reinterpret_cast<void *>(&hkRadarDrawBlips),
+			                              reinterpret_cast<void **>(&g_origRadarDrawBlips), "radar blips HUD capture");
 		if (!okRadBlips && hasTailJmp && IsExecutableCodeAddr(tailTgt))
 			okRadBlips = PatchTrampoline(gta::kHudDrawRadarJmpBlips, 5, nullptr, reinterpret_cast<void *>(&hkRadarDrawBlips), reinterpret_cast<void **>(&g_origRadarDrawBlips));
 		uint8_t curHud[7]{};

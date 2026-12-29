@@ -1,9 +1,14 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
+#include "d3d9_draw_bindings.h"
+#include "d3d9_index_format.h"
 #include "d3d11_device9.h"
+#include "d3d9_prim_limit.h"
+#include "d3d9_prim_type.h"
 #include "d3d_util.h"
 #include "../input/camera_1000hz.h"
 #include "../core/debug_diag.h"
 #include "../core/log.h"
+#include "../core/srw_seh_guard.h"
 
 #include <math.h>
 #include <string.h>
@@ -17,7 +22,13 @@ inline uint32_t VertCountForPrims(D3DPRIMITIVETYPE pt, UINT primCnt) { return Pr
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawPrimitive(D3DPRIMITIVETYPE pt, UINT startV, UINT primCnt)
 {
+	// PrimToVertCount() answers 0 for an unknown type, which then reads as "nothing to draw" and returns
+	// D3D_OK, so a mistyped D3DPRIMITIVETYPE lost the draw without a trace. D3D9 rejects it.
+	if (!IsValidPrimitiveType(static_cast<uint32_t>(pt))) return D3DERR_INVALIDCALL;
 	if (primCnt == 0) return D3D_OK;
+	if (!IsValidPrimitiveCount(primCnt)) return D3DERR_INVALIDCALL;
+	// Nothing bound on stream 0: the emitted draw read from a null buffer and the geometry vanished silently.
+	if (!DrawHasRequiredBindings(m_vb[0] != nullptr, false, false)) return D3DERR_INVALIDCALL;
 	FlushRetainedIfPending();
 	if (m_dirtyProxyDev) RestoreProxyTex0IfDirty();
 	ApiLockGuard lock(&m_apiLock);
@@ -56,14 +67,32 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawPrimitive(D3DPRIMITIVETYPE pt, 
 			m_vb[s]->FlushForDraw(cmd, fid, needStart, needEnd);
 		}
 	}
+	uint32_t autoMid = 0u;
+	if (m_vs && m_curPassthroughMotionId == 0u && m_customVsMotionFn && m_curRT == m_mainColor &&
+	    fabsf(m_proj._34) > 0.5f && fabsf(m_proj._44) < 0.5f) {
+		autoMid = m_customVsMotionFn(m_vsConstF, m_view, m_proj, CurrentFrameId());
+	}
+	if (autoMid != 0u) cmd.Emit(CmdOp::SetPassthroughMotion, CmdSetPassthroughMotion{ autoMid });
 	cmd.Emit(CmdOp::DrawPrim, CmdDrawPrim{ pt, startV, primCnt });
+	if (autoMid != 0u) cmd.Emit(CmdOp::SetPassthroughMotion, CmdSetPassthroughMotion{ 0u });
 	return D3D_OK;
 }
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawIndexedPrimitive(D3DPRIMITIVETYPE pt, INT baseV, UINT minV, UINT numV,
                                                                   UINT startI, UINT primCnt)
 {
+	if (!IsValidPrimitiveType(static_cast<uint32_t>(pt))) return D3DERR_INVALIDCALL;
 	if (primCnt == 0) return D3D_OK;
+	if (!IsValidPrimitiveCount(primCnt)) return D3DERR_INVALIDCALL;
+	// Indexed draws need both stream 0 and an index buffer; a null one was emitted and drew nothing.
+	if (!DrawHasRequiredBindings(m_vb[0] != nullptr, m_ib != nullptr, true)) return D3DERR_INVALIDCALL;
+	// Validate the API range independently of whether this frame has a CPU mirror to expand.
+	uint32_t fanBytes = 0u;
+	if (pt == D3DPT_TRIANGLEFAN) {
+		const uint32_t elemSz = (m_ib->DxgiFormat() == DXGI_FORMAT_R32_UINT) ? 4u : 2u;
+		if (!IndexedFanRangeFits(startI, primCnt, elemSz, m_ib->Desc().Size, fanBytes))
+			return D3DERR_INVALIDCALL;
+	}
 	// Opaque 3D draws on mainRT commute with pending SolidOpaque/AlphaCutout Retained batches via hardware Z-buffer;
 	// avoiding unnecessary flushes keeps all 500+ buildings in a single Hi-Z Super-Bucket batch instead of ~90 fragments.
 	const bool isOpaqueMain3D = (m_curRT == m_mainColor) &&
@@ -139,42 +168,52 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawIndexedPrimitive(D3DPRIMITIVETY
 		m_ib->FlushForDraw(cmd, fid, needStart, needEnd);
 	}
 	uint32_t fanOff = FrameCmdBuffer::kInvalidArenaOff;
-	uint32_t fanBytes = 0;
 	if (pt == D3DPT_TRIANGLEFAN && m_ib && m_ib->CpuData()) {
 		const bool is32 = (m_ib->DxgiFormat() == DXGI_FORMAT_R32_UINT);
-		const uint32_t elemSz = is32 ? 4u : 2u;
-		const uint32_t needSrc = (startI + primCnt + 2u) * elemSz;
-		if (needSrc <= m_ib->Desc().Size) {
-			fanBytes = primCnt * elemSz * 3u;
-			fanOff   = cmd.AllocArena(nullptr, fanBytes);
-			uint8_t *dstRaw = (fanOff != FrameCmdBuffer::kInvalidArenaOff) ? cmd.ArenaPtrMut(fanOff) : nullptr;
-			if (dstRaw) {
-				if (is32) {
-					const auto *src = reinterpret_cast<const uint32_t *>(m_ib->CpuData()) + startI;
-					auto *tri = reinterpret_cast<uint32_t *>(dstRaw);
-					for (UINT t = 0; t < primCnt; ++t) {
-						tri[t * 3 + 0] = src[0]; tri[t * 3 + 1] = src[t + 1]; tri[t * 3 + 2] = src[t + 2];
-					}
-				} else {
-					const auto *src = reinterpret_cast<const uint16_t *>(m_ib->CpuData()) + startI;
-					auto *tri = reinterpret_cast<uint16_t *>(dstRaw);
-					for (UINT t = 0; t < primCnt; ++t) {
-						tri[t * 3 + 0] = src[0]; tri[t * 3 + 1] = src[t + 1]; tri[t * 3 + 2] = src[t + 2];
-					}
+		fanOff = cmd.AllocArena(nullptr, fanBytes);
+		uint8_t *dstRaw = (fanOff != FrameCmdBuffer::kInvalidArenaOff) ? cmd.ArenaPtrMut(fanOff) : nullptr;
+		if (dstRaw) {
+			if (is32) {
+				const auto *src = reinterpret_cast<const uint32_t *>(m_ib->CpuData()) + startI;
+				auto *tri = reinterpret_cast<uint32_t *>(dstRaw);
+				for (UINT t = 0; t < primCnt; ++t) {
+					tri[t * 3 + 0] = src[0]; tri[t * 3 + 1] = src[t + 1]; tri[t * 3 + 2] = src[t + 2];
 				}
 			} else {
-				fanBytes = 0u;
+				const auto *src = reinterpret_cast<const uint16_t *>(m_ib->CpuData()) + startI;
+				auto *tri = reinterpret_cast<uint16_t *>(dstRaw);
+				for (UINT t = 0; t < primCnt; ++t) {
+					tri[t * 3 + 0] = src[0]; tri[t * 3 + 1] = src[t + 1]; tri[t * 3 + 2] = src[t + 2];
+				}
 			}
+		} else {
+			fanBytes = 0u;
 		}
+	} else if (pt == D3DPT_TRIANGLEFAN) {
+		fanBytes = 0u;
 	}
+	uint32_t autoMid = 0u;
+	if (m_vs && m_curPassthroughMotionId == 0u && m_customVsMotionFn && m_curRT == m_mainColor &&
+	    fabsf(m_proj._34) > 0.5f && fabsf(m_proj._44) < 0.5f) {
+		autoMid = m_customVsMotionFn(m_vsConstF, m_view, m_proj, CurrentFrameId());
+	}
+	if (autoMid != 0u) cmd.Emit(CmdOp::SetPassthroughMotion, CmdSetPassthroughMotion{ autoMid });
 	cmd.Emit(CmdOp::DrawIndexed, CmdDrawIndexed{ pt, baseV, minV, numV, startI, primCnt, fanOff, fanBytes });
+	if (autoMid != 0u) cmd.Emit(CmdOp::SetPassthroughMotion, CmdSetPassthroughMotion{ 0u });
 	return D3D_OK;
 }
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawPrimitiveUP(D3DPRIMITIVETYPE pt, UINT primCnt,
                                                              CONST void *vData, UINT stride)
 {
-	if (primCnt == 0 || !vData || stride == 0) return D3D_OK;
+	if (stride == 0) return D3DERR_INVALIDCALL;
+	if (primCnt == 0) return D3D_OK;
+	if (!vData) return D3DERR_INVALIDCALL;
+	// The arena copy is sized from primCnt while the command keeps primCnt itself: an unchecked count or a
+	// huge stride wrapped the byte math and left the GPU reading past a tiny arena block.
+	if (!IsValidPrimitiveCount(primCnt) || !MulFitsU32(VertCountForPrims(pt, primCnt), stride))
+		return D3DERR_INVALIDCALL;
+	if (!IsValidPrimitiveType(static_cast<uint32_t>(pt))) return D3DERR_INVALIDCALL;
 	FlushRetainedIfPending();
 	if (m_dirtyProxyDev) RestoreProxyTex0IfDirty();
 	ApiLockGuard lock(&m_apiLock);
@@ -191,7 +230,14 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawPrimitiveUP(D3DPRIMITIVETYPE pt
 	const uint32_t vOff = cmd.AllocArena(vData, vBytes);
 	if (vOff == FrameCmdBuffer::kInvalidArenaOff) return D3D_OK;
 	++m_curStats.passthrough;
+	uint32_t autoMid = 0u;
+	if (m_vs && m_curPassthroughMotionId == 0u && m_customVsMotionFn && m_curRT == m_mainColor &&
+	    fabsf(m_proj._34) > 0.5f && fabsf(m_proj._44) < 0.5f) {
+		autoMid = m_customVsMotionFn(m_vsConstF, m_view, m_proj, CurrentFrameId());
+	}
+	if (autoMid != 0u) cmd.Emit(CmdOp::SetPassthroughMotion, CmdSetPassthroughMotion{ autoMid });
 	cmd.Emit(CmdOp::DrawUP, CmdDrawUP{ pt, primCnt, vOff, vBytes, stride });
+	if (autoMid != 0u) cmd.Emit(CmdOp::SetPassthroughMotion, CmdSetPassthroughMotion{ 0u });
 	// Preserve m_vb[0] in CPU/executor state so RenderWare's CPU stream cache (d3d92drend.c)
 	// is never desynchronized when mods or overlays call DrawPrimitiveUP without a StateBlock.
 	return D3D_OK;
@@ -201,7 +247,15 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawIndexedPrimitiveUP(D3DPRIMITIVE
                                                                     UINT primCnt, CONST void *iData, D3DFORMAT iFmt,
                                                                     CONST void *vData, UINT stride)
 {
-	if (primCnt == 0 || numV == 0 || !iData || !vData || stride == 0) return D3D_OK;
+	if (stride == 0) return D3DERR_INVALIDCALL;
+	if (primCnt == 0 || numV == 0) return D3D_OK;
+	if (!iData || !vData) return D3DERR_INVALIDCALL;
+	// Same trap as CreateIndexBuffer: everything but INDEX32 was read as R16_UINT, so a caller that passed
+	// another format had 32-bit indices decoded as 16-bit pairs instead of learning the argument is wrong.
+	if (!IsD3D9IndexFormat(static_cast<uint32_t>(iFmt))) return D3DERR_INVALIDCALL;
+	if (!IsValidPrimitiveCount(primCnt) || !MulFitsU32(VertCountForPrims(pt, primCnt), 4u) ||
+	    !MulFitsU32(numV, stride)) return D3DERR_INVALIDCALL;
+	if (!IsValidPrimitiveType(static_cast<uint32_t>(pt))) return D3DERR_INVALIDCALL;
 	FlushRetainedIfPending();
 	if (m_dirtyProxyDev) RestoreProxyTex0IfDirty();
 	ApiLockGuard lock(&m_apiLock);
@@ -235,7 +289,14 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawIndexedPrimitiveUP(D3DPRIMITIVE
 	c.vertArenaOff   = vOff;
 	c.vertBytes      = vBytes;
 	c.stride         = stride;
+	uint32_t autoMid = 0u;
+	if (m_vs && m_curPassthroughMotionId == 0u && m_customVsMotionFn && m_curRT == m_mainColor &&
+	    fabsf(m_proj._34) > 0.5f && fabsf(m_proj._44) < 0.5f) {
+		autoMid = m_customVsMotionFn(m_vsConstF, m_view, m_proj, CurrentFrameId());
+	}
+	if (autoMid != 0u) cmd.Emit(CmdOp::SetPassthroughMotion, CmdSetPassthroughMotion{ autoMid });
 	cmd.Emit(CmdOp::DrawIndexedUP, c);
+	if (autoMid != 0u) cmd.Emit(CmdOp::SetPassthroughMotion, CmdSetPassthroughMotion{ 0u });
 	// Preserve m_vb[0] and m_ib so RenderWare's CPU cache (CurrentVertexBuffer / IndexBuffer2D
 	// used by CFont::RenderFontBuffer for ESC menu & HUD) is never silently invalidated.
 	return D3D_OK;
@@ -244,9 +305,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawIndexedPrimitiveUP(D3DPRIMITIVE
 bool ProxyD3D11Device9::GetLast3DEyePos(float outEye[3])
 {
 	const D3DMATRIX &v = m_hasLast3DView ? m_last3DView : m_view;
-	outEye[0] = -(v._41 * v._11 + v._42 * v._12 + v._43 * v._13);
-	outEye[1] = -(v._41 * v._21 + v._42 * v._22 + v._43 * v._23);
-	outEye[2] = -(v._41 * v._31 + v._42 * v._32 + v._43 * v._33);
+	mc::input::ExtractViewCamPos(v, outEye);
 	return m_hasLast3DView;
 }
 
@@ -325,6 +384,10 @@ const ProxyD3D11Device9::RetainedRenderStates &ProxyD3D11Device9::SnapshotRetain
 	s.zEnable        = (m_rs[D3DRS_ZENABLE] != 0);
 	s.zWrite         = (m_rs[D3DRS_ZWRITEENABLE] != 0);
 	s.fogEnable      = (m_rs[D3DRS_FOGENABLE] != 0);
+	const DWORD ftm  = m_rs[D3DRS_FOGTABLEMODE];
+	const DWORD fvm  = m_rs[D3DRS_FOGVERTEXMODE];
+	const DWORD activeFogMode = (ftm != D3DFOG_NONE) ? ftm : fvm;
+	s.nonLinearFog   = s.fogEnable && (activeFogMode == D3DFOG_EXP || activeFogMode == D3DFOG_EXP2);
 	s.stencilEnable  = (m_rs[D3DRS_STENCILENABLE] != 0);
 	s.alphaRef       = (af == D3DCMP_GREATEREQUAL && ar > 0u) ? (ar - 1u) : ar;
 	s.alphaRefF      = static_cast<float>(s.alphaRef) * (1.0f / 255.0f);
@@ -702,9 +765,9 @@ void ProxyD3D11Device9::SetRadarTransform(float cx, float cy, float rx, float ry
 void ProxyD3D11Device9::RecordRetainedEvictTex(uint64_t texKey)
 {
 	m_extTexCacheGen.fetch_add(1u, std::memory_order_relaxed);
-	AcquireSRWLockExclusive(&m_evictLock);
-	m_pendingEvicts.push_back(texKey);
-	ReleaseSRWLockExclusive(&m_evictLock);
+	WithSrwExclusiveSeh(&m_evictLock, [&] {
+		m_pendingEvicts.push_back(texKey);
+	});
 }
 
 namespace {

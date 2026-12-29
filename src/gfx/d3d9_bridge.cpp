@@ -1,13 +1,17 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d9_bridge.h"
+#include "d3d9_bridge_hooks.h"
+#include "d3d9_caps_cache.h"
 #include "../core/amazing_camera_extent.h"
 #include "bringup_diag.h"
 #include "d3d11_device9.h"
+#include "d3d9_format_query.h"
 #include "d3d11_formats.h"
 #include "d3d11_shaders.h"
 #include "font_atlas.h"
 #include "../core/config.h"
 #include "../core/debug_session.h"
+#include "../core/full_log.h"
 #include "../core/log.h"
 #include "../core/patch.h"
 #include "../core/samp_detect.h"
@@ -256,130 +260,6 @@ __declspec(naked) void BottomEndSceneAfterSeh()
 	}
 }
 
-size_t MeasurePostFrameLen(const uint8_t *q)
-{
-	size_t off = 0;
-	while (off < 5) {
-		const uint8_t b = q[off];
-		if (b >= 0x50 && b <= 0x57)                                              off += 1;
-		else if (b == 0x83 && (q[off + 1] == 0xE4 || q[off + 1] == 0xEC))       off += 3;
-		else if (b == 0x81 && q[off + 1] == 0xEC)                               off += 6;
-		else if (b == 0x6A)                                                      off += 2;
-		else if (b == 0x68)                                                      off += 5;
-		else if (b == 0x8B && (q[off + 1] == 0x75 || q[off + 1] == 0x7D ||
-		                       q[off + 1] == 0x5D || q[off + 1] == 0x45))       off += 3;
-		else return 0;
-		if (off > 12) return 0;
-	}
-	return off;
-}
-
-bool HookBottomAfterE9Frame(void *fnEntry, void *nakedStub, void **origOut)
-{
-	auto *p = reinterpret_cast<uint8_t *>(fnEntry);
-	if (!p || p[0] != 0xE9) return false;
-	uint8_t *q = p + 5;
-	const size_t copyLen = MeasurePostFrameLen(q);
-	if (copyLen < 5) return false;
-
-	constexpr size_t kTrampBytes = 32;
-	auto *tramp = reinterpret_cast<uint8_t *>(
-		VirtualAlloc(nullptr, kTrampBytes, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
-	if (!tramp) return false;
-	uint8_t code[kTrampBytes];
-	memset(code, 0x90, sizeof(code));
-	for (size_t i = 0; i < copyLen; ++i)
-		code[i] = q[i];
-	code[copyLen] = 0xE9;
-	const int32_t back = static_cast<int32_t>(
-		reinterpret_cast<uintptr_t>(q + copyLen) - reinterpret_cast<uintptr_t>(tramp + copyLen + 5));
-	memcpy(code + copyLen + 1, &back, 4);
-	memcpy(tramp, code, sizeof(code));
-	FlushInstructionCache(GetCurrentProcess(), tramp, sizeof(code));
-	*origOut = tramp;
-
-	uint8_t patch[16];
-	memset(patch, 0x90, copyLen);
-	patch[0] = 0xE9;
-	const int32_t rel = static_cast<int32_t>(
-		reinterpret_cast<uintptr_t>(nakedStub) - reinterpret_cast<uintptr_t>(q + 5));
-	memcpy(patch + 1, &rel, 4);
-	if (!PatchBytes(reinterpret_cast<uintptr_t>(q), nullptr, patch, copyLen)) {
-		*origOut = nullptr;
-		VirtualFree(tramp, 0, MEM_RELEASE);
-		return false;
-	}
-	return true;
-}
-
-bool HookBottomAfterE9Seh(void *fnEntry, void *nakedStub, void **origOut)
-{
-	auto *p = reinterpret_cast<uint8_t *>(fnEntry);
-	if (!p || p[0] != 0xE9) return false;
-	uint8_t *q = p + 7;
-	if (q[0] != 0xE8) return false;
-
-	int32_t origRel = 0;
-	memcpy(&origRel, q + 1, 4);
-	const uintptr_t callTarget = reinterpret_cast<uintptr_t>(q + 5) + static_cast<intptr_t>(origRel);
-
-	auto *tramp = reinterpret_cast<uint8_t *>(
-		VirtualAlloc(nullptr, 32, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
-	if (!tramp) return false;
-	tramp[0] = 0xE8;
-	const int32_t newRel = static_cast<int32_t>(callTarget - reinterpret_cast<uintptr_t>(tramp + 5));
-	memcpy(tramp + 1, &newRel, 4);
-	tramp[5] = 0xE9;
-	const int32_t back = static_cast<int32_t>(
-		reinterpret_cast<uintptr_t>(q + 5) - reinterpret_cast<uintptr_t>(tramp + 10));
-	memcpy(tramp + 6, &back, 4);
-	FlushInstructionCache(GetCurrentProcess(), tramp, 10);
-	*origOut = tramp;
-
-	uint8_t patch[5] = { 0xE9 };
-	const int32_t rel = static_cast<int32_t>(
-		reinterpret_cast<uintptr_t>(nakedStub) - reinterpret_cast<uintptr_t>(q + 5));
-	memcpy(patch + 1, &rel, 4);
-	if (!PatchBytes(reinterpret_cast<uintptr_t>(q), nullptr, patch, 5)) {
-		*origOut = nullptr;
-		VirtualFree(tramp, 0, MEM_RELEASE);
-		return false;
-	}
-	return true;
-}
-
-// Module-relative locations remain comparable across runs with ASLR.
-void DescribeModuleAt(uintptr_t addr, char *out, size_t cap)
-{
-	if (!out || !cap) return;
-	out[0] = '\0';
-	HMODULE hm = nullptr;
-	if (addr && GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-	                               reinterpret_cast<LPCSTR>(addr), &hm) && hm) {
-		char path[MAX_PATH]{};
-		const DWORD len = GetModuleFileNameA(hm, path, MAX_PATH);
-		if (len && len < MAX_PATH) {
-			const char *base = path;
-			for (const char *p = path; *p; ++p)
-				if (*p == '\\' || *p == '/') base = p + 1;
-			_snprintf_s(out, cap, _TRUNCATE, "%s+0x%X", base, static_cast<unsigned>(addr - reinterpret_cast<uintptr_t>(hm)));
-			return;
-		}
-	}
-	_snprintf_s(out, cap, _TRUNCATE, "unknown module");
-}
-
-// Target of an E9 jmp at `at`, or 0 when the bytes are not a jmp.
-uintptr_t InlineJumpTarget(uintptr_t at)
-{
-	if (!IsReadableRange(reinterpret_cast<const void *>(at), 5)) return 0;
-	const auto *p = reinterpret_cast<const uint8_t *>(at);
-	if (p[0] != 0xE9) return 0;
-	int32_t rel = 0;
-	memcpy(&rel, p + 1, 4);
-	return at + 5u + static_cast<uintptr_t>(static_cast<intptr_t>(rel));
-}
-
 void InstallDetourBridge(IDirect3D9 *realD3D, UINT adapter, D3DDEVTYPE devType)
 {
 	if (g_detourBridgeInit || !realD3D) return;
@@ -519,6 +399,7 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 		               : CallWindowProcA(previous, hwnd, msg, wParam, lParam);
 	}
 
+	if (FullLogOn()) FullLogWindowMessage(msg, wParam, lParam);
 	if (msg == WM_DESTROY || msg == WM_NCDESTROY)
 		LogMarkShutdown();
 
@@ -546,7 +427,7 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 				return 0;
 			}
 			const LONG exSt = static_cast<LONG>(info.dwExStyle);
-			if ((exSt & WS_EX_APPWINDOW) == 0 || (exSt & WS_EX_TOOLWINDOW) != 0) SetWindowLongA(hwnd, GWL_EXSTYLE, (exSt & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
+			if ((exSt & WS_EX_APPWINDOW) == 0 || (exSt & WS_EX_TOOLWINDOW) != 0) SetWindowLongW(hwnd, GWL_EXSTYLE, (exSt & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
 			// The first Present can complete between WM_ACTIVATEAPP and this message (#170).
 			HWND fgWnd = GetForegroundWindow();
 			DWORD fgPid = 0u;
@@ -581,15 +462,26 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 			if (startingAmazing)
 				return 0;
 			// Windows restores a window that is minimized while a mode change is still being applied.
-			const bool minimizeFirst = ShouldMinimizeBeforeDisplayRelease(device->NeedsDisplayRelease(), device->IsExclusiveFullscreenActive());
+			const bool allowMinimize = ShouldMinimizeOnFullscreenDeactivation(SentinelEnv().hasAmazing);
+			const bool minimizeFirst = allowMinimize && ShouldMinimizeBeforeDisplayRelease(device->NeedsDisplayRelease(), device->IsExclusiveFullscreenActive());
 			if (!minimizeFirst) device->OnFullscreenDeactivated();
 			// Recheck after leaving exclusive mode. A failed style query is not a borderless window.
 			const bool valid = GetWindowInfo(hwnd, &info) != FALSE;
-			if (valid && (info.dwExStyle & WS_EX_TOPMOST) != 0) SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-			if (valid && focus.ShouldExecuteDeferredMinimize(seq, IsWindowVisible(hwnd) != FALSE) &&
-			    (info.dwStyle & WS_CAPTION) == 0 && !IsIconic(hwnd)) {
-				ShowWindow(hwnd, SW_MINIMIZE);
-				device->EnsureTaskbarTab(hwnd, "DeferMin", true);
+			const bool shouldDrop = valid && focus.ShouldExecuteDeferredMinimize(seq, IsWindowVisible(hwnd) != FALSE) &&
+			                        (info.dwStyle & WS_CAPTION) == 0 && !IsIconic(hwnd);
+			if (shouldDrop && !allowMinimize) {
+				// HWND_BOTTOM atomically removes WS_EX_TOPMOST without flashing the window above non-topmost apps.
+				const UINT swpFlags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE |
+				                      ((info.dwExStyle & WS_EX_TOPMOST) != 0 ? SWP_FRAMECHANGED : 0u);
+				SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, swpFlags);
+				device->EnsureTaskbarTab(hwnd, "DeferLower", true);
+			} else {
+				if (valid && (info.dwExStyle & WS_EX_TOPMOST) != 0)
+					SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+				if (shouldDrop) {
+					ShowWindow(hwnd, SW_MINIMIZE);
+					device->EnsureTaskbarTab(hwnd, "DeferMin", true);
+				}
 			}
 			if (minimizeFirst) device->OnFullscreenDeactivated();
 		}
@@ -736,21 +628,27 @@ public:
 	HRESULT STDMETHODCALLTYPE CheckDeviceType(UINT a, D3DDEVTYPE t, D3DFORMAT af, D3DFORMAT bf, BOOL w) override { return m_real->CheckDeviceType(a, t, af, bf, w); }
 	HRESULT STDMETHODCALLTYPE CheckDeviceFormat(UINT a, D3DDEVTYPE t, D3DFORMAT af, DWORD u, D3DRESOURCETYPE rt, D3DFORMAT cf) override
 	{
-		// The bridge answers for the formats it can actually map. This used to be a hand-kept switch,
-		// which drifts from GetFormatInfo() and hides why a plugin lost a feature behind one of eight
-		// unlabelled "rejected fmt=0x..." lines.
+		// Answers for the formats the bridge can map; the hand-kept switch this replaced drifted from
+		// GetFormatInfo() and hid why a plugin lost a feature behind unlabelled "rejected fmt=0x..." lines.
 		const FormatInfo fi = GetFormatInfo(cf, false);
 		if (fi.isKnown) {
 			if (!fi.isDepth && (u & D3DUSAGE_AUTOGENMIPMAP)) return D3DERR_NOTAVAILABLE;
-			return m_real->CheckDeviceFormat(a, t, af, u, rt, cf);
+			// CreateTexture refuses to sample these (D3DERR_INVALIDCALL); "supported" here only failed later.
+			if (IsSampledTextureFormatQuery(u, static_cast<uint32_t>(rt)) && RequiresUnsupportedSampledTextureDecoding(cf)) return D3DERR_NOTAVAILABLE;
+			return m_capsCache.CheckDeviceFormat(a, t, af, u, rt, cf, [&](UINT ad, D3DDEVTYPE dt, D3DFORMAT afmt, DWORD us, D3DRESOURCETYPE rty, D3DFORMAT cfmt) {
+				return m_real->CheckDeviceFormat(ad, dt, afmt, us, rty, cfmt);
+			});
 		}
 		LogUnmappedFormat("CheckDeviceFormat", cf, UnmappedFormatAction::RefuseCapability);
 		return D3DERR_NOTAVAILABLE;
 	}
-	HRESULT STDMETHODCALLTYPE CheckDeviceMultiSampleType(UINT a, D3DDEVTYPE t, D3DFORMAT sf, BOOL w, D3DMULTISAMPLE_TYPE ms, DWORD *ql) override { return m_real->CheckDeviceMultiSampleType(a, t, sf, w, ms, ql); }
-	HRESULT STDMETHODCALLTYPE CheckDepthStencilMatch(UINT a, D3DDEVTYPE t, D3DFORMAT af, D3DFORMAT rf, D3DFORMAT df) override { return m_real->CheckDepthStencilMatch(a, t, af, rf, df); }
-	HRESULT STDMETHODCALLTYPE CheckDeviceFormatConversion(UINT a, D3DDEVTYPE t, D3DFORMAT sf, D3DFORMAT tf) override { return m_real->CheckDeviceFormatConversion(a, t, sf, tf); }
-	HRESULT STDMETHODCALLTYPE GetDeviceCaps(UINT a, D3DDEVTYPE t, D3DCAPS9 *c) override { HRESULT hr = m_real->GetDeviceCaps(a, t, c); if (SUCCEEDED(hr) && c) c->Caps2 |= D3DCAPS2_FULLSCREENGAMMA; return hr; }
+	HRESULT STDMETHODCALLTYPE CheckDeviceMultiSampleType(UINT a, D3DDEVTYPE t, D3DFORMAT sf, BOOL w, D3DMULTISAMPLE_TYPE ms, DWORD *ql) override
+	{ return m_capsCache.CheckDeviceMultiSampleType(a, t, sf, w, ms, ql, [&](auto... v) { return m_real->CheckDeviceMultiSampleType(v...); }); }
+	HRESULT STDMETHODCALLTYPE CheckDepthStencilMatch(UINT a, D3DDEVTYPE t, D3DFORMAT af, D3DFORMAT rf, D3DFORMAT df) override
+	{ return m_capsCache.CheckDepthStencilMatch(a, t, af, rf, df, [&](auto... v) { return m_real->CheckDepthStencilMatch(v...); }); }
+	HRESULT STDMETHODCALLTYPE CheckDeviceFormatConversion(UINT a, D3DDEVTYPE t, D3DFORMAT sf, D3DFORMAT tf) override
+	{ return m_capsCache.CheckDeviceFormatConversion(a, t, sf, tf, [&](auto... v) { return m_real->CheckDeviceFormatConversion(v...); }); }
+	HRESULT STDMETHODCALLTYPE GetDeviceCaps(UINT a, D3DDEVTYPE t, D3DCAPS9 *c) override { return m_capsCache.GetDeviceCaps(a, t, c, [&](UINT ad, D3DDEVTYPE dt, D3DCAPS9 *o) { return m_real->GetDeviceCaps(ad, dt, o); }); }
 	HMONITOR STDMETHODCALLTYPE GetAdapterMonitor(UINT a) override { return m_real->GetAdapterMonitor(a); }
 
 	HRESULT STDMETHODCALLTYPE CreateDevice(UINT adapter, D3DDEVTYPE devType, HWND focusWnd, DWORD behavior,
@@ -759,15 +657,15 @@ public:
 		if (!pPP || !ppDev) return D3DERR_INVALIDCALL;
 		HWND targetWnd = focusWnd ? focusWnd : pPP->hDeviceWindow;
 
-		// Pass hidden/background/tiny probe devices (SAMPFUNCS/MoonLoader/ModernFpsBoost/kiero) straight to native d3d9.dll.
-		// The slot exchange stays last, exactly as before: it is only taken when we really own the device.
+		// Probe devices (SAMPFUNCS/MoonLoader/ModernFpsBoost/kiero) go straight to native d3d9.dll; the slot
+		// exchange stays last: it is only taken when we really own the device.
 		const bool gameWindow  = IsGtaMainWindow(targetWnd, pPP);
 		const bool passiveSafe = (SentinelLevel() == DegradeLevel::kL1PassiveSafe);
 		const bool slotTaken   = (gameWindow && !passiveSafe) ? g_mainSlotBusy.exchange(true, std::memory_order_acq_rel) : false;
 		const CreateDevicePassthrough passthrough = ClassifyCreateDevicePassthrough(gameWindow, passiveSafe, slotTaken);
 		if (passthrough != CreateDevicePassthrough::kNone) {
-			// Name the reason once per process: a bare "native D3D9 fallback" cannot tell a probe window
-			// from a second device that would have fought us over Present.
+			// Name the reason once per process: "native D3D9 fallback" alone cannot tell a probe window from
+			// a second device that would have fought us over Present.
 			static CreateDevicePassthroughLog s_passthroughLog;
 			if (s_passthroughLog.ShouldLog(passthrough))
 				LogInfo("D3D9Bridge: CreateDevice handed to native d3d9.dll (%s)", CreateDevicePassthroughReason(passthrough));
@@ -812,6 +710,7 @@ public:
 private:
 	volatile LONG m_ref = 1;
 	IDirect3D9   *m_real;
+	D3D9CapsCache m_capsCache;
 };
 
 IDirect3D9 *WINAPI hkDirect3DCreate9(UINT sdkVer)
@@ -822,8 +721,7 @@ IDirect3D9 *WINAPI hkDirect3DCreate9(UINT sdkVer)
 
 	IDirect3D9 *real = nullptr;
 	bool usedEx = false;
-	// Always prefer plain IDirect3D9 so passive/fallback CreateDevice never hands an IDirect3DDevice9Ex
-	// to RenderWare (D3D9Ex rejects D3DPOOL_MANAGED textures -> instant crash at 0x005DD97C).
+	// Plain IDirect3D9, never DeviceEx, for RenderWare: D3D9Ex rejects D3DPOOL_MANAGED textures (crash at 0x005DD97C).
 	if (g_origDirect3DCreate9)
 		real = g_origDirect3DCreate9(sdkVer);
 	if (!real && g_fnDirect3DCreate9Ex) {
@@ -1072,6 +970,43 @@ void MaybePreloadSystemD3D9OutsideLoaderLock()
 	}
 }
 
+bool RedirectLocalD3D9LoadW(LPCWSTR path, wchar_t *outPath, size_t outCap)
+{
+	if (!path || !path[0] || !outPath || outCap < MAX_PATH || g_d3d9Incompatible.load(std::memory_order_acquire))
+		return false;
+	const wchar_t *cmp = path;
+	if (cmp[0] == L'\\' && cmp[1] == L'\\' && cmp[2] == L'?' && cmp[3] == L'\\')
+		cmp += 4;
+	bool shouldRedirect = false;
+	if (!wcschr(cmp, L'\\') && !wcschr(cmp, L'/')) {
+		shouldRedirect = (_wcsicmp(cmp, L"d3d9.dll") == 0 || _wcsicmp(cmp, L"d3d9") == 0);
+	} else {
+		wchar_t exePath[MAX_PATH]{};
+		const DWORD n = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+		if (n > 0u && n < MAX_PATH) {
+			if (wchar_t *sl = wcsrchr(exePath, L'\\')) *sl = L'\0';
+			wchar_t localD3d9[MAX_PATH]{};
+			_snwprintf_s(localD3d9, _countof(localD3d9), _TRUNCATE, L"%s\\d3d9.dll", exePath);
+			wchar_t norm[MAX_PATH]{};
+			size_t len = 0u;
+			for (; cmp[len] && len + 1u < _countof(norm); ++len)
+				norm[len] = (cmp[len] == L'/') ? L'\\' : cmp[len];
+			norm[len] = L'\0';
+			if (!cmp[len] && _wcsicmp(norm, localD3d9) == 0)
+				shouldRedirect = true;
+		}
+	}
+	if (!shouldRedirect)
+		return false;
+	wchar_t sysDir[MAX_PATH]{};
+	if (GetSystemDirectoryW(sysDir, MAX_PATH) == 0)
+		return false;
+	_snwprintf_s(outPath, outCap, _TRUNCATE, L"%s\\d3d9.dll", sysDir);
+	if (!g_loggedRedirect.exchange(true, std::memory_order_acq_rel))
+		LogInfo("D3D9Bridge: redirected LoadLibraryExW(\"d3d9.dll\") -> system d3d9.dll");
+	return true;
+}
+
 HMODULE WINAPI hkIatLoadLibraryA(LPCSTR path)
 {
 	MaybePreloadSystemD3D9OutsideLoaderLock();
@@ -1313,9 +1248,11 @@ bool InstallD3D9Bridge()
 	if (HMODULE existingSys = FindLoadedSystemModule(L"d3d9.dll")) {
 		TryHookD3D9(existingSys, true);
 	} else if (HasLocalD3D9Dll() || GetModuleHandleA("d3d9.dll") != nullptr) {
-		// Defer system d3d9.dll preload to first IAT LoadLibraryA/GetProcAddress call (never CreateThread in DllMain).
+		// Preload system d3d9.dll on the very first LoadLibraryExW outside DllMain (before any subsequent ASI
+		// plugin can resolve a static or dynamic import against the local proxy d3d9.dll, #463).
 		g_needSystemD3D9Preload.store(true, std::memory_order_release);
 	}
+	SetLoadLibraryBridgeHooks(&MaybePreloadSystemD3D9OutsideLoaderLock, &RedirectLocalD3D9LoadW);
 	LogInfo("D3D9Bridge armed (iat=%d/%d ldr=%d d3d9=%d)",
 	        g_origIatLoadLibraryA ? 1 : 0, g_origIatGetProcAddr ? 1 : 0,
 	        g_ldrNotifyCookie ? 1 : 0, g_d3d9Hooked.load(std::memory_order_acquire) ? 1 : 0);
@@ -1324,6 +1261,7 @@ bool InstallD3D9Bridge()
 
 void ShutdownD3D9Bridge()
 {
+	SetLoadLibraryBridgeHooks(nullptr, nullptr);
 	UninstallAmazingCameraExtent();
 	if (g_ldrNotifyCookie) {
 		if (HMODULE ntdll = GetModuleHandleA("ntdll.dll")) {

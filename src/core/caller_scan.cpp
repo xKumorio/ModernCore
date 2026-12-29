@@ -45,7 +45,7 @@ void FormatExternalCaller(char *out, size_t cap, const void *stackFrom)
 	const uintptr_t stackBase = __readfsdword(0x04u);
 	uintptr_t cachedBase = 0, cachedEnd = 0; DWORD cachedProt = 0;
 	size_t pos = 0; int found = 0;
-	for (size_t i = 0; i < 64u && found < 4; ++i) {
+	for (size_t i = 0; i < 160u && found < 4; ++i) {
 		const uintptr_t slotAddr = reinterpret_cast<uintptr_t>(sp + i);
 		if (stackBase != 0 && slotAddr + sizeof(uintptr_t) > stackBase) break;
 		const uintptr_t cand = sp[i];

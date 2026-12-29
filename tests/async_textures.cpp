@@ -185,6 +185,33 @@ static void TestLargeUpload(ProxyD3D11Device9 *dev, FrameCmdBuffer *cmd, ID3D11D
 		      "command retains queued storage after producer returns");
 	} else Check(false, "large upload missing");
 	cmd->Reset(11);
+	uint8_t *frames[2]{};
+	std::thread producer([&] {
+		for (int i = 0; i < 2; ++i) {
+			D3DLOCKED_RECT lr{};
+			if (FAILED(s->LockRect(&lr, nullptr, D3DLOCK_DISCARD)) || lr.Pitch != 512) return;
+			frames[i] = static_cast<uint8_t *>(lr.pBits);
+			memset(lr.pBits, 0x31 + i, 65536);
+			if (FAILED(s->UnlockRect())) return;
+		}
+	});
+	producer.join();
+	Check(s->CpuBuf().isShared() && frames[0] != frames[1], "worker discard must retain the locked buffer without a second copy");
+	Drain(dev);
+	constexpr size_t stride = sizeof(CmdHeader) + sizeof(CmdUploadTex2D);
+	if (cmd->CmdBytes() == 2 * stride) {
+		for (int i = 0; i < 2; ++i) {
+			CmdUploadTex2D op{};
+			memcpy(&op, cmd->CmdData() + i * stride + sizeof(CmdHeader), sizeof(op));
+			Check(op.extData && op.extData == frames[i], "discard payload was copied");
+			if (!op.extData) continue;
+			std::fill(data.begin(), data.end(), static_cast<uint8_t>(0x31 + i));
+			Check(!memcmp(op.extData, data.data(), data.size()), "discard overwrote previous frame");
+			TestReadback(op, op.extData, data);
+		}
+	} else Check(false, "expected two worker discards");
+	cmd->Reset(12);
+	Check(!s->CpuBuf().isShared(), "frame retirement leaked a worker reference");
 	s->Release();
 	tex->Release();
 }
