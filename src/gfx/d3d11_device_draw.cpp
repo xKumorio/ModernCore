@@ -26,6 +26,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawPrimitive(D3DPRIMITIVETYPE pt, 
 	// D3D_OK, so a mistyped D3DPRIMITIVETYPE lost the draw without a trace. D3D9 rejects it.
 	if (!IsValidPrimitiveType(static_cast<uint32_t>(pt))) return D3DERR_INVALIDCALL;
 	if (primCnt == 0) return D3D_OK;
+	if (!IsValidPrimitiveCount(primCnt)) return D3DERR_INVALIDCALL;
 	// Nothing bound on stream 0: the emitted draw read from a null buffer and the geometry vanished silently.
 	if (!DrawHasRequiredBindings(m_vb[0] != nullptr, false, false)) return D3DERR_INVALIDCALL;
 	FlushRetainedIfPending();
@@ -82,8 +83,16 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawIndexedPrimitive(D3DPRIMITIVETY
 {
 	if (!IsValidPrimitiveType(static_cast<uint32_t>(pt))) return D3DERR_INVALIDCALL;
 	if (primCnt == 0) return D3D_OK;
+	if (!IsValidPrimitiveCount(primCnt)) return D3DERR_INVALIDCALL;
 	// Indexed draws need both stream 0 and an index buffer; a null one was emitted and drew nothing.
 	if (!DrawHasRequiredBindings(m_vb[0] != nullptr, m_ib != nullptr, true)) return D3DERR_INVALIDCALL;
+	// Validate the API range independently of whether this frame has a CPU mirror to expand.
+	uint32_t fanBytes = 0u;
+	if (pt == D3DPT_TRIANGLEFAN) {
+		const uint32_t elemSz = (m_ib->DxgiFormat() == DXGI_FORMAT_R32_UINT) ? 4u : 2u;
+		if (!IndexedFanRangeFits(startI, primCnt, elemSz, m_ib->Desc().Size, fanBytes))
+			return D3DERR_INVALIDCALL;
+	}
 	// Opaque 3D draws on mainRT commute with pending SolidOpaque/AlphaCutout Retained batches via hardware Z-buffer;
 	// avoiding unnecessary flushes keeps all 500+ buildings in a single Hi-Z Super-Bucket batch instead of ~90 fragments.
 	const bool isOpaqueMain3D = (m_curRT == m_mainColor) &&
@@ -159,33 +168,29 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawIndexedPrimitive(D3DPRIMITIVETY
 		m_ib->FlushForDraw(cmd, fid, needStart, needEnd);
 	}
 	uint32_t fanOff = FrameCmdBuffer::kInvalidArenaOff;
-	uint32_t fanBytes = 0;
 	if (pt == D3DPT_TRIANGLEFAN && m_ib && m_ib->CpuData()) {
 		const bool is32 = (m_ib->DxgiFormat() == DXGI_FORMAT_R32_UINT);
-		const uint32_t elemSz = is32 ? 4u : 2u;
-		const uint32_t needSrc = (startI + primCnt + 2u) * elemSz;
-		if (needSrc <= m_ib->Desc().Size) {
-			fanBytes = primCnt * elemSz * 3u;
-			fanOff   = cmd.AllocArena(nullptr, fanBytes);
-			uint8_t *dstRaw = (fanOff != FrameCmdBuffer::kInvalidArenaOff) ? cmd.ArenaPtrMut(fanOff) : nullptr;
-			if (dstRaw) {
-				if (is32) {
-					const auto *src = reinterpret_cast<const uint32_t *>(m_ib->CpuData()) + startI;
-					auto *tri = reinterpret_cast<uint32_t *>(dstRaw);
-					for (UINT t = 0; t < primCnt; ++t) {
-						tri[t * 3 + 0] = src[0]; tri[t * 3 + 1] = src[t + 1]; tri[t * 3 + 2] = src[t + 2];
-					}
-				} else {
-					const auto *src = reinterpret_cast<const uint16_t *>(m_ib->CpuData()) + startI;
-					auto *tri = reinterpret_cast<uint16_t *>(dstRaw);
-					for (UINT t = 0; t < primCnt; ++t) {
-						tri[t * 3 + 0] = src[0]; tri[t * 3 + 1] = src[t + 1]; tri[t * 3 + 2] = src[t + 2];
-					}
+		fanOff = cmd.AllocArena(nullptr, fanBytes);
+		uint8_t *dstRaw = (fanOff != FrameCmdBuffer::kInvalidArenaOff) ? cmd.ArenaPtrMut(fanOff) : nullptr;
+		if (dstRaw) {
+			if (is32) {
+				const auto *src = reinterpret_cast<const uint32_t *>(m_ib->CpuData()) + startI;
+				auto *tri = reinterpret_cast<uint32_t *>(dstRaw);
+				for (UINT t = 0; t < primCnt; ++t) {
+					tri[t * 3 + 0] = src[0]; tri[t * 3 + 1] = src[t + 1]; tri[t * 3 + 2] = src[t + 2];
 				}
 			} else {
-				fanBytes = 0u;
+				const auto *src = reinterpret_cast<const uint16_t *>(m_ib->CpuData()) + startI;
+				auto *tri = reinterpret_cast<uint16_t *>(dstRaw);
+				for (UINT t = 0; t < primCnt; ++t) {
+					tri[t * 3 + 0] = src[0]; tri[t * 3 + 1] = src[t + 1]; tri[t * 3 + 2] = src[t + 2];
+				}
 			}
+		} else {
+			fanBytes = 0u;
 		}
+	} else if (pt == D3DPT_TRIANGLEFAN) {
+		fanBytes = 0u;
 	}
 	uint32_t autoMid = 0u;
 	if (m_vs && m_curPassthroughMotionId == 0u && m_customVsMotionFn && m_curRT == m_mainColor &&

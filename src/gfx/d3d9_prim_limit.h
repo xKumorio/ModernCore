@@ -5,11 +5,9 @@
 
 namespace mc::gfx {
 
-// The number GetDeviceCaps reports as MaxPrimitiveCount (d3d11_device_core.cpp), written out again here
-// because that file sits at the src/ line limit and the header must stay free of d3d9.h. D3D9 rejects a larger PrimitiveCount with
-// D3DERR_INVALIDCALL, and the immediate-mode draws need the same bound: they size their own arena copy
-// from PrimitiveCount, so an unchecked count both overflows the byte math and leaves the command stream
-// asking the GPU for more vertices than were copied.
+// Keep in sync with FillFallbackD3D9Caps (d3d11_caps_fill.cpp); this header stays free of d3d9.h for
+// portable tests. D3D9 rejects larger counts. Every draw entry point needs the same bound: CPU copies and
+// fan expansion size their work from PrimitiveCount, so unchecked values can wrap the byte math.
 inline constexpr uint32_t kD3D9MaxPrimitiveCount = 1048575u;
 
 inline bool IsValidPrimitiveCount(uint32_t primCnt) noexcept
@@ -21,6 +19,19 @@ inline bool IsValidPrimitiveCount(uint32_t primCnt) noexcept
 inline bool MulFitsU32(uint32_t a, uint32_t b) noexcept
 {
 	return b == 0u || a <= 0xFFFFFFFFu / b;
+}
+
+// Validate both byte ranges before the CPU fan expander forms pointers or allocates its destination.
+inline bool IndexedFanRangeFits(uint32_t startIndex, uint32_t primCount, uint32_t elemSize,
+                                uint32_t indexBufferBytes, uint32_t &expandedBytes) noexcept
+{
+	expandedBytes = 0u;
+	if (primCount == 0u || (elemSize != 2u && elemSize != 4u)) return false;
+	const uint64_t sourceBytes = (static_cast<uint64_t>(startIndex) + primCount + 2u) * elemSize;
+	const uint64_t expanded = static_cast<uint64_t>(primCount) * elemSize * 3u;
+	if (sourceBytes > indexBufferBytes || expanded > 0xFFFFFFFFu) return false;
+	expandedBytes = static_cast<uint32_t>(expanded);
+	return true;
 }
 
 } // namespace mc::gfx

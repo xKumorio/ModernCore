@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
-// Non-UP draws must enforce the advertised PrimitiveCount cap. A CPU-backed indexed fan must also
-// reject a wrapping source range before its expansion forms pointers or allocates the destination.
+// Non-UP draws must enforce the advertised PrimitiveCount cap. An indexed fan must also reject a
+// wrapping source range before its CPU expansion forms pointers or allocates the destination.
 #pragma comment(lib, "build/obj/moderncore_test.lib")
 #pragma comment(lib, "delayimp.lib")
 #pragma comment(lib, "user32.lib")
@@ -88,9 +88,9 @@ int main()
 	CheckHr(dev->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0u, 3u, 0u,
 	                                  kD3D9MaxPrimitiveCount + 1u),
 	        D3DERR_INVALIDCALL, "non-UP indexed count above the advertised cap");
-	// For this x86 input the legacy uint32_t byte count wraps to six and its scaled pointer wraps
-	// back to the mirror, so the old entry point returns D3D_OK instead of crashing this test.
-	// Neighboring start values read outside the mirror; the actual source range is over 4 GB either way.
+	// The legacy uint32_t byte count wraps to six here. On x86 the scaled pointer can also wrap back
+	// to the mirror and mask the invalid read; neighboring values read outside it. Reject the actual
+	// source range, which is over 4 GB, before forming that pointer.
 	CheckHr(dev->DrawIndexedPrimitive(D3DPT_TRIANGLEFAN, 0, 0u, 3u, 0x80000000u, 1u),
 	        D3DERR_INVALIDCALL, "indexed fan source range wraps");
 	Check(cmd->CmdBytes() == before, "rejected draws emit no commands");
