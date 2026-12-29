@@ -182,6 +182,7 @@ void D3D11Executor::HandleUploadBuffer(const FrameCmdBuffer &buf, const CmdUploa
 		if (wantShadow && src)
 			UpdateBufShadow(*info, c.dstOff, src, c.size, (c.isDynamic != 0u) && (c.discard != 0u));
 		if (info->skipSimUpload && m_upCacheValid) {
+			if (!info->simUploadSkipped) info->owedRef = BufRef(info->buf);
 			info->simUploadSkipped = true;
 			return;
 		}
@@ -270,33 +271,72 @@ void D3D11Executor::HandleUploadBuffer(const FrameCmdBuffer &buf, const CmdUploa
 
 void D3D11Executor::FlushSkippedSimVbUpload(DynBufReplayInfo &info, const FrameCmdBuffer &buf)
 {
-	if (!info.simUploadSkipped || !info.buf) {
-		info.skipSimUpload = false;
-		return;
-	}
-	D3D11_MAPPED_SUBRESOURCE ms{};
-	if (SUCCEEDED(m_ctx->Map(info.buf, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
-		bool faulted = false; uintptr_t fa = 0u;
-		if (ms.pData && !info.validSpans.empty() && !info.shadowCpu.empty()) {
-			for (const auto &sp : info.validSpans) {
-				if (sp.end > sp.start && sp.end <= info.shadowCpu.size()) {
-					if (!TryMemcpySeh(static_cast<uint8_t *>(ms.pData) + sp.start, info.shadowCpu.data() + sp.start, sp.end - sp.start, fa)) { faulted = true; break; }
-				}
-			}
-		} else if (ms.pData) {
-			if (const uint8_t *vsrc = buf.ArenaPtr(info.lastArenaOff); vsrc && info.lastSize > 0u)
-				if (!TryMemcpySeh(static_cast<uint8_t *>(ms.pData) + info.lastDstOff, vsrc, info.lastSize, fa)) faulted = true;
-		}
-		m_ctx->Unmap(info.buf, 0);
-		if (faulted) {
-			LogWarn("NV_MAP_FAULT[FlushSkippedSimVb]: fault=%p -> disabling DriverCL", reinterpret_cast<void *>(fa));
-			g_nvMapFaultTripped.store(true, std::memory_order_relaxed);
-			m_ctx->Flush();
-			if (m_driverCmdLists) { m_driverCmdLists = false; InvalidateReplayCl(); }
-		}
-	}
+	if (info.simUploadSkipped && info.buf)
+		WriteSkippedUpload(info, info.lastSize > 0u ? buf.ArenaPtr(info.lastArenaOff) : nullptr);
 	info.simUploadSkipped = false;
 	info.skipSimUpload    = false;
+	info.owedRef          = BufRef();
+}
+
+void D3D11Executor::WriteSkippedUpload(DynBufReplayInfo &info, const uint8_t *last)
+{
+	// Without a discard among the uploads left out, the rest of the buffer still holds what earlier frames wrote.
+	const D3D11_MAP type = info.discardCount > 0u ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE;
+	D3D11_MAPPED_SUBRESOURCE ms{};
+	if (FAILED(m_ctx->Map(info.buf, 0, type, 0, &ms))) return;
+	bool faulted = false; uintptr_t fa = 0u;
+	if (ms.pData && !info.validSpans.empty() && !info.shadowCpu.empty()) {
+		for (const auto &sp : info.validSpans) {
+			if (sp.end > sp.start && sp.end <= info.shadowCpu.size()) {
+				if (!TryMemcpySeh(static_cast<uint8_t *>(ms.pData) + sp.start, info.shadowCpu.data() + sp.start, sp.end - sp.start, fa)) { faulted = true; break; }
+			}
+		}
+	} else if (ms.pData && last) {
+		if (!TryMemcpySeh(static_cast<uint8_t *>(ms.pData) + info.lastDstOff, last, info.lastSize, fa)) faulted = true;
+	}
+	m_ctx->Unmap(info.buf, 0);
+	if (faulted) {
+		LogWarn("NV_MAP_FAULT[FlushSkippedSimVb]: fault=%p -> disabling DriverCL", reinterpret_cast<void *>(fa));
+		g_nvMapFaultTripped.store(true, std::memory_order_relaxed);
+		m_ctx->Flush();
+		if (m_driverCmdLists) { m_driverCmdLists = false; InvalidateReplayCl(); }
+	}
+}
+
+// Forgets the frame's records, but not the uploads it left out: a later frame may draw from those buffers.
+void D3D11Executor::ClearBufRecords()
+{
+	for (auto &e : m_dynBufStats) {
+		if (e.simUploadSkipped && !e.validSpans.empty()) {
+			e.cachedSlices.clear();
+			m_owedUploads.push_back(std::move(e));
+		} else if (!e.shadowCpu.empty() && m_shadowCpuPool.size() < 16u) {
+			e.shadowCpu.clear();
+			m_shadowCpuPool.push_back(std::move(e.shadowCpu));
+		}
+	}
+	m_dynBufStats.clear();
+}
+
+// Part of a frame runs while the one before it is still being repeated. Its draws read the buffers themselves.
+void D3D11Executor::SettleSkippedUploads()
+{
+	for (auto &e : m_dynBufStats) {
+		if (!e.simUploadSkipped || e.validSpans.empty()) continue;
+		WriteSkippedUpload(e, nullptr);
+		e.simUploadSkipped = false;
+		e.owedRef          = BufRef();
+	}
+	SettleOwedUploads();
+}
+
+void D3D11Executor::SettleOwedUploads()
+{
+	for (auto &e : m_owedUploads) {
+		if (e.buf) WriteSkippedUpload(e, nullptr);
+		if (m_shadowCpuPool.size() < 16u) { e.shadowCpu.clear(); m_shadowCpuPool.push_back(std::move(e.shadowCpu)); }
+	}
+	m_owedUploads.clear();
 }
 
 bool D3D11Executor::EnsureBufSnapshotSlice(DynBufReplayInfo &info, bool isIb,

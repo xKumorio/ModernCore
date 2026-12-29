@@ -317,6 +317,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 		}
 		return nullptr;
 	};
+	if (populateSkipVbs) for (const auto &o : m_owedUploads) findScanVb(o.buf, true);
 	ID3D11Buffer   *scanStr0    = nullptr;
 	D11VertexDecl9 *scanDecl    = nullptr;
 	ID3D11Buffer   *scanIb      = m_ib;
@@ -1102,6 +1103,11 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 	}
 
 	if (populateSkipVbs) {
+		for (auto &o : m_owedUploads) {
+			const ScanVb *sv = findScanVb(o.buf, false);
+			if (sv && OwedUploadReplaced({ sv->uploads, sv->discards, sv->firstNoOverwrite, sv->eligible })) o.buf = nullptr;
+		}
+		SettleOwedUploads();
 		for (const auto &sv : scanVbs) {
 			const bool needsSnap = (sv.isDynamic && (sv.discards > 1u || sv.firstNoOverwrite)) || (!sv.isDynamic && sv.uploads > 1u);
 			const bool wantSkip  = sv.isDynamic && sv.eligible && sv.uploads >= 1u && sv.mainDraws >= 1u && sv.offDraws == 0u && !info.reusesOffscreenRt;

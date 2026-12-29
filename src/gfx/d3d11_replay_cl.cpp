@@ -169,6 +169,8 @@ void D3D11Executor::ShutdownReplayCl()
 
 void D3D11Executor::Shutdown()
 {
+	m_dynBufStats.clear();
+	m_owedUploads.clear();
 	ShutdownReplayCl();
 	ReleaseTexUploadStaging();
 	ReleaseSmallOffSnaps();
@@ -233,7 +235,7 @@ void D3D11Executor::InvalidateReplayCache()
 {
 	InvalidateReplayCl();
 	if (m_retainedReady) m_retained.InvalidateCache();
-	m_dynBufStats.clear();
+	ClearBufRecords();
 	m_upCache.clear();
 	m_dynPrimCache.clear();
 	m_dynIdxCache.clear();

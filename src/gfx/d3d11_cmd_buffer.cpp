@@ -1055,6 +1055,7 @@ void D3D11Executor::ResetOnDeviceReset()
 	}
 	ResetDefaultState();
 	InvalidateReplayCache();
+	m_owedUploads.clear();
 	ReleaseSimColorSnapshots();
 	ReleaseHudLayers();
 	ReleaseSmallOffSnaps();

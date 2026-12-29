@@ -1050,6 +1050,10 @@ private:
 	void              HandleUploadBuffer(const FrameCmdBuffer &buf, const CmdUploadBuffer &c, bool isReplay,
 	                                     bool keepReplay, bool profExec, uint64_t &qUpBuf, uint32_t &cUpBuf);
 	void              FlushSkippedSimVbUpload(DynBufReplayInfo &info, const FrameCmdBuffer &buf);
+	void              WriteSkippedUpload(DynBufReplayInfo &info, const uint8_t *last);
+	void              ClearBufRecords();
+	void              SettleOwedUploads();
+	void              SettleSkippedUploads();
 	bool              EnsureBufSnapshotSlice(DynBufReplayInfo &info, bool isIb, uint32_t reqStart, uint32_t reqEnd,
 	                                         uint32_t alignBytes, DXGI_FORMAT ibFmt, uint32_t &outUnitOff);
 	void              PreUploadUnsafeSingleGenBufs(const FrameCmdBuffer &buf);
@@ -1078,6 +1082,7 @@ private:
 	void              MarkIndexedBuffersNotPromoted(const FrameCmdBuffer &buf, const CmdDrawIndexed &c, bool replayExecutes);
 	static uint32_t   PrimToVertCountHelper(D3DPRIMITIVETYPE pt, uint32_t n);
 	std::vector<DynBufReplayInfo> m_dynBufStats;
+	std::vector<DynBufReplayInfo> m_owedUploads; // left out by an earlier frame, see OwedUploadReplaced
 	std::vector<UpDrawSpan>       m_upCache;
 	std::vector<DynPrimSpan>      m_dynPrimCache;
 	std::vector<DynIdxSpan>       m_dynIdxCache;

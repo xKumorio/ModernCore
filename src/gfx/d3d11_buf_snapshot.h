@@ -4,6 +4,7 @@
 #include <d3d9.h>
 #include <d3d11.h>
 #include <stdint.h>
+#include <utility>
 #include <vector>
 
 namespace mc::gfx {
@@ -20,6 +21,35 @@ struct BufCachedSlice {
 	uint32_t upByteOff = 0;
 	uint32_t stride    = 0;
 };
+
+// Holds a buffer for as long as it is owed an upload, which can be longer than its frame.
+class BufRef {
+public:
+	BufRef() = default;
+	explicit BufRef(ID3D11Buffer *b) : m_buf(b) { if (m_buf) m_buf->AddRef(); }
+	BufRef(BufRef &&o) noexcept : m_buf(std::exchange(o.m_buf, nullptr)) {}
+	BufRef &operator=(BufRef &&o) noexcept { std::swap(m_buf, o.m_buf); return *this; }
+	BufRef(const BufRef &) = delete;
+	BufRef &operator=(const BufRef &) = delete;
+	~BufRef() { if (m_buf) m_buf->Release(); }
+
+private:
+	ID3D11Buffer *m_buf = nullptr;
+};
+
+// What the next frame does with a buffer whose last upload was left out, because every draw took its vertices
+// from the shared ring instead.
+struct OwedUploadUse {
+	uint32_t uploads          = 0;
+	uint32_t discards         = 0;
+	bool     firstNoOverwrite = false;
+	bool     drawsOnlyUploads = false; // each draw reads what this frame has uploaded before it
+};
+// The upload may be forgotten only when the frame replaces the buffer before reading it.
+inline bool OwedUploadReplaced(const OwedUploadUse &u)
+{
+	return u.uploads > 0u && u.discards > 0u && !u.firstNoOverwrite && u.drawsOnlyUploads;
+}
 
 // Per-Sim-frame replay buffer state & CPU shadow for zero-Map ReplayCL promotion.
 struct DynBufReplayInfo {
@@ -38,6 +68,7 @@ struct DynBufReplayInfo {
 	bool                        everPromoted            = false;
 	bool                        hasUnpromotedReplayDraw = false;
 	bool                        clDiscardRecorded       = false;
+	BufRef                      owedRef;
 	std::vector<uint8_t>        shadowCpu;
 	std::vector<BufValidSpan>   validSpans;
 	std::vector<BufCachedSlice> cachedSlices;

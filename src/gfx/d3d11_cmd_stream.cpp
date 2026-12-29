@@ -60,9 +60,8 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 		m_retained.BeginFrame(buf.FrameSeq(), isReplay, subTickAlpha, liveViewOverride != nullptr);
 	if (!keepReplay) BeginGpuProfFrame(isReplay);
 	if (!isReplay && !keepReplay) {
-		for (auto &e : m_dynBufStats)
-			if (!e.shadowCpu.empty() && m_shadowCpuPool.size() < 16u) { e.shadowCpu.clear(); m_shadowCpuPool.push_back(std::move(e.shadowCpu)); }
-		m_dynBufStats.clear(); m_upCache.clear(); m_dynPrimCache.clear(); m_dynIdxCache.clear(); m_simBatchCpu.clear();
+		ClearBufRecords();
+		m_upCache.clear(); m_dynPrimCache.clear(); m_dynIdxCache.clear(); m_simBatchCpu.clear();
 		m_upCacheValid = true; m_upVbOff = 0; m_upIbOff = 0; m_upVbNeedDiscard = true; m_upIbNeedDiscard = true;
 		m_lastCoalesceIdx = SIZE_MAX; m_canCoalesceDynPrim = false; m_simBatchActive = false; m_simBatchStride = 0; m_simBatchVerts = 0;
 		if (m_cbRingOverflowConsts > 0u && !m_cbRingCpuShadow && m_cbRing && m_dev && m_cbRingGpuConsts < m_cbRingMaxConsts) {
@@ -88,6 +87,7 @@ bool D3D11Executor::ExecuteFrame(const FrameCmdBuffer &buf, bool isReplay,
 		if (m_replayClSeqTracked != buf.FrameSeq()) { m_replayClSeqTracked = buf.FrameSeq(); m_replayClSeqCount = 0u; }
 	} else {
 		// Non-destructive offscreen flush: keep all Replay caches intact!
+		SettleSkippedUploads();
 		m_canCoalesceDynPrim = false; m_simBatchActive = false;
 	}
 	const bool profExec = !isReplay && !keepReplay;
