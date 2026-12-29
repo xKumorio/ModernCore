@@ -87,12 +87,14 @@ void SetHudToggleCombo(const uint32_t *vks, uint8_t count);
 
 // True only when decoupled sub-tick interpolation / 3D reprojection is actually active
 // (CameraInterp enabled, SimHz > 0, and Render FPS cap is uncapped or above SimHz).
+inline constexpr bool IsSubTickInterpActive(uint32_t simHz, uint32_t capFps, bool cameraInterp) noexcept
+{
+	return cameraInterp && simHz != 0u && (capFps == 0u || capFps > simHz);
+}
+
 inline bool IsSubTickInterpActive()
 {
-	if (!g_cfg.cameraInterp || g_cfg.simHz == 0u)
-		return false;
-	const uint32_t cap = GetMaxFps();
-	return (cap == 0u || cap > g_cfg.simHz);
+	return IsSubTickInterpActive(g_cfg.simHz, GetMaxFps(), g_cfg.cameraInterp);
 }
 
 // Camera hooks serve both features, so turning raw input off must not drop them for camera interpolation.

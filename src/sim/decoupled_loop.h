@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+#include "../core/config.h"
+
 namespace mc::sim {
 
 // On Amazing Online, never boost SimHz above 100 Hz during UI/CEF/cursor states: jumping Sim from 100 Hz
@@ -16,12 +18,14 @@ inline uint32_t ComputeUiBoostSimHz(uint32_t monitorHz, uint32_t capFps, bool ha
 }
 
 // GTA:SA sniper bullet range degrades above 60 Hz (#314), so cap SimHz to 60 Hz ONLY when GPU Replay
-// (CameraInterp) is active to keep visual Render FPS uncapped. When CameraInterp=0 (e.g. Amazing Online
-// #490), capping SimHz would hard-lock actual Render FPS to 60 FPS just for holding a sniper rifle.
+// is actually active to keep visual Render FPS uncapped. CameraInterp=1 alone is insufficient: with
+// MaxFps <= SimHz the presenter is in 1:1 lockstep and capping SimHz still hard-locks Render FPS (#490).
 inline constexpr bool ShouldCapSniperSimHz(uint32_t hz, uint32_t presentStride,
+                                           uint32_t simHz, uint32_t capFps,
                                            bool cameraInterp, bool usingSniper) noexcept
 {
-	return hz > 60u && presentStride == 0u && cameraInterp && usingSniper;
+	return hz > 60u && presentStride == 0u &&
+	       mc::IsSubTickInterpActive(simHz, capFps, cameraInterp) && usingSniper;
 }
 
 // QPC fixed-timestep Sim pacer (60 / 90 / 100 Hz presets, Bresenham integer-ms dithering,

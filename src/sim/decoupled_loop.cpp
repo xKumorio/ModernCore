@@ -661,8 +661,9 @@ void DecoupledLoop::PaceBeforeTimerUpdate()
 	uint32_t hz = 0u, presentStride = 0u;
 	ComputeSimPacing(effCfgSimHz, capFps, hz, presentStride);
 	// GTA:SA sniper bullet range degrades above 60 Hz (#314); keep simulation <=60 Hz while sniper is active
-	// ONLY when CameraInterp (GPU Replay) is enabled so Render FPS never hard-locks to 60 FPS (#490).
-	if (ShouldCapSniperSimHz(hz, presentStride, g_cfg.cameraInterp, IsLocalPedUsingSniper()))
+	// ONLY when GPU Replay is actually active so Render FPS never hard-locks to 60 FPS (#490).
+	if (ShouldCapSniperSimHz(hz, presentStride, g_cfg.simHz, capFps,
+	                         g_cfg.cameraInterp, IsLocalPedUsingSniper()))
 		hz = 60u;
 	// Never throttle ESC Pause Menu, login/fixed-camera screens, or open UI/cursor (chat/inventory/CEF/ImGui)
 	// down to low SimHz (e.g. 20 Hz) — keep menus & custom cursors buttery smooth while focused!
