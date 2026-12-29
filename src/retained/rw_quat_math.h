@@ -10,20 +10,41 @@
 
 namespace mc::retained {
 
-// IEEE-754 float32 -> float16 (round-to-nearest, NaN -> 0, finite clamp)
+// IEEE-754 float32 -> float16 (round-to-nearest, ties-to-even, NaN -> 0, finite clamp)
 inline uint16_t FloatToHalf(float f) noexcept
 {
 	uint32_t x = 0u;
 	memcpy(&x, &f, 4);
 	const uint32_t sign = (x >> 16u) & 0x8000u;
-	int32_t  exp  = static_cast<int32_t>((x >> 23u) & 0xFFu) - 127;
-	uint32_t mant = x & 0x007FFFFFu;
-	if (exp == 128 && mant != 0u) return 0u;
-	if (exp < -14) return static_cast<uint16_t>(sign);
-	mant += 0x00001000u;
-	if (mant & 0x00800000u) { mant = 0u; ++exp; }
+	const uint32_t encodedExp = (x >> 23u) & 0xFFu;
+	const uint32_t mant = x & 0x007FFFFFu;
+	if (encodedExp == 0xFFu && mant != 0u) return 0u;
+	const int32_t exp = static_cast<int32_t>(encodedExp) - 127;
 	if (exp > 15) return static_cast<uint16_t>(sign | 0x7BFFu);
-	return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exp + 15) << 10u) | (mant >> 13u));
+	if (exp < -25) return static_cast<uint16_t>(sign);
+
+	if (exp < -14) {
+		// Half subnormals are integer multiples of 2^-24. A normal float is
+		// significand * 2^(exp-23), so this shift expresses it in those units.
+		const uint32_t significand = (1u << 23u) | mant;
+		const uint32_t shift = static_cast<uint32_t>(-exp - 1);
+		uint32_t quant = significand >> shift;
+		const uint32_t remainder = significand & ((1u << shift) - 1u);
+		const uint32_t halfway = 1u << (shift - 1u);
+		if (remainder > halfway || (remainder == halfway && (quant & 1u) != 0u)) ++quant;
+		// quant == 0x400 naturally becomes the minimum normal encoding.
+		return static_cast<uint16_t>(sign | quant);
+	}
+
+	uint32_t halfExp = static_cast<uint32_t>(exp + 15);
+	uint32_t quant = mant >> 13u;
+	const uint32_t remainder = mant & 0x1FFFu;
+	if (remainder > 0x1000u || (remainder == 0x1000u && (quant & 1u) != 0u)) {
+		++quant;
+		if (quant == 0x400u) { quant = 0u; ++halfExp; }
+	}
+	if (halfExp >= 31u) return static_cast<uint16_t>(sign | 0x7BFFu);
+	return static_cast<uint16_t>(sign | (halfExp << 10u) | quant);
 }
 
 // SSE2 10:10:10 signed normalized normal packer ([-1, 1] -> [-511, 511] in 3x10 bits).
