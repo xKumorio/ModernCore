@@ -44,6 +44,8 @@ template struct Access<Device, &D3D11Presenter::m_dev>;
 template struct Access<Dirty, &ProxyD3D11Device9::m_mainColorDirtyThisFrame>;
 template struct Access<Off, &ProxyD3D11Device9::m_offscreenCmd>;
 template struct Access<Pending, &ProxyD3D11Device9::m_offscreenDirty>;
+struct Screen { inline static D11Surface9 *ProxyD3D11Device9::*value{}; };
+template struct Access<Screen, &ProxyD3D11Device9::m_mainColor>;
 
 static int g_failures = 0;
 static void Check(bool ok, const char *what)
@@ -84,27 +86,30 @@ static void CheckCopies(ID3D11Device *warp, bool isolated)
 	(dev->*Presenter::value).*Device::value = warp;
 	dev->*Dirty::value = isolated;
 
-	IDirect3DTexture9 *target = nullptr, *plate = nullptr, *sign = nullptr, *big = nullptr, *other = nullptr;
+	IDirect3DTexture9 *target = nullptr, *plate = nullptr, *sign = nullptr, *big = nullptr, *other = nullptr, *back = nullptr;
 	const bool made =
 		SUCCEEDED(dev->CreateTexture(512, 512, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &target, nullptr)) &&
 		SUCCEEDED(dev->CreateTexture(256, 64, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &plate, nullptr)) &&
 		SUCCEEDED(dev->CreateTexture(512, 512, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &sign, nullptr)) &&
 		SUCCEEDED(dev->CreateTexture(1024, 64, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &big, nullptr)) &&
-		SUCCEEDED(dev->CreateTexture(256, 64, 1, 0, D3DFMT_R5G6B5, D3DPOOL_MANAGED, &other, nullptr));
+		SUCCEEDED(dev->CreateTexture(256, 64, 1, 0, D3DFMT_R5G6B5, D3DPOOL_MANAGED, &other, nullptr)) &&
+		SUCCEEDED(dev->CreateTexture(640, 480, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &back, nullptr));
 	Check(made, "creating the textures");
 	if (!made) return;
 	auto tex = [](IDirect3DTexture9 *t) { return static_cast<D11Texture9 *>(t); };
-	IDirect3DSurface9 *rt = nullptr;
+	IDirect3DSurface9 *rt = nullptr, *screen = nullptr;
 	target->GetSurfaceLevel(0, &rt);
+	back->GetSurfaceLevel(0, &screen);
+	dev->*Screen::value = static_cast<D11Surface9 *>(screen);
 
 	const uint32_t before = tex(plate)->ContentRevision();
 	dev->SetRenderTarget(0, rt);
 	dev->Clear(0, nullptr, D3DCLEAR_TARGET, 0xFF345678, 1, 0);
-	dev->SetRenderTarget(0, nullptr);
+	dev->SetRenderTarget(0, screen);
 	Check(dev->CopyTargetToTexture(tex(target), tex(plate)), "copying the first text");
 	dev->SetRenderTarget(0, rt);
 	dev->Clear(0, nullptr, D3DCLEAR_TARGET, 0xFF90ABCD, 1, 0);
-	dev->SetRenderTarget(0, nullptr);
+	dev->SetRenderTarget(0, screen);
 	Check(dev->CopyTargetToTexture(tex(target), tex(sign)), "copying the second text");
 	Check(tex(plate)->ContentRevision() != before, "the fast renderer has to see that the texture changed");
 	Check(dev->*Pending::value == isolated, "the queue the copies went to");
@@ -116,6 +121,9 @@ static void CheckCopies(ID3D11Device *warp, bool isolated)
 	Check(!dev->CopyTargetToTexture(nullptr, tex(sign)) && !dev->CopyTargetToTexture(tex(target), nullptr), "missing textures");
 	tex(sign)->m_lastRetainFrame = main->FrameSeq();
 	Check(!dev->CopyTargetToTexture(tex(target), tex(sign)), "a texture drawn in this frame keeps its old pixels");
+	dev->SetRenderTarget(0, rt);
+	Check(!dev->CopyTargetToTexture(tex(target), tex(sign)), "also while the target of the text is still bound");
+	dev->SetRenderTarget(0, screen);
 
 	Microsoft::WRL::ComPtr<ID3D11DeviceContext> ctx;
 	warp->GetImmediateContext(&ctx);
@@ -136,8 +144,9 @@ static void CheckCopies(ID3D11Device *warp, bool isolated)
 	main->ReleaseRetained();
 	dev->*Cur::value = nullptr;
 	delete main;
-	rt->Release();
-	target->Release(); plate->Release(); sign->Release(); big->Release(); other->Release();
+	dev->*Screen::value = nullptr;
+	rt->Release(); screen->Release();
+	target->Release(); plate->Release(); sign->Release(); big->Release(); other->Release(); back->Release();
 	(dev->*Presenter::value).*Device::value = nullptr;
 	dev->Release();
 }

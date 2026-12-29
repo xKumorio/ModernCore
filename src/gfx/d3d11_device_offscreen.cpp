@@ -274,8 +274,11 @@ bool ProxyD3D11Device9::CopyTargetToTexture(D11Texture9 *src, D11Texture9 *dst)
 	src->D3DTex()->GetDesc(&sd); dst->D3DTex()->GetDesc(&dd);
 	if (sd.Format != dd.Format || src->Format() != dst->Format() || sd.SampleDesc.Count != 1u || dd.SampleDesc.Count != 1u)
 		return false;
-	// Draws already recorded in this frame need the old pixels.
+	// Draws already recorded in this frame need the old pixels, also those of the main queue while the copy
+	// goes to the one that runs before it.
 	if (dst->m_lastRetainFrame == m_curCmd->FrameSeq()) return false;
+	if (m_savedMainCmd && (dst->m_lastRetainFrame == m_savedMainCmd->FrameSeq() || dst->m_mainCmdReadFrame == CurrentFrameId()))
+		return false;
 	IDirect3DSurface9 *from = nullptr, *to = nullptr;
 	src->GetSurfaceLevel(0u, &from);
 	dst->GetSurfaceLevel(0u, &to);

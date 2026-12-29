@@ -49,7 +49,7 @@ struct Scene {
 		return SUCCEEDED(dev->CreateVertexBuffer(kSlots * 6 * sizeof(Vertex), D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, kFvf, D3DPOOL_DEFAULT, &vb, nullptr)) &&
 		       SUCCEEDED(dev->CreateIndexBuffer(6 * sizeof(WORD), D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, D3DFMT_INDEX16, D3DPOOL_DEFAULT, &ib, nullptr)) &&
 		       SUCCEEDED(dev->GetRenderTarget(0, &main)) &&
-		       SUCCEEDED(dev->CreateOffscreenPlainSurface(kSize, kSize, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &cpu, nullptr));
+		       SUCCEEDED(dev->CreateOffscreenPlainSurface(kSize, kSize, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &cpu, nullptr));
 	}
 	// Slot n is the n-th column of the picture.
 	void Fill(int slot, DWORD colour, bool discard)
