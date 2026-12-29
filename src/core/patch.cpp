@@ -5,6 +5,7 @@
 #include "gta_addrs.h"
 #include "log.h"
 #include "jump_chain.h"
+#include "memory_protect.h"
 #include "pe_iat_bounds.h"
 #include "call_detour_chain.h"
 #include "site_chain_policy.h"
@@ -582,8 +583,7 @@ bool IsExecutableCodeAddr(uintptr_t addr)
 	MEMORY_BASIC_INFORMATION mbi{};
 	if (VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi)) == 0) return false;
 	if (mbi.State != MEM_COMMIT) return false;
-	const DWORD p = mbi.Protect & 0xFFu;
-	return (p == PAGE_EXECUTE || p == PAGE_EXECUTE_READ || p == PAGE_EXECUTE_READWRITE || p == PAGE_EXECUTE_WRITECOPY);
+	return IsExecutablePageProtection(mbi.Protect);
 }
 
 bool ValidateJumpChainExecutable(void *entry, uintptr_t *outBadAddr)
