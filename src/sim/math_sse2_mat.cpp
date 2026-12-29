@@ -246,12 +246,16 @@ void __cdecl HkTransformPoints(Vec3 *out, int count, const CSimpleTransformGta *
 
 int __cdecl HkHAnimIDGetIndex(uint8_t *h, int id)
 {
+	// Guard null hierarchy / empty node table so custom models without an HAnim hierarchy (e.g. Amazing Online
+	// aggmain.asi reports #564518/#564557/#564677) return -1 instead of dereferencing 0x00000004.
+	if (!h) return -1;
 	const int n = *reinterpret_cast<const int *>(h + 4);
 	const auto *info = *reinterpret_cast<const uint8_t *const *>(h + 0x10);
+	if (n <= 0 || !info) return -1;
 	const uint32_t idx = ((static_cast<uint32_t>(reinterpret_cast<uintptr_t>(h)) >> 4) ^
 	                      ((static_cast<uint32_t>(id) * 2654435761u) >> 21)) & 2047u;
 	HAnimIdxSlot &s = g_hanimIdx[idx];
-	if (s.h == h && s.id == id && s.idx < n && *reinterpret_cast<const int *>(info + 16 * s.idx) == id)
+	if (s.h == h && s.id == id && s.idx >= 0 && s.idx < n && *reinterpret_cast<const int *>(info + 16 * s.idx) == id)
 		return s.idx;
 	for (int i = 0; i < n; ++i) {
 		if (*reinterpret_cast<const int *>(info + 16 * i) == id) {
