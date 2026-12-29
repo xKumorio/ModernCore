@@ -7,6 +7,7 @@
 #include "../core/config.h"
 #include "../core/debug_diag.h"
 #include "../core/log.h"
+#include "../core/patch.h"
 #include "../core/sentinel.h"
 #include "../core/util_inline.h"
 

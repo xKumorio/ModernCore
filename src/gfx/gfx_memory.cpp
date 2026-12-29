@@ -15,7 +15,7 @@ GfxMemory ProxyD3D11Device9::CountGfxMemory()
 	for (const D11Texture9 *t : m_liveTextures) {
 		const D3DFORMAT fmt = t->Format();
 		const uint64_t bytes = TextureBytes(t->Width(), t->Height(), t->Levels(),
-		                                    [fmt](uint32_t w, uint32_t h) { return CalcMipSliceSize(fmt, w, h); });
+		                                    [fmt](uint32_t w, uint32_t h) { uint32_t size = 0u; return CalcMipSliceSize(fmt, w, h, size) ? size : 0u; });
 		const bool packed = fmt == D3DFMT_DXT1 || fmt == D3DFMT_DXT2 || fmt == D3DFMT_DXT3 || fmt == D3DFMT_DXT4 || fmt == D3DFMT_DXT5;
 		out.AddTexture(bytes, (t->Usage() & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)) != 0u, packed);
 	}
