@@ -143,52 +143,83 @@ static void CheckCopies(ID3D11Device *warp, bool isolated)
 }
 
 // The client's function with other addresses, as after loading it elsewhere.
-static std::vector<uint8_t> MakeFunction()
+static std::vector<uint8_t> MakeFunction(const mc::sim::TextCopyVariant &v)
 {
 	std::vector<uint8_t> out;
 	const auto hex = [](char c) { return c <= '9' ? c - '0' : c - 'A' + 10; };
-	for (const char *p = mc::sim::kTextCopySignature; *p;) {
+	for (const char *p = v.signature; *p;) {
 		if (*p == ' ') { ++p; continue; }
 		if (*p == '?') { out.push_back(0x5Au); ++p; continue; }
 		out.push_back(static_cast<uint8_t>(hex(p[0]) * 16 + hex(p[1])));
 		p += 2;
 	}
-	const int32_t read = 0x1000, write = read - 13;
-	memcpy(out.data() + 19, &read, 4);
-	memcpy(out.data() + 32, &write, 4);
+	const int32_t read = 0x1000, write = read - static_cast<int32_t>(v.writeRel - v.readRel);
+	memcpy(out.data() + v.readRel, &read, 4);
+	memcpy(out.data() + v.writeRel, &write, 4);
 	return out;
 }
 
-static void CheckSite()
+static void CheckSite(const mc::sim::TextCopyVariant &v, size_t length)
 {
 	using mc::sim::FindTextCopySite;
-	const std::vector<uint8_t> fn = MakeFunction();
-	Check(fn.size() == 202u, "length of the signature");
+	const std::vector<uint8_t> fn = MakeFunction(v);
+	Check(fn.size() == length, "length of the signature");
 	std::vector<uint8_t> code(4096, 0xCCu);
 	Check(FindTextCopySite(code.data(), code.size()).readReturn == 0u, "nothing in empty code");
 	memcpy(code.data() + 1000, fn.data(), fn.size());
 	const auto site = FindTextCopySite(code.data(), code.size());
-	Check(site.readReturn == 1023u && site.lockCall == 1018u && site.done == 1185u, "offsets of the function");
-	// The exit has to restore the registers of the function: mov ecx, [ebp - 4]; pop edi; pop esi.
-	Check(code[site.done] == 0x8Bu && code[site.done + 3] == 0x5Fu && code[site.done + 4] == 0x5Eu, "the common exit");
-	Check(code[site.lockCall] == 0xE8u, "the call that locks the target");
+	Check(site.readReturn == 1000u + v.readRel + 4u && site.lockCall == 999u + v.readRel && site.done == 1000u + v.done,
+	      "offsets of the function");
+	Check(code[site.lockCall] == 0xE8u && code[999u + v.writeRel] == 0xE8u, "the calls that lock the target and the texture");
+	// The client's own jump for "nothing drawn" follows the test and leads to the same exit.
+	size_t jump = 1000u;
+	while (jump < site.lockCall && (code[jump] != 0x0Fu || code[jump + 1] != 0x84u)) ++jump;
+	int32_t skip = 0;
+	memcpy(&skip, code.data() + jump + 2, 4);
+	const size_t own = jump + 6u + static_cast<size_t>(skip);
+	Check(own == site.done, "the client's own way past the copy");
 
 	auto changed = code;
 	changed[1000 + 100] ^= 1u;
 	Check(FindTextCopySite(changed.data(), changed.size()).readReturn == 0u, "a changed function");
 	changed = code;
-	changed[1000 + 32] ^= 1u;
+	changed[1000 + v.readRel] ^= 1u;
 	Check(FindTextCopySite(changed.data(), changed.size()).readReturn == 0u, "locks through different functions");
 	changed = code;
 	memcpy(changed.data() + 3000, fn.data(), fn.size());
 	Check(FindTextCopySite(changed.data(), changed.size()).readReturn == 0u, "two matches");
 	Check(FindTextCopySite(code.data() + 1000, fn.size() - 1).readReturn == 0u, "a cut function");
-	Check(FindTextCopySite(code.data() + 1000, fn.size()).readReturn == 23u, "a function at the very end");
+	Check(FindTextCopySite(code.data() + 1000, fn.size()).readReturn == v.readRel + 4u, "a function at the very end");
+}
+
+static void CheckSites()
+{
+	const auto &v = mc::sim::kTextCopyVariants;
+	static_assert(sizeof(v) / sizeof(v[0]) == 2);
+	CheckSite(v[0], 202u);
+	CheckSite(v[1], 170u);
+	// The exit has to restore the registers of the function. First version: mov ecx, [ebp - 4]; pop edi; pop esi.
+	const auto a = MakeFunction(v[0]), b = MakeFunction(v[1]);
+	const uint8_t exitA[] = { 0x8B, 0x4D, 0xFC, 0x5F, 0x5E }, exitB[] = { 0x8A, 0x44, 0x24, 0x13, 0xEB, 0x02 };
+	Check(memcmp(a.data() + v[0].done, exitA, sizeof(exitA)) == 0, "the exit of the first version");
+	Check(memcmp(b.data() + v[1].done, exitB, sizeof(exitB)) == 0, "the exit of the second version");
+	// Both versions in one module are not the client this was written for.
+	std::vector<uint8_t> code(4096, 0xCCu);
+	memcpy(code.data() + 100, a.data(), a.size());
+	memcpy(code.data() + 2000, b.data(), b.size());
+	Check(mc::sim::FindTextCopySite(code.data(), code.size()).readReturn == 0u, "two versions at once");
+
+	const uint8_t framed[] = { 0x55, 0x8B, 0xEC, 0xB8, 0xD0, 0xB2, 0x7F, 0x00, 0x5D, 0xFF, 0xE0 };
+	const uint8_t plain[]  = { 0xB8, 0xD0, 0xB2, 0x7F, 0x00, 0xFF, 0xE0 };
+	const uint8_t other[]  = { 0xB8, 0xC0, 0xAE, 0x7F, 0x00, 0xFF, 0xE0, 0, 0, 0, 0 };
+	Check(mc::sim::IsRasterLockStub(framed, sizeof(framed)) && mc::sim::IsRasterLockStub(plain, sizeof(plain)), "stubs");
+	Check(!mc::sim::IsRasterLockStub(framed, 10u) && !mc::sim::IsRasterLockStub(plain, 6u), "a cut stub");
+	Check(!mc::sim::IsRasterLockStub(other, sizeof(other)), "a stub of another function");
 }
 
 int main()
 {
-	CheckSite();
+	CheckSites();
 	ID3D11Device *warp = nullptr;
 	if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
 	                             &warp, nullptr, nullptr))) return 2;

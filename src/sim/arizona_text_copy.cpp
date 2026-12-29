@@ -66,13 +66,6 @@ __declspec(naked) void HkRwRasterLock()
 	}
 }
 
-// core.asi reaches the game through a stub: push ebp; mov ebp, esp; mov eax, RwRasterLock; pop ebp; jmp eax
-bool IsRasterLockStub(const uint8_t *fn)
-{
-	constexpr uint8_t kStub[] = { 0x55, 0x8B, 0xEC, 0xB8, 0xD0, 0xB2, 0x7F, 0x00, 0x5D, 0xFF, 0xE0 };
-	return memcmp(fn, kStub, sizeof(kStub)) == 0;
-}
-
 bool Install(HMODULE mod)
 {
 	const uint8_t *code = nullptr;
@@ -84,7 +77,7 @@ bool Install(HMODULE mod)
 	int32_t rel = 0;
 	memcpy(&rel, code + site.lockCall + 1u, 4);
 	const uint8_t *const stub = code + site.readReturn + rel;
-	if (stub < code || stub + 16 > code + codeSize || !IsRasterLockStub(stub)) return false;
+	if (stub < code || stub >= code + codeSize || !IsRasterLockStub(stub, static_cast<size_t>(code + codeSize - stub))) return false;
 	g_done       = reinterpret_cast<uintptr_t>(code + site.done);
 	g_readReturn = reinterpret_cast<uintptr_t>(code + site.readReturn);
 	if (PatchTrampoline(gta::kRwRasterLock, sizeof(kRwRasterLockHead), kRwRasterLockHead,
