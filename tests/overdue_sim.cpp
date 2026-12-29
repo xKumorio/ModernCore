@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "core/config.h"
+#include "sim/decoupled_loop.h"
 #include "sim/subtick_policy.h"
 #include <cstdio>
 
@@ -40,6 +41,12 @@ int main()
 	ok &= ResolveEffectivePedHz(500u, true,  false, false) == 100u;
 	ok &= ResolveEffectivePedHz(500u, false, true,  false) == 100u;
 	ok &= ResolveEffectivePedHz(500u, false, false, false) == 500u;
+	// #490: Never hard-lock Render FPS to 60 when CameraInterp=0 (no GPU Replay); only cap SimHz when Replay is active (#314).
+	ok &= !ShouldCapSniperSimHz(100u, 0u, false, true);
+	ok &=  ShouldCapSniperSimHz(100u, 0u, true,  true);
+	ok &= !ShouldCapSniperSimHz(60u,  0u, true,  true);
+	ok &= !ShouldCapSniperSimHz(100u, 2u, true,  true);
+	ok &= !ShouldCapSniperSimHz(100u, 0u, true,  false);
 	// #243: Amazing Online preserves SimHz cap when CameraInterp=0; non-Amazing stays 1:1 when cap >= simHz.
 	ok &= mc::ResolveEffectiveSimHz(100u, 240u, false, true) == 100u;
 	ok &= mc::ResolveEffectiveSimHz(100u, 240u, false, false) == 0u;

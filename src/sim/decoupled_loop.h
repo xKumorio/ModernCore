@@ -15,6 +15,15 @@ inline uint32_t ComputeUiBoostSimHz(uint32_t monitorHz, uint32_t capFps, bool ha
 	return (capFps > 0u && capFps < targetUiHz) ? capFps : targetUiHz;
 }
 
+// GTA:SA sniper bullet range degrades above 60 Hz (#314), so cap SimHz to 60 Hz ONLY when GPU Replay
+// (CameraInterp) is active to keep visual Render FPS uncapped. When CameraInterp=0 (e.g. Amazing Online
+// #490), capping SimHz would hard-lock actual Render FPS to 60 FPS just for holding a sniper rifle.
+inline constexpr bool ShouldCapSniperSimHz(uint32_t hz, uint32_t presentStride,
+                                           bool cameraInterp, bool usingSniper) noexcept
+{
+	return hz > 60u && presentStride == 0u && cameraInterp && usingSniper;
+}
+
 // QPC fixed-timestep Sim pacer (60 / 90 / 100 Hz presets, Bresenham integer-ms dithering,
 // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION + <0.5ms spin-wait, MAX_CATCHUP_TICKS=2 anti-spiral).
 class DecoupledLoop {
