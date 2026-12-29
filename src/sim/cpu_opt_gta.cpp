@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "cpu_opt_gta.h"
+#include "fork_patches_policy.h"
 #include "model_name_index.h"
 
 #include "../core/config.h"
@@ -574,7 +575,8 @@ bool InstallModelInfoHashOpt()
 	static constexpr uint8_t kExpectAsk[5]  = { 0xE8, 0xBC, 0xD4, 0xF8, 0xFF };                   // call 0x4C5A20
 	const auto *pLoad = reinterpret_cast<const uint8_t *>(kLoadCollisionFileAddr);
 	const auto *pAsk  = reinterpret_cast<const uint8_t *>(kCollisionNameReturn - 5u);
-	if (IsReadableRange(pLoad, 8u) && IsReadableRange(pAsk, 5u) && memcmp(pLoad, kExpectLoad, sizeof(kExpectLoad)) == 0 &&
+	if (ForkPatchesAllowed(SentinelEnv().hasAmazing) && IsReadableRange(pLoad, 8u) && IsReadableRange(pAsk, 5u) &&
+	    memcmp(pLoad, kExpectLoad, sizeof(kExpectLoad)) == 0 &&
 	    memcmp(pAsk, kExpectAsk, sizeof(kExpectAsk)) == 0) {
 		rel = Rel32(pLoad, reinterpret_cast<const void *>(&HkLoadCollisionFile));
 		memcpy(jmp + 1, &rel, 4);

@@ -44,6 +44,7 @@
 #include "sim/model_removal.h"
 #include "sim/sync_load.h"
 #include "sim/engine_sound.h"
+#include "sim/fork_patches_policy.h"
 #include "sim/script_sound_bank.h"
 #include "sim/tick_average.h"
 #include "sim/cpu_opt_gta.h"
@@ -163,9 +164,11 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 	mc::sim::TickArizonaSjljFast();
 	mc::sim::TickArizonaGraphics();
 	mc::sim::TickArizonaTextCopy();
-	mc::sim::InstallModelRemovalWatch();
-	mc::sim::InstallSyncLoad();
-	mc::sim::TickHookStubs();
+	if (mc::sim::ForkPatchesAllowed(mc::SentinelEnv().hasAmazing)) {
+		mc::sim::InstallModelRemovalWatch();
+		mc::sim::InstallSyncLoad();
+		mc::sim::TickHookStubs();
+	}
 	if ((frameId & 0x3Fu) == 1u) {
 		mc::SyncFullLog();
 		mc::sim::InstallDsoundAplCache();
@@ -570,14 +573,21 @@ void OnMainDeviceReady(mc::gfx::ProxyD3D11Device9 *dev)
 	mc::sim::InstallOcclusionOff();
 	mc::sim::InstallBuildingDnVertColOpt(dev->IsRetainedReady(), &mc::retained::IsBuildingDnRetainedActive);
 	mc::sim::InstallModelInfoHashOpt();
-	mc::sim::InstallPngChecksum();
-	mc::sim::InstallStreamCopy();
+	const bool forkPatches = mc::sim::ForkPatchesAllowed(mc::SentinelEnv().hasAmazing);
+	if (forkPatches) {
+		mc::sim::InstallPngChecksum();
+		mc::sim::InstallStreamCopy();
+	} else {
+		mc::LogInfo("FORK_PATCHES: left out on Amazing Online, the game gets the author's set only");
+	}
 	mc::sim::InstallDsoundAplCache();
 	mc::sim::InstallVirtualProtectRwxCache();
 	mc::sim::InstallVehEnvMapCoeffCache();
 	mc::sim::InstallBeatInfoAndFxOpt();
-	mc::sim::InstallCodeCopies();
-	mc::sim::InstallExactScriptSoundBank();
+	if (forkPatches) {
+		mc::sim::InstallCodeCopies();
+		mc::sim::InstallExactScriptSoundBank();
+	}
 	mc::sim::InstallPedNoColLightFix();
 	mc::sim::InstallMathSse2();
 	mc::sim::InstallRendererOpt(dev->IsRetainedReady() && !dev->IsVirtualGpu());
