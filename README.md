@@ -1,6 +1,13 @@
 > **Modified fork.** Based on [ModernCore by Softik Inquisitor](https://github.com/xKumorio/ModernCore), licensed under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). Not an official build: please do not send its bugs to the author.
 >
-> Aimed at Arizona RP on macOS through Wine. Changes: `PedTickRescue` / `/mc rescue` (the second game tick after a slow one is off under Wine), the Arizona file and module cache also works with Wine's kernelbase, reads of small pictures (number plates) no longer wait for an extra frame, `/mc shadows off` with `/mc hdr off` lets Arizona's outdoor buildings use the fast retained path, in-between frames keep off-screen targets up to 1024x1024 on small screens instead of drawing them again and leave finished shadow maps and reflections alone (`/mc keep on|off`), and the plugin never uploads reports. A command that fails on the render thread is left out and logged with its address (`RENDER_FAULT`) instead of recreating the device, which left textures black. `CPed::ProcessControl` and the clouds run from copies that no other module writes to: SA-MP patches the first one twice per player and tick, and Rosetta translated the page again each time (`CODE_COPY` in the log). An engine sound that a car leaves behind when the server takes it away is stopped after a second instead of playing on (`ENGINE_SOUND`). Texts drawn by the Arizona client are copied on the graphics card instead of being read back (`TEXT_COPY`). Generated hook code of the client's modules is moved away from the data it writes: next to each other, Rosetta translates the code again on every call, 0.1 ms instead of 0.3 us (`HOOK_STUBS`). When SA-MP or the client has the game load a model at once, only that model is waited for and not the whole queue of the city (`SYNC_LOAD`). The client drops all unused models every 50 metres; that is skipped while less than half of the memory for models is taken (`MODEL_REMOVAL`). A model name that does not exist is no longer searched for among all 24000 models, which made loading a collision file take up to 70 ms (`MODEL_NAMES`). The picture that holds the letters of a font starts at 256 KB instead of 4 MB and grows when needed. The checksum of PNG pictures is computed eight bytes at a time. The on-foot code of the player runs from a copy, because SA-MP rewrites its page in every tick and Rosetta translates it anew each time. Models and textures are read with a faster copy. A recording also lists game code that is being rewritten and looks into hitches every 3 ms. With DXMT pictures are uploaded directly instead of through staging textures, which cost up to 5 ms each and stopped the picture for up to 370 ms.
+> A fork for GTA:SA 1.0 US and SA-MP with shared rendering changes, Wine and DXMT optimizations and Arizona RP fixes. ModernCore detects Amazing Online separately. Testing on the live Amazing client is still pending.
+
+<details>
+<summary>Detailed fork changes</summary>
+
+`PedTickRescue` / `/mc rescue` (the second game tick after a slow one is off under Wine), the Arizona file and module cache also works with Wine's kernelbase, reads of small pictures (number plates) no longer wait for an extra frame, `/mc shadows off` with `/mc hdr off` lets Arizona's outdoor buildings use the fast retained path, in-between frames keep off-screen targets up to 1024x1024 on small screens instead of drawing them again and leave finished shadow maps and reflections alone (`/mc keep on|off`), and the plugin never uploads reports. A command that fails on the render thread is left out and logged with its address (`RENDER_FAULT`) instead of recreating the device, which left textures black. `CPed::ProcessControl` and the clouds run from copies that no other module writes to: SA-MP patches the first one twice per player and tick, and Rosetta translated the page again each time (`CODE_COPY` in the log). An engine sound that a car leaves behind when the server takes it away is stopped after a second instead of playing on (`ENGINE_SOUND`). Texts drawn by the Arizona client are copied on the graphics card instead of being read back (`TEXT_COPY`). Generated hook code of the client's modules is moved away from the data it writes: next to each other, Rosetta translates the code again on every call, 0.1 ms instead of 0.3 us (`HOOK_STUBS`). When SA-MP or the client has the game load a model at once, only that model is waited for and not the whole queue of the city (`SYNC_LOAD`). The client drops all unused models every 50 metres; that is skipped while less than half of the memory for models is taken (`MODEL_REMOVAL`). A model name that does not exist is no longer searched for among all 24000 models, which made loading a collision file take up to 70 ms (`MODEL_NAMES`). The picture that holds the letters of a font starts at 256 KB instead of 4 MB and grows when needed. The checksum of PNG pictures is computed eight bytes at a time. The on-foot code of the player runs from a copy, because SA-MP rewrites its page in every tick and Rosetta translates it anew each time. Models and textures are read with a faster copy. A recording also lists game code that is being rewritten and looks into hitches every 3 ms. With DXMT pictures are uploaded directly instead of through staging textures, which cost up to 5 ms each and stopped the picture for up to 370 ms.
+
+</details>
 
 <div align="center">
 
@@ -13,7 +20,12 @@ Built for **GTA:SA 1.0 US & SA-MP** (<!-- AUTO:version -->`ModernCore v1.5-beta`
 [![YouTube](https://img.shields.io/badge/YouTube-@softikq-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/@softikq)
 [![Discord](https://img.shields.io/badge/Discord-Bugs%20%26%20Support-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/a9tQ66UfpX)
 
-**[Windows x86](https://github.com/xinitkey/ModernCore/releases/download/v1.5-beta/ModernCore-v1.5-beta-Windows-x86.zip) · [macOS (Wine / Sikarugir)](https://github.com/xinitkey/ModernCore/releases/download/v1.5-beta/ModernCore-v1.5-beta-macOS-Wine.zip) · [v1.5-beta](https://github.com/xinitkey/ModernCore/releases/tag/v1.5-beta)**
+| Platform | Installer | Manual |
+| --- | --- | --- |
+| Windows x86 | [Download EXE](https://github.com/xinitkey/ModernCore/releases/download/v1.5-beta/ModernCore-v1.5-beta-Setup-Windows-x86.exe) | [ASI and guide](https://github.com/xinitkey/ModernCore/releases/download/v1.5-beta/ModernCore-v1.5-beta-Windows-x86.zip) |
+| macOS · Wine / Sikarugir | [Download app (ZIP)](https://github.com/xinitkey/ModernCore/releases/download/v1.5-beta/ModernCore-v1.5-beta-Setup-macOS-Wine.zip) | [ASI and guide](https://github.com/xinitkey/ModernCore/releases/download/v1.5-beta/ModernCore-v1.5-beta-macOS-Wine.zip) |
+
+**[Release and checksums](https://github.com/xinitkey/ModernCore/releases/tag/v1.5-beta)**
 
 **Made by the community**
 
@@ -115,12 +127,19 @@ Works like Minecraft or CS2:
 
 ## Install & Usage
 
-1. Download the [Windows package](https://github.com/xinitkey/ModernCore/releases/download/v1.5-beta/ModernCore-v1.5-beta-Windows-x86.zip) or the [macOS Wine package](https://github.com/xinitkey/ModernCore/releases/download/v1.5-beta/ModernCore-v1.5-beta-macOS-Wine.zip). Each contains the same 32-bit plugin for GTA:SA 1.0 US and a platform-specific guide. [Release notes and checksums](https://github.com/xinitkey/ModernCore/releases/tag/v1.5-beta).
-   - Close the game and launcher. Move the previous ModernCore ASI outside the game folder, back up `ModernCore.ini`, and leave the original INI in place.
-   - Copy only `ModernCore(tg @softik_inquisitor).asi` next to `gta_sa.exe`. You need an ASI loader and Direct3D 11 feature level 11.0 or higher.
-   - In Sikarugir, choose Show Package Contents → `Contents/SharedSupport/prefix/drive_c`. For Arizona, the usual path on drive C is `Program Files/Arizona Games Launcher/bin/arizona`. Wine and drivers are installed separately.
-2. Start the game and check the newest session in `ModernCore.log` for `v1.5-beta` and `3f307cc`.
-3. Press **F12** or **Fn + F12** on Mac to open settings. To roll back, close the game and launcher, remove the new ASI and restore the saved files.
+Close the game and launcher. Both methods install the same 32-bit ASI for GTA:SA 1.0 US. You need an ASI loader and Direct3D 11 feature level 11.0 or higher. On Mac, set up the Windows game in Wine first. Check your server rules.
+
+**Installer** — run the EXE on Windows or unzip and open ModernCore Setup on macOS 12 or later. Select the folder containing `gta_sa.exe` and click **Install**. Sikarugir users can select the wrapper `.app` directly. Setup also recognizes an Amazing folder containing `amazing.exe` alongside `azmp.dll` or `aggmain.asi`.
+
+Setup verifies the ASI, backs up the previous plugin and `ModernCore.ini` outside the game and preserves your settings. The final dialog shows the backup path. Check subfolders for additional copies. The installers have no Authenticode or Apple Developer ID certificate. If your OS blocks setup, use the manual package.
+
+**Manual** — move the old ModernCore ASI outside the game, back up `ModernCore.ini` and leave the original INI in place. Copy only `ModernCore(tg @softik_inquisitor).asi` from the archive next to the game executable. In Sikarugir, choose Show Package Contents → `Contents/SharedSupport/prefix/drive_c`. For Arizona the usual path on drive C is `Program Files/Arizona Games Launcher/bin/arizona`.
+
+**Check and roll back.** Look for `v1.5-beta` and `3f307cc` in the latest session in `ModernCore.log`. Open settings with **F12** or **Fn + F12**. To roll back, close the game and launcher, remove the new ASI and restore your previous files. Setup stores backups in `%LOCALAPPDATA%\ModernCore\Backups` on Windows and `~/Library/Application Support/ModernCore/Backups` on Mac.
+
+### Amazing Online
+
+ModernCore detects Amazing separately. This beta has yet to be tested on the live client. If the game crashes when leaving an interior, save `ModernCore.log` before restarting. Try the same exit without ModernCore, keeping other mods unchanged. Include your version, location, exact timing and final log lines with personal data removed. Load only one version of ModernCore at a time.
 
 On supported clients, change `/mc` in the **Chat command** field next to the menu hotkey. Enter the name without `/` and press Enter. ModernCore saves it as `ChatCommand` in `ModernCore.ini`.
 
