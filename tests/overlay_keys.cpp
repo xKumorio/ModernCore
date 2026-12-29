@@ -94,6 +94,63 @@ int main()
 		// Closed menu WndProc fallback must pass WM_MOUSEMOVE through untouched.
 		check(WM_MOUSEMOVE, 0, MAKELPARAM(100, 100), false);
 	}
+	// WinMain PeekMessageA pump livelock guard (#472): breaks unbounded mouse/null loops
+	// while never delaying keys, clicks, posted/sent messages, or WM_QUIT.
+	{
+		using mc::ui::ShouldYieldWinMainPump;
+		using mc::ui::UpdateWinMainPumpState;
+		using mc::ui::WinMainPumpState;
+
+		WinMainPumpState st{};
+		if (ShouldYieldWinMainPump(st, 1000ull, false)) {
+			std::printf("FAIL fresh pump must never yield before first PeekMessageA\n");
+			++failures;
+		}
+		// Keys / clicks never trigger mouse-yield on their own.
+		UpdateWinMainPumpState(st, true, WM_KEYDOWN, 1000ull);
+		UpdateWinMainPumpState(st, true, WM_CHAR, 1100ull);
+		if (ShouldYieldWinMainPump(st, 5000ull, false)) {
+			std::printf("FAIL non-mouse messages must not trigger mouse yield\n");
+			++failures;
+		}
+		// After 1 WM_MOUSEMOVE or coalesced WM_NULL, yield immediately when no high-prio queue bits exist.
+		UpdateWinMainPumpState(st, true, WM_NULL, 1200ull);
+		if (!ShouldYieldWinMainPump(st, 1300ull, false)) {
+			std::printf("FAIL pump must yield after 1 WM_NULL when only QS_MOUSEMOVE remains\n");
+			++failures;
+		}
+		// If high-priority input (key/click/posted) is pending, keep pumping within the 2 ms budget.
+		if (ShouldYieldWinMainPump(st, 1300ull, true)) {
+			std::printf("FAIL pump must drain high-priority messages after 1 WM_NULL\n");
+			++failures;
+		}
+		// Posted WM_MOUSEMOVE storm: after >=2 mouse/null messages and >=2 ms, yield to advance frame.
+		UpdateWinMainPumpState(st, true, WM_MOUSEMOVE, 2000ull);
+		if (ShouldYieldWinMainPump(st, 2999ull, true)) {
+			std::printf("FAIL posted mouse storm should not yield before 2ms budget\n");
+			++failures;
+		}
+		if (!ShouldYieldWinMainPump(st, 3000ull, true)) {
+			std::printf("FAIL posted mouse storm must yield at 2ms budget\n");
+			++failures;
+		}
+		// WM_QUIT and FALSE reset pump state cleanly.
+		UpdateWinMainPumpState(st, true, WM_QUIT, 3100ull);
+		if (st.mouseOrNullCount != 0u || st.pumpStartUs != 0u) {
+			std::printf("FAIL WM_QUIT must reset WinMain pump state\n");
+			++failures;
+		}
+		UpdateWinMainPumpState(st, true, WM_NCMOUSEMOVE, 4000ull);
+		if (!ShouldYieldWinMainPump(st, 4100ull, false)) {
+			std::printf("FAIL WM_NCMOUSEMOVE must also count toward pump yield\n");
+			++failures;
+		}
+		UpdateWinMainPumpState(st, false, 0u, 4200ull);
+		if (st.mouseOrNullCount != 0u || st.pumpStartUs != 0u) {
+			std::printf("FAIL PeekMessageA FALSE must reset WinMain pump state\n");
+			++failures;
+		}
+	}
 	std::printf("Overlay key ownership: %d failures\n", failures);
 	return failures != 0;
 }

@@ -14,6 +14,8 @@ constexpr uintptr_t kRadmirActivatePatchSite   = 0x00747FAAu;
 constexpr uintptr_t kRwD3D9DynVbReleaseSite    = 0x007F5A32u; // RwD3D9DynamicVertexBufferCreate: test esi,esi; je +0x2E; mov eax,[esi+8] (stops before 0x7F5A39!)
 
 // Main loop & timing
+constexpr uintptr_t kWinMainPeekMessageCall    = 0x00748A57u; // WinMain: FF 15 BC 82 85 00 -> call dword ptr [USER32!PeekMessageA]
+constexpr uintptr_t kIatPeekMessageA           = 0x008582BCu; // gta_sa.exe IAT slot for USER32.dll!PeekMessageA
 constexpr uintptr_t kIdle                      = 0x0053E920u;
 constexpr uintptr_t kIdleLastTickTime          = 0x00B72CA8u;
 constexpr uintptr_t kIdleGameProcessCall       = 0x0053E981u;

@@ -913,6 +913,12 @@ uint64_t          g_lastMouseMovePassUs = 0u;
 uintptr_t         g_lastMouseMoveWParam = 0u;
 int64_t           g_hookQpcFreq         = 0;
 
+using PeekMessageAFn = BOOL (WINAPI *)(LPMSG, HWND, UINT, UINT, UINT);
+static constexpr uint8_t kWinMainPeekExpect[6] = { 0xFFu, 0x15u, 0xBCu, 0x82u, 0x85u, 0x00u };
+bool             g_winMainPeekPatched  = false;
+uint8_t          g_winMainPeekPatch[6] = {};
+WinMainPumpState g_winMainPumpState{};
+
 uint64_t HookNowUs() noexcept
 {
 	if (g_hookQpcFreq <= 0) {
@@ -926,6 +932,61 @@ uint64_t HookNowUs() noexcept
 	const uint64_t q = static_cast<uint64_t>(li.QuadPart);
 	const uint64_t f = static_cast<uint64_t>(g_hookQpcFreq);
 	return (q / f) * 1000000ull + ((q % f) * 1000000ull) / f;
+}
+
+BOOL WINAPI HkWinMainPeekMessageA(LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterMax, UINT wRemoveMsg)
+{
+	const bool canYield = (hWnd == nullptr && wMsgFilterMin == 0u && wMsgFilterMax == 0u &&
+	                       (wRemoveMsg & PM_REMOVE) != 0u);
+	if (canYield && g_winMainPumpState.mouseOrNullCount > 0u) {
+		constexpr UINT kHighPriorityQs = QS_KEY | QS_MOUSEBUTTON | QS_POSTMESSAGE |
+		                                 QS_ALLPOSTMESSAGE | QS_SENDMESSAGE | QS_HOTKEY;
+		const bool highPrio = (HIWORD(GetQueueStatus(kHighPriorityQs)) != 0u);
+		const uint64_t nowUs = highPrio ? HookNowUs() : 0u;
+		if (ShouldYieldWinMainPump(g_winMainPumpState, nowUs, highPrio)) {
+			g_winMainPumpState = WinMainPumpState{};
+			return FALSE;
+		}
+	}
+
+	PeekMessageAFn origFn = nullptr;
+	if (!FastReadGtaBytes(reinterpret_cast<const void *>(gta::kIatPeekMessageA), &origFn, sizeof(origFn)) || !origFn)
+		origFn = &::PeekMessageA;
+	const BOOL res = origFn(lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax, wRemoveMsg);
+	if (canYield) {
+		const uint32_t msg = (res && lpMsg) ? static_cast<uint32_t>(lpMsg->message) : 0u;
+		const uint64_t nowUs = (res && g_winMainPumpState.pumpStartUs == 0u)
+			? HookNowUs()
+			: g_winMainPumpState.pumpStartUs;
+		UpdateWinMainPumpState(g_winMainPumpState, res != FALSE, msg, nowUs);
+	}
+	return res;
+}
+
+void InstallWinMainPeekGuard()
+{
+	if (g_winMainPeekPatched || !IsGta10US()) return;
+	uint8_t patch[6]{};
+	patch[0] = 0xE8u;
+	const int32_t rel = static_cast<int32_t>(
+		reinterpret_cast<intptr_t>(&HkWinMainPeekMessageA) -
+		static_cast<intptr_t>(gta::kWinMainPeekMessageCall + 5u));
+	memcpy(patch + 1, &rel, sizeof(rel));
+	patch[5] = 0x90u;
+	if (PatchBytes(gta::kWinMainPeekMessageCall, kWinMainPeekExpect, patch, sizeof(patch))) {
+		memcpy(g_winMainPeekPatch, patch, sizeof(patch));
+		g_winMainPeekPatched = true;
+		g_winMainPumpState = WinMainPumpState{};
+		LogInfo("WinMainPeekGuard: installed at 0x%08X", static_cast<unsigned>(gta::kWinMainPeekMessageCall));
+	}
+}
+
+void ShutdownWinMainPeekGuard()
+{
+	if (!g_winMainPeekPatched) return;
+	PatchBytes(gta::kWinMainPeekMessageCall, g_winMainPeekPatch, kWinMainPeekExpect, sizeof(kWinMainPeekExpect));
+	g_winMainPeekPatched = false;
+	g_winMainPumpState = WinMainPumpState{};
 }
 
 LRESULT CALLBACK MenuGetMsgHook(int code, WPARAM wp, LPARAM lp)
@@ -985,6 +1046,8 @@ void InitOverlayController()
 	g_lastMouseMovePassUs = 0u;
 	g_lastMouseMoveWParam = 0u;
 	g_cachedCursorVisForHook.store(false, std::memory_order_relaxed);
+	g_winMainPumpState = WinMainPumpState{};
+	InstallWinMainPeekGuard();
 	UiSetHudVisible(g_cfg.hudEnabled);
 	UiSetMenuOpen(false);
 	PublishState();
@@ -1087,6 +1150,7 @@ void TickOverlayController()
 
 void ShutdownOverlayController()
 {
+	ShutdownWinMainPeekGuard();
 	if (g_getMsgHook) {
 		UnhookWindowsHookEx(g_getMsgHook);
 		g_getMsgHook = nullptr;

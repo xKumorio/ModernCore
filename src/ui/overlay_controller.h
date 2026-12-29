@@ -36,6 +36,45 @@ constexpr bool ShouldCoalesceQueuedMouseMove(bool menuOpen, bool cursorVisible,
 	return (nowUs - lastPassUs) < minIntervalUs;
 }
 
+struct WinMainPumpState {
+	uint64_t pumpStartUs      = 0u;
+	uint32_t mouseOrNullCount = 0u;
+};
+
+constexpr bool IsWinMainPumpMouseOrNullMsg(uint32_t msg) noexcept
+{
+	return msg == WM_MOUSEMOVE || msg == WM_NCMOUSEMOVE || msg == WM_NULL;
+}
+
+// Yields GTA:SA WinMain's unbounded while(PeekMessageA(..., PM_REMOVE | PM_NOYIELD)) loop back
+// to Idle() after a WM_MOUSEMOVE/WM_NULL once no higher-priority messages (keys, clicks, posted,
+// sent, hotkeys) are queued, or after a 2 ms mouse-storm budget (#472).
+constexpr bool ShouldYieldWinMainPump(const WinMainPumpState &st,
+                                      uint64_t nowUs,
+                                      bool highPriorityPending) noexcept
+{
+	if (st.mouseOrNullCount == 0u) return false;
+	if (!highPriorityPending) return true;
+	return st.mouseOrNullCount >= 2u && st.pumpStartUs != 0u && nowUs >= st.pumpStartUs &&
+	       (nowUs - st.pumpStartUs) >= 2000ull;
+}
+
+constexpr void UpdateWinMainPumpState(WinMainPumpState &st,
+                                      bool peekReturnedTrue,
+                                      uint32_t msg,
+                                      uint64_t nowUs) noexcept
+{
+	if (!peekReturnedTrue || msg == WM_QUIT) {
+		st.pumpStartUs      = 0u;
+		st.mouseOrNullCount = 0u;
+		return;
+	}
+	if (st.pumpStartUs == 0u || nowUs < st.pumpStartUs)
+		st.pumpStartUs = nowUs;
+	if (IsWinMainPumpMouseOrNullMsg(msg))
+		++st.mouseOrNullCount;
+}
+
 // Internal hooks between overlay_controller.cpp and overlay_commands.cpp.
 bool TryRegisterMcCommand();
 bool IsMcCommandRegistered();
