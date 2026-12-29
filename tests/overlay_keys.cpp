@@ -59,6 +59,41 @@ int main()
 		check(WM_KEYDOWN, VK_CONTROL, repeat, false);
 		check(WM_KEYUP, VK_CONTROL, 0, false);
 	}
+	// High-polling WM_MOUSEMOVE coalescing (#472): prevents PeekMessageA livelock on 1000-8000 Hz mice
+	// without dropping clicks, button-state transitions, or F12 menu moves.
+	{
+		using mc::ui::ShouldCoalesceQueuedMouseMove;
+		if (ShouldCoalesceQueuedMouseMove(true, true, 100500ull, 100000ull, 0u, 0u)) {
+			std::printf("FAIL menu open must never coalesce WM_MOUSEMOVE\n");
+			++failures;
+		}
+		if (ShouldCoalesceQueuedMouseMove(false, false, 100500ull, 0ull, 0u, 0u)) {
+			std::printf("FAIL first WM_MOUSEMOVE must pass\n");
+			++failures;
+		}
+		if (!ShouldCoalesceQueuedMouseMove(false, false, 101000ull, 100000ull, 0u, 0u)) {
+			std::printf("FAIL 1000 Hz gameplay WM_MOUSEMOVE within 16ms must coalesce\n");
+			++failures;
+		}
+		if (ShouldCoalesceQueuedMouseMove(false, false, 116000ull, 100000ull, 0u, 0u)) {
+			std::printf("FAIL gameplay WM_MOUSEMOVE after 16ms must pass\n");
+			++failures;
+		}
+		if (!ShouldCoalesceQueuedMouseMove(false, true, 101000ull, 100000ull, 0u, 0u)) {
+			std::printf("FAIL 1000 Hz cursor-visible WM_MOUSEMOVE within 4ms must coalesce\n");
+			++failures;
+		}
+		if (ShouldCoalesceQueuedMouseMove(false, true, 104000ull, 100000ull, 0u, 0u)) {
+			std::printf("FAIL cursor-visible WM_MOUSEMOVE after 4ms must pass\n");
+			++failures;
+		}
+		if (ShouldCoalesceQueuedMouseMove(false, true, 100500ull, 100000ull, MK_LBUTTON, 0u)) {
+			std::printf("FAIL button-state change on WM_MOUSEMOVE must never coalesce\n");
+			++failures;
+		}
+		// Closed menu WndProc fallback must pass WM_MOUSEMOVE through untouched.
+		check(WM_MOUSEMOVE, 0, MAKELPARAM(100, 100), false);
+	}
 	std::printf("Overlay key ownership: %d failures\n", failures);
 	return failures != 0;
 }

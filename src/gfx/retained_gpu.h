@@ -266,6 +266,7 @@ public:
 	uint32_t MotionDeltaCount() const { return static_cast<uint32_t>(m_motionCpuCache.size()); }
 	void EvictTexture(uint64_t texKey);
 	void TrimPools(bool aggressive = false);
+	void ResumeTexPoolAlloc() { m_texPool.SetAllocPaused(false); }
 	void DeferEvictTexture(uint64_t texKey) { m_deferredEvicts.push_back(texKey); }
 	void DeferTrimPools(bool aggressive = false) { m_deferredTrim = true; m_deferredTrimAggressive = m_deferredTrimAggressive || aggressive; }
 	void BeginFrame(uint32_t frameSeq, bool isReplay, float subTickAlpha = 1.0f, bool hasLiveView = false);

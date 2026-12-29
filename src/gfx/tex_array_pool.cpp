@@ -13,6 +13,7 @@ void TexArrayPool::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, bool compac
 	m_dev                = dev;
 	m_ctx                = ctx;
 	m_compact            = compact;
+	m_allocPaused        = false;
 	m_maxBytesOverride   = maxBytesOverride;
 	m_maxBucketsOverride = maxBucketsOverride;
 	// Keep the 1-grow/frame budget active from frame 1 on compact/iGPU adapters (including post-TDR recovery)
@@ -46,6 +47,7 @@ void TexArrayPool::Shutdown()
 	m_entryUsed = m_entryTombs = 0;
 	m_totalBytes = 0;
 	m_mipGenBytes = 0;
+	m_allocPaused = false;
 	m_lastKey = 0; m_lastHandle = {};
 	m_dev = nullptr;
 	m_ctx = nullptr;
@@ -91,7 +93,11 @@ void TexArrayPool::TrimUnused(bool aggressive)
 	}
 
 	// Critical VA (<260 MB): release all array buckets so direct SRV fallback reclaims full Texture2DArray VA/VRAM
-	// even if a single small empty bucket was also freed above (#349).
+	// even if a single small empty bucket was also freed above (#349), and pause new bucket allocations until VA
+	// recovers so VA Guard does not thrash Destroy -> Reallocate every 5 seconds (#319).
+	m_allocPaused = true;
+	if (m_buckets.empty() && m_entryUsed == 0u)
+		return;
 	m_entrySlots.clear();
 	m_entryUsed = m_entryTombs = 0;
 	m_lastKey = 0; m_lastHandle = {};
@@ -364,7 +370,7 @@ void TexArrayPool::EraseSlot(EntrySlot *s)
 
 TexArrayHandle TexArrayPool::ResolveOrUpload(ID3D11Texture2D *srcTex, uint64_t uniqueKey, uint32_t contentRev, uint32_t validMips)
 {
-	if (!srcTex || !m_dev || !m_ctx)
+	if (!srcTex || !m_dev || !m_ctx || m_allocPaused)
 		return {};
 
 	// 1-entry MRU fast-path: consecutive submeshes of the same building/ped/car share the same texture.

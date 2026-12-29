@@ -139,8 +139,8 @@ void ProxyD3D11Device9::RebuildLiveResourcesAfterDeviceLoss()
 		D3D11Presenter *presenter;
 		LivePtrArray<D11Texture9> *texs;
 		LivePtrArray<D11CubeTexture9> *cubes;
-		uint32_t ok, blank; bool aborted;
-	} texCtx{ &m_presenter, &texs, &cubes, 0u, 0u, false };
+		uint32_t ok, blank, freeVaMb; bool aborted;
+	} texCtx{ &m_presenter, &texs, &cubes, 0u, 0u, SentinelQueryFreeVaMB(), false };
 	if (!texs.empty() || !cubes.empty()) {
 		if (m_presenter.CanSubmitSync()) {
 			m_presenter.RunSyncOnRenderThread([](void *u, ID3D11Device *rdev, ID3D11DeviceContext *rctx) {
@@ -164,19 +164,36 @@ void ProxyD3D11Device9::RebuildLiveResourcesAfterDeviceLoss()
 					if (rdev && SUCCEEDED(rdev->QueryInterface(IID_PPV_ARGS(&d3))) && d3) { d3->Trim(); d3->Release(); }
 					tc->presenter->TouchRenderHeartbeat();
 				};
-				uint32_t done = 0u, failStreak = 0u;
-				auto step = [&](bool ok, bool lost) -> bool {
+				auto estTexBytes = [](UINT w, UINT h, UINT levels, D3DFORMAT fmt, uint32_t faces) -> uint64_t {
+					const FormatInfo fi = GetFormatInfo(fmt, false, w, h);
+					return EstimateTexPoolBucketBytes(fi.texFmt, (std::max)(1u, w), (std::max)(1u, h),
+					                                  (std::max)(1u, levels), faces);
+				};
+				uint32_t done = 0u, doneSinceFlush = 0u, doneSinceDrain = 0u, failStreak = 0u;
+				uint64_t bytesSinceFlush = 0ull, bytesSinceDrain = 0ull;
+				auto step = [&](bool ok, bool lost, uint64_t estBytes) -> bool {
 					if (ok) { ++tc->ok; tc->blank += lost ? 1u : 0u; failStreak = 0u; } else { ++failStreak; }
-					++done;
-					if ((done % (kTexRebuildFlushInterval * 4u)) == 0u) drainAndTrim();
-					else if ((done % kTexRebuildFlushInterval) == 0u) { if (rctx) rctx->Flush(); tc->presenter->TouchRenderHeartbeat(); }
+					++done; ++doneSinceFlush; ++doneSinceDrain;
+					bytesSinceFlush += estBytes; bytesSinceDrain += estBytes;
+					const TexRebuildPaceAction act = EvaluateTexRebuildPace(
+						doneSinceFlush, bytesSinceFlush, doneSinceDrain, bytesSinceDrain, tc->freeVaMb);
+					if (act == TexRebuildPaceAction::Drain) {
+						drainAndTrim();
+						doneSinceFlush = 0u; bytesSinceFlush = 0ull;
+						doneSinceDrain = 0u; bytesSinceDrain = 0ull;
+						tc->freeVaMb = SentinelQueryFreeVaMB();
+					} else if (act == TexRebuildPaceAction::Flush) {
+						if (rctx) rctx->Flush();
+						tc->presenter->TouchRenderHeartbeat();
+						doneSinceFlush = 0u; bytesSinceFlush = 0ull;
+					}
 					if (!ok && ShouldAbortDeviceLossRebuild(rdev->GetDeviceRemovedReason(), failStreak)) { tc->aborted = true; return false; }
 					return true;
 				};
 				// Sequence RebuildForNewDevice before PixelsLost(): MSVC evaluates function arguments right-to-left.
-				for (auto *t : *tc->texs)  { const bool ok = t->RebuildForNewDevice(rdev, rctx); if (!step(ok, t->PixelsLost())) break; }
+				for (auto *t : *tc->texs)  { const bool ok = t->RebuildForNewDevice(rdev, rctx); if (!step(ok, t->PixelsLost(), estTexBytes(t->Width(), t->Height(), t->Levels(), t->Format(), 1u))) break; }
 				if (!tc->aborted)
-					for (auto *c : *tc->cubes) { const bool ok = c->RebuildForNewDevice(rdev, rctx); if (!step(ok, c->PixelsLost())) break; }
+					for (auto *c : *tc->cubes) { const bool ok = c->RebuildForNewDevice(rdev, rctx); if (!step(ok, c->PixelsLost(), estTexBytes(c->Edge(), c->Edge(), c->Levels(), c->Format(), 6u))) break; }
 				if (done > 0u) drainAndTrim();
 				if (ev) ev->Release();
 			}, &texCtx, /*preserveReplay=*/false);
@@ -289,10 +306,13 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 		if (!CreateMainTargets(m_pp.BackBufferWidth, m_pp.BackBufferHeight)) { m_presenter.NoteDeviceLossIfRemoved("CreateMainTargets"); return D3DERR_DEVICELOST; }
 		const bool forceSwapResize = prior.ForceResize(CurrentFrameId(), m_displayModeChanged);
 		RECT cr{};
-		if (m_hwnd && GetClientRect(m_hwnd, &cr) && cr.right >= 64 && cr.bottom >= 64)
+		if (m_hwnd && GetClientRect(m_hwnd, &cr) && cr.right >= 64 && cr.bottom >= 64) {
+			UpdateCachedClientSize(static_cast<uint32_t>(cr.right), static_cast<uint32_t>(cr.bottom));
 			m_presenter.ResizeSwapChain(static_cast<UINT>(cr.right), static_cast<UINT>(cr.bottom), forceSwapResize);
-		else
+		} else {
+			UpdateCachedClientSize(m_pp.BackBufferWidth, m_pp.BackBufferHeight);
 			m_presenter.ResizeSwapChain(m_pp.BackBufferWidth, m_pp.BackBufferHeight, forceSwapResize);
+		}
 		if (m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
 	} else {
 		if (!CreateMainTargets(m_pp.BackBufferWidth, m_pp.BackBufferHeight)) { m_presenter.NoteDeviceLossIfRemoved("CreateMainTargets"); return D3DERR_DEVICELOST; }

@@ -294,6 +294,13 @@ public:
 	void OnFullscreenDeactivated();
 	void EnsureTaskbarTab(HWND hwnd, const char *reason, bool logDiag);
 	LPARAM ScaleClientMouseLParam(HWND hwnd, LPARAM lParam) const;
+	void UpdateCachedClientSize(uint32_t w, uint32_t h) noexcept
+	{
+		if (w >= 64u && h >= 64u) {
+			m_cachedClientW.store(w, std::memory_order_relaxed);
+			m_cachedClientH.store(h, std::memory_order_relaxed);
+		}
+	}
 	void FlushArenaIfNearFull(uint32_t incomingBytes);
 	const D3DPRESENT_PARAMETERS &PresentParams() const { return m_pp; }
 	uint32_t BackBufferWidth() const { return m_mainColor ? m_mainColor->Desc().Width : m_pp.BackBufferWidth; }
@@ -875,6 +882,9 @@ private:
 	uint64_t                    m_trimTexThrough = 0; // [SimThread] Retirement cutoff at the last pressure signal.
 	uint64_t                    m_lastVaPollMs   = 0; // [SimThread] Wall-clock guard so low-SimHz bursts still poll VA every 500ms.
 	std::atomic<uint32_t>       m_lastFreeVaMb{ 0u };
+	bool                        m_texPoolPausedForVa = false;
+	mutable std::atomic<uint32_t> m_cachedClientW{ 0u };
+	mutable std::atomic<uint32_t> m_cachedClientH{ 0u };
 	void                        UpdateTex2DPoolBudget(uint32_t freeVaMb);
 	void                        TrimRetiredTextures();
 	void                        ClearTex2DPool();

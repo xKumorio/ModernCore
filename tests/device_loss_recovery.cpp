@@ -199,6 +199,21 @@ void TestRebuildMidRecoveryLoss()
 	      "Follow-up Reset 2 ms later must observe LostCooldown");
 	Check(!st.CanAttemptReset(2952ull),
 	      "Follow-up Reset 2 ms later must be blocked until cooldown elapses");
+
+	// Byte-budgeted rebuild pacing (#319): large 1K/2K textures must trigger Flush and Drain+Trim
+	// well before 1024 textures accumulate 500+ MB in shared GPU memory.
+	Check(EvaluateTexRebuildPace(10u, 2ull << 20, 10u, 2ull << 20, 800u) == TexRebuildPaceAction::None,
+	      "Small texture count and byte total need neither flush nor drain");
+	Check(EvaluateTexRebuildPace(64u, 4ull << 20, 64u, 4ull << 20, 800u) == TexRebuildPaceAction::Flush,
+	      "64 textures triggers flush");
+	Check(EvaluateTexRebuildPace(8u, 16ull << 20, 8u, 16ull << 20, 800u) == TexRebuildPaceAction::Flush,
+	      "16 MB uploaded triggers flush even with few textures");
+	Check(EvaluateTexRebuildPace(16u, 8ull << 20, 16u, 64ull << 20, 800u) == TexRebuildPaceAction::Drain,
+	      "64 MB uploaded triggers drain+trim at normal VA");
+	Check(EvaluateTexRebuildPace(16u, 8ull << 20, 16u, 32ull << 20, 320u) == TexRebuildPaceAction::Drain,
+	      "32 MB uploaded triggers drain+trim under low VA (<400 MB)");
+	Check(EvaluateTexRebuildPace(16u, 8ull << 20, 128u, 8ull << 20, 320u) == TexRebuildPaceAction::Drain,
+	      "128 textures triggers drain+trim under low VA (<400 MB)");
 }
 
 } // namespace

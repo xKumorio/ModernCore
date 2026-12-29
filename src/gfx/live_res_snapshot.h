@@ -7,8 +7,37 @@
 
 namespace mc::gfx {
 
-constexpr uint32_t kTexRebuildFlushInterval = 256u;
-constexpr uint32_t kTexRebuildMaxFailStreak = 8u;
+constexpr uint32_t kTexRebuildFlushInterval      = 64u;
+constexpr uint32_t kTexRebuildDrainInterval      = 256u;
+constexpr uint32_t kTexRebuildDrainIntervalLowVa = 128u;
+constexpr uint64_t kTexRebuildFlushBytes         = 16ull * 1024ull * 1024ull;
+constexpr uint64_t kTexRebuildDrainBytes         = 64ull * 1024ull * 1024ull;
+constexpr uint64_t kTexRebuildDrainBytesLowVa    = 32ull * 1024ull * 1024ull;
+constexpr uint32_t kTexRebuildLowVaThresholdMb   = 400u;
+constexpr uint32_t kTexRebuildMaxFailStreak      = 8u;
+
+enum class TexRebuildPaceAction : uint8_t {
+	None  = 0,
+	Flush = 1,
+	Drain = 2,
+};
+
+// Bounds both texture count and uploaded bytes between GPU drains + DXGI trims during
+// post-TDR resource rebuild so large 1K/2K textures cannot flood shared GPU memory into a
+// second 0x887A0020 driver reset (#319).
+constexpr TexRebuildPaceAction EvaluateTexRebuildPace(uint32_t doneSinceFlush, uint64_t bytesSinceFlush,
+                                                      uint32_t doneSinceDrain, uint64_t bytesSinceDrain,
+                                                      uint32_t freeVaMb) noexcept
+{
+	const bool lowVa = (freeVaMb > 0u && freeVaMb < kTexRebuildLowVaThresholdMb);
+	const uint32_t drainCount = lowVa ? kTexRebuildDrainIntervalLowVa : kTexRebuildDrainInterval;
+	const uint64_t drainBytes = lowVa ? kTexRebuildDrainBytesLowVa : kTexRebuildDrainBytes;
+	if (doneSinceDrain >= drainCount || bytesSinceDrain >= drainBytes)
+		return TexRebuildPaceAction::Drain;
+	if (doneSinceFlush >= kTexRebuildFlushInterval || bytesSinceFlush >= kTexRebuildFlushBytes)
+		return TexRebuildPaceAction::Flush;
+	return TexRebuildPaceAction::None;
+}
 
 // Acquires an SRWLOCK exclusively inside a pure SEH __try/__finally frame (zero C++ destructors
 // in scope) so an exception (such as OOM 0xE06D7363 under /EHs-c-) can never leak the lock.

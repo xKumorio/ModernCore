@@ -206,7 +206,12 @@ bool D3D11Executor::ExecuteRetainedOp(CmdOp op, const void *pay, const FrameCmdB
 	}
 	case CmdOp::RetainedTrimPools: {
 		if (!isReplay) {
-			const uint32_t freeVa = pay ? static_cast<const CmdSetU32 *>(pay)->value : 0u;
+			const auto *trimCmd = static_cast<const CmdSetU32 *>(pay);
+			if (trimCmd && trimCmd->index == 1u) {
+				if (m_retainedReady) m_retained.ResumeTexPoolAlloc();
+				return true;
+			}
+			const uint32_t freeVa = trimCmd ? trimCmd->value : 0u;
 			const bool aggressive = (freeVa != 0u && freeVa < kLowVaCritThresholdMB);
 			// Upload scratch is not referenced by replay. Drop its high-water dimensions under VA pressure.
 			ReleaseTexUploadStaging();
@@ -219,14 +224,18 @@ bool D3D11Executor::ExecuteRetainedOp(CmdOp op, const void *pay, const FrameCmdB
 			if (m_preserveReplayActive) {
 				if (m_retainedReady) m_retained.DeferTrimPools(aggressive);
 			} else {
+				bool didWork = false;
 				if (m_retainedReady) {
 					const uint32_t ep0 = m_retained.PoolEpoch();
 					m_retained.TrimPools(aggressive);
-					if (m_retained.PoolEpoch() != ep0) InvalidateReplayCl();
+					if (m_retained.PoolEpoch() != ep0) {
+						InvalidateReplayCl();
+						didWork = true;
+					}
 				}
 				if (g_cfg.ambientOcclusion == 0u) m_hbao.ReleaseRuntimeTargets();
 				ReleaseSimColorSnapshots();
-				if (m_ctx) m_ctx->Flush();
+				if (didWork && m_ctx) m_ctx->Flush();
 			}
 		}
 		return true;

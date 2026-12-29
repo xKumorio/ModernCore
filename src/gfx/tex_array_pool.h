@@ -115,6 +115,9 @@ public:
 	                       ID3D11BlendState *bs, ID3D11DepthStencilState *ds, ID3D11RasterizerState *rs);
 	void Shutdown();
 	void TrimUnused(bool aggressive = false);
+	void SetAllocPaused(bool paused) noexcept { m_allocPaused = paused; }
+	bool IsAllocPaused() const noexcept { return m_allocPaused; }
+	bool IsEmpty() const noexcept { return m_buckets.empty() && m_entryUsed == 0u; }
 	void BeginFrame();
 
 	// Copies valid uploaded texture mips GPU-side into a matching Texture2DArray bucket (or returns invalid if non-arrayable).
@@ -210,6 +213,7 @@ private:
 	uint32_t                               m_framePromotions = 0;
 	uint32_t                               m_frameGrows      = 0;
 	bool                                   m_compact         = false;
+	bool                                   m_allocPaused     = false;
 	uint64_t                               m_maxBytesOverride = 0;
 	uint32_t                               m_maxBucketsOverride = 0;
 	uint64_t                               m_totalBytes      = 0;

@@ -499,8 +499,12 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 	if (msg == WM_SIZE && wParam != SIZE_MINIMIZED && device && !device->IsInMainSwapOp()) {
 		const UINT w = LOWORD(lParam);
 		const UINT h = HIWORD(lParam);
-		if (w >= 64u && h >= 64u) PostMessageA(hwnd, kMsgDeferResize, w, h);
-		else                      PostMessageA(hwnd, kMsgDeferUserWindow, 0, 0);
+		if (w >= 64u && h >= 64u) {
+			device->UpdateCachedClientSize(w, h);
+			PostMessageA(hwnd, kMsgDeferResize, w, h);
+		} else {
+			PostMessageA(hwnd, kMsgDeferUserWindow, 0, 0);
+		}
 	} else if (msg == WM_ACTIVATEAPP && (!device || !device->IsInMainSwapOp())) {
 		if (wParam) {
 			const uint32_t actSeq = device ? device->OnWindowActivated() : 0u;
@@ -534,14 +538,20 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 	if (msg == WM_ERASEBKGND && device && device->CurrentFrameId() > 0)
 		return 1;
 
-	if (msg == WM_SETCURSOR && LOWORD(lParam) == HTCLIENT && (!device || device->IsAppActive()) && GetForegroundWindow() == hwnd) {
+	if (msg == WM_SETCURSOR && LOWORD(lParam) == HTCLIENT && (!device || device->IsAppActive())) {
 		if (UiIsMenuOpen()) {
 			SetCursor(LoadCursorA(nullptr, IDC_ARROW));
 			return TRUE;
 		}
 		if (device && !device->IsD3DCursorVisible() && !mc::IsGtaInputLocked()) {
 			// Suppress DefWindowProc's IDC_ARROW during gameplay (never gate on IsPadMouseBlocked).
-			SetCursor(nullptr);
+			// Throttle redundant SetCursor(nullptr) syscalls on 1000-8000 Hz mice while still returning TRUE (#472).
+			static DWORD s_lastHideCursorMs = 0u;
+			const DWORD nowMs = GetTickCount();
+			if (nowMs - s_lastHideCursorMs >= 16u) {
+				s_lastHideCursorMs = nowMs;
+				SetCursor(nullptr);
+			}
 			return TRUE;
 		}
 	}

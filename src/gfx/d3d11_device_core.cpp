@@ -120,6 +120,7 @@ bool ProxyD3D11Device9::Initialize(D3DPRESENT_PARAMETERS &startupParams)
 	if (m_hwnd && GetClientRect(m_hwnd, &cr) && (cr.right - cr.left) >= 64 && (cr.bottom - cr.top) >= 64) {
 		swapW = static_cast<UINT>(cr.right - cr.left);
 		swapH = static_cast<UINT>(cr.bottom - cr.top);
+		UpdateCachedClientSize(swapW, swapH);
 	}
 	// Keep BackBufferWidth/Height consistent with the requested resolution: never 1920x1080 in Initialize and
 	// 1280x720 in ResetInternal. When CDS_FULLSCREEN succeeded, swapW/H == baseW/H.
@@ -442,15 +443,25 @@ void STDMETHODCALLTYPE ProxyD3D11Device9::SetCursorPosition(int X, int Y, DWORD)
 LPARAM ProxyD3D11Device9::ScaleClientMouseLParam(HWND hwnd, LPARAM lParam) const
 {
 	const uint32_t bbW = BackBufferWidth(), bbH = BackBufferHeight();
-	RECT cr{};
-	if (bbW < 64u || bbH < 64u || !hwnd || !GetClientRect(hwnd, &cr) || cr.right < 64 || cr.bottom < 64)
+	if (bbW < 64u || bbH < 64u || !hwnd)
 		return lParam;
-	if (static_cast<uint32_t>(cr.right) == bbW && static_cast<uint32_t>(cr.bottom) == bbH)
+	uint32_t cw = m_cachedClientW.load(std::memory_order_relaxed);
+	uint32_t ch = m_cachedClientH.load(std::memory_order_relaxed);
+	if (cw < 64u || ch < 64u) {
+		RECT cr{};
+		if (!GetClientRect(hwnd, &cr) || cr.right < 64 || cr.bottom < 64)
+			return lParam;
+		cw = static_cast<uint32_t>(cr.right);
+		ch = static_cast<uint32_t>(cr.bottom);
+		m_cachedClientW.store(cw, std::memory_order_relaxed);
+		m_cachedClientH.store(ch, std::memory_order_relaxed);
+	}
+	if (cw == bbW && ch == bbH)
 		return lParam;
 	const int mx = static_cast<int>(static_cast<short>(LOWORD(lParam)));
 	const int my = static_cast<int>(static_cast<short>(HIWORD(lParam)));
-	const int sx = static_cast<int>((static_cast<int64_t>(mx) * static_cast<int64_t>(bbW)) / static_cast<int64_t>(cr.right));
-	const int sy = static_cast<int>((static_cast<int64_t>(my) * static_cast<int64_t>(bbH)) / static_cast<int64_t>(cr.bottom));
+	const int sx = static_cast<int>((static_cast<int64_t>(mx) * static_cast<int64_t>(bbW)) / static_cast<int64_t>(cw));
+	const int sy = static_cast<int>((static_cast<int64_t>(my) * static_cast<int64_t>(bbH)) / static_cast<int64_t>(ch));
 	return MAKELPARAM(static_cast<short>(sx), static_cast<short>(sy));
 }
 
@@ -760,6 +771,7 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 	SentinelOnHealthyFrame();
 
 	bool wantTrimPools = false;
+	bool wantResumeTexPool = false;
 	uint32_t trimFreeVa = 0u;
 	const uint64_t vaPollNowMs = GetTickCount64();
 	if ((nextFrameId & 0x7Fu) == 0u || (vaPollNowMs - m_lastVaPollMs) >= 500ull) {
@@ -786,6 +798,7 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 			if (freeVa == 0u || freeVa >= 160u)
 				EnableTextureBackup();
 			const bool critVa = (freeVa > 0u && freeVa < kLowVaCritThresholdMB);
+			if (critVa) m_texPoolPausedForVa = true;
 			FlushPendingCpuTrims(0u, critVa);
 			RawByteBufTrim(); TrimIdleFontAtlasCache(this);
 			m_recentUploads.Trim();
@@ -796,6 +809,9 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 			m_trimTexThrough = nextFrameId;
 			trimFreeVa = freeVa;
 			wantTrimPools = true;
+		} else if (m_texPoolPausedForVa && (freeVa == 0u || freeVa >= kLowVaCritThresholdMB + 64u)) {
+			m_texPoolPausedForVa = false;
+			wantResumeTexPool = true;
 		}
 		if ((nextFrameId & 0xFFu) == 0u && m_presenter.CheckHeartbeatStalled())
 			LogWarn("RenderThread heartbeat stalled > 2500 ms");
@@ -861,6 +877,8 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 	                      MapTextureReserve::ShouldResumeForVa(m_lastFreeVaMb, kLowVaCritThresholdMB));
 	if (wantTrimPools)
 		m_curCmd->Emit(CmdOp::RetainedTrimPools, CmdSetU32{ 0, trimFreeVa });
+	else if (wantResumeTexPool)
+		m_curCmd->Emit(CmdOp::RetainedTrimPools, CmdSetU32{ 1, 0u });
 	// Evictions at frame START, so a freed Texture2DArray slice never collides with this frame's draws.
 	{
 		m_evictScratch.clear();
@@ -1044,8 +1062,10 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::ColorFill(IDirect3DSurface9 *surf, 
 
 void ProxyD3D11Device9::FlushArenaIfNearFull(uint32_t incomingBytes)
 {
+	const uint32_t freeVa = m_lastFreeVaMb.load(std::memory_order_relaxed);
 	if (m_savedMainCmd) {
-		if (m_offscreenCmd.CmdBytes() > 0u && m_offscreenCmd.ArenaBytes() + incomingBytes + 64u > (32u * 1024u * 1024u)) {
+		const size_t offWatermark = ComputeMidFrameArenaWatermarkBytes(freeVa, false, kLowVaCritThresholdMB, kLowVaSoftThresholdMB);
+		if (m_offscreenCmd.CmdBytes() > 0u && m_offscreenCmd.ArenaBytes() + incomingBytes + 64u > offWatermark) {
 			LogInfo("FlushArenaIfNearFull: flushing %zu KB offscreen arena mid-load", m_offscreenCmd.ArenaBytes() / 1024u);
 			m_presenter.ExecuteOffscreenCmdSync(m_offscreenCmd, m_mainColor ? m_mainColor->Rtv() : nullptr);
 			m_offscreenCmd.Reset(0x80000000u | (++m_offscreenSeq));
@@ -1056,10 +1076,11 @@ void ProxyD3D11Device9::FlushArenaIfNearFull(uint32_t incomingBytes)
 	}
 	if (!m_curCmd || m_curSlot < 0 || m_curCmd->CmdBytes() == 0 || m_curCmd->ArenaBytes() == 0)
 		return;
-	if (m_curCmd->ArenaBytes() + incomingBytes + 64u > (8u * 1024u * 1024u)) FlushRetainedIfPending();
 	const bool canPreserve = !m_mainColorDirtyThisFrame && !m_emittedRetainedThisFrame;
-	// Stream textures/buffers in 8 MB chunks during pre-render loads (or 32 MB mid-frame) so 32-bit VA never OOMs at 128 MB.
-	const size_t watermark = canPreserve ? (8u * 1024u * 1024u) : kMidFrameUploadBytes;
+	// Stream textures/buffers in smaller chunks under 32-bit VA pressure so arenas never spike to 32 MB at <260 MB VA (#319).
+	const size_t watermark = ComputeMidFrameArenaWatermarkBytes(freeVa, canPreserve, kLowVaCritThresholdMB, kLowVaSoftThresholdMB);
+	if (m_curCmd->ArenaBytes() + incomingBytes + 64u > (std::min)(watermark, static_cast<size_t>(8u * 1024u * 1024u)))
+		FlushRetainedIfPending();
 	if (m_curCmd->ArenaBytes() + incomingBytes + 64u <= watermark)
 		return;
 	if (m_offscreenDirty) FlushOffscreenCmdIfDirty();
@@ -1155,8 +1176,10 @@ bool ProxyD3D11Device9::ReclaimSurfaceCpuWriteAccessLocked(D11Surface9 *surf, bo
 
 void ProxyD3D11Device9::OnWindowResized(UINT w, UINT h)
 {
-	if (w >= 64u && h >= 64u)
+	if (w >= 64u && h >= 64u) {
+		UpdateCachedClientSize(w, h);
 		m_presenter.ResizeSwapChain(w, h);
+	}
 }
 
 void STDMETHODCALLTYPE ProxyD3D11Device9::SetGammaRamp(UINT, DWORD, CONST D3DGAMMARAMP *p)

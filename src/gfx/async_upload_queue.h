@@ -10,6 +10,18 @@ namespace mc::gfx {
 
 inline constexpr size_t kMidFrameUploadBytes = 32u * 1024u * 1024u;
 
+// Scales the command-arena flush watermark down under 32-bit VA pressure so a single
+// streaming burst cannot hold 32 MB of arena RAM when <260 MB VA remains (#319).
+constexpr size_t ComputeMidFrameArenaWatermarkBytes(uint32_t freeVaMb, bool canPreserve,
+                                                    uint32_t critVaMb, uint32_t softVaMb) noexcept
+{
+	if (freeVaMb > 0u && freeVaMb < critVaMb)
+		return canPreserve ? (2u * 1024u * 1024u) : (4u * 1024u * 1024u);
+	if (freeVaMb > 0u && freeVaMb < softVaMb)
+		return canPreserve ? (4u * 1024u * 1024u) : (12u * 1024u * 1024u);
+	return canPreserve ? (8u * 1024u * 1024u) : kMidFrameUploadBytes;
+}
+
 template<class Op>
 class AsyncUploadQueue {
 public:

@@ -897,11 +897,7 @@ bool FilterQueuedInputMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	if (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) {
 		if (UiIsMenuOpen())
 			return HandleMenuMouseMsg(hwnd, msg, wp, lp);
-		if (msg == WM_MOUSEMOVE) {
-			const bool hit = UiIsHudVisible() &&
-			                 HitTestHudTg(hwnd, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-			g_hudTgHovered.store(hit && IsCursorVisibleNow(), std::memory_order_relaxed);
-		} else if (msg == WM_LBUTTONDOWN) {
+		if (msg == WM_LBUTTONDOWN) {
 			if (UiIsHudVisible() &&
 			    HitTestHudTg(hwnd, GET_X_LPARAM(lp), GET_Y_LPARAM(lp)) && IsCursorVisibleNow()) {
 				TryOpenTgUrl();
@@ -912,14 +908,58 @@ bool FilterQueuedInputMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	return false;
 }
 
+std::atomic<bool> g_cachedCursorVisForHook{ false };
+uint64_t          g_lastMouseMovePassUs = 0u;
+uintptr_t         g_lastMouseMoveWParam = 0u;
+int64_t           g_hookQpcFreq         = 0;
+
+uint64_t HookNowUs() noexcept
+{
+	if (g_hookQpcFreq <= 0) {
+		LARGE_INTEGER f{};
+		QueryPerformanceFrequency(&f);
+		g_hookQpcFreq = (f.QuadPart > 0) ? f.QuadPart : 1;
+	}
+	LARGE_INTEGER li{};
+	QueryPerformanceCounter(&li);
+	if (li.QuadPart <= 0) return 0u;
+	const uint64_t q = static_cast<uint64_t>(li.QuadPart);
+	const uint64_t f = static_cast<uint64_t>(g_hookQpcFreq);
+	return (q / f) * 1000000ull + ((q % f) * 1000000ull) / f;
+}
+
 LRESULT CALLBACK MenuGetMsgHook(int code, WPARAM wp, LPARAM lp)
 {
 	if (code == HC_ACTION && wp == PM_REMOVE && lp && g_gameHwnd) {
 		auto *msg = reinterpret_cast<MSG *>(lp);
+		const UINT m = msg->message;
+		const bool menuOpen = UiIsMenuOpen();
+		if (!menuOpen) {
+			if (m == WM_MOUSEMOVE) {
+				if (msg->hwnd == g_gameHwnd || IsChild(g_gameHwnd, msg->hwnd)) {
+					const uint64_t nowUs = HookNowUs();
+					if (ShouldCoalesceQueuedMouseMove(false, g_cachedCursorVisForHook.load(std::memory_order_relaxed),
+					                                  nowUs, g_lastMouseMovePassUs,
+					                                  static_cast<uintptr_t>(msg->wParam), g_lastMouseMoveWParam)) {
+						msg->message = WM_NULL;
+					} else {
+						g_lastMouseMovePassUs = nowUs;
+						g_lastMouseMoveWParam = static_cast<uintptr_t>(msg->wParam);
+					}
+				}
+				return CallNextHookEx(g_getMsgHook, code, wp, lp);
+			}
+			if (m >= WM_LBUTTONDOWN && m <= WM_XBUTTONDBLCLK)
+				g_lastMouseMovePassUs = 0u;
+			if (m != WM_SYSCHAR && m != WM_SYSDEADCHAR && m != WM_LBUTTONDOWN &&
+			    (m < WM_KEYFIRST || m > WM_KEYLAST)) {
+				return CallNextHookEx(g_getMsgHook, code, wp, lp);
+			}
+		}
 		if (msg->hwnd == g_gameHwnd || IsChild(g_gameHwnd, msg->hwnd)) {
 			// Swallow WM_SYSCHAR/WM_SYSDEADCHAR above all GWLP_WNDPROC subclasses (SAMPFUNCS/samp) so Alt+WASD never triggers MessageBeep.
-			if (msg->message == WM_SYSCHAR || msg->message == WM_SYSDEADCHAR ||
-			    FilterQueuedInputMessage(msg->hwnd, msg->message, msg->wParam, msg->lParam)) {
+			if (m == WM_SYSCHAR || m == WM_SYSDEADCHAR ||
+			    FilterQueuedInputMessage(msg->hwnd, m, msg->wParam, msg->lParam)) {
 				msg->message = WM_NULL;
 			}
 		}
@@ -942,6 +982,9 @@ void InitOverlayController()
 	g_spawnedAtMs = 0;
 	g_lastToggleMs = 0;
 	g_swallowEscUntilMs = 0;
+	g_lastMouseMovePassUs = 0u;
+	g_lastMouseMoveWParam = 0u;
+	g_cachedCursorVisForHook.store(false, std::memory_order_relaxed);
 	UiSetHudVisible(g_cfg.hudEnabled);
 	UiSetMenuOpen(false);
 	PublishState();
@@ -1020,6 +1063,7 @@ void TickOverlayController()
 			const HWND hwnd = (g_gameHwnd && IsWindow(g_gameHwnd)) ? g_gameHwnd : GetForegroundWindow();
 			bool tgHov = false;
 			const bool cursorVis = fgOk && hwnd && IsCursorVisibleNow();
+			g_cachedCursorVisForHook.store(cursorVis, std::memory_order_relaxed);
 			if (cursorVis) {
 				POINT pt{};
 				if (GetCursorPos(&pt) && ScreenToClient(hwnd, &pt))
@@ -1096,6 +1140,8 @@ bool HandleOverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 	}
 
 	// Fallback path if a message bypassed WH_GETMESSAGE (e.g. SendMessage).
+	if (msg == WM_MOUSEMOVE && !UiIsMenuOpen())
+		return false;
 	if ((msg >= WM_KEYFIRST && msg <= WM_KEYLAST) || (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST)) {
 		return FilterQueuedInputMessage(hwnd, msg, wParam, lParam);
 	}
