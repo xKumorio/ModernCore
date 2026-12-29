@@ -7,13 +7,13 @@
 # ModernCore
 
 **Direct3D 11.1 GPU-driven рендер и развязка тикрейта для GTA: San Andreas**  
-Для **GTA:SA 1.0 US и SA-MP** (<!-- AUTO:version -->`ModernCore v1.5`<!-- /AUTO:version -->, автор: Softik Inquisitor)
+Для **GTA:SA 1.0 US и SA-MP** (<!-- AUTO:version -->`ModernCore v1.5-beta`<!-- /AUTO:version -->, автор: Softik Inquisitor)
 
 [![Telegram](https://img.shields.io/badge/Telegram-@softik__inquisitor-26A5E4?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/softik_inquisitor)
 [![YouTube](https://img.shields.io/badge/YouTube-@softikq-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/@softikq)
 [![Discord](https://img.shields.io/badge/Discord-%D0%91%D0%B0%D0%B3%D0%B8%20%D0%B8%20%D0%BF%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%BA%D0%B0-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/a9tQ66UfpX)
 
-[![Скачать ранний билд](https://img.shields.io/badge/%D0%A0%D0%B0%D0%BD%D0%BD%D0%B8%D0%B9%20%D0%B1%D0%B8%D0%BB%D0%B4-%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20%D0%B0%D0%BA%D1%82%D1%83%D0%B0%D0%BB%D1%8C%D0%BD%D1%8B%D0%B9-2EA043?style=for-the-badge&logo=githubactions&logoColor=white)](https://xkumorio.github.io/ModernCore/ModernCore%28tg%20%40softik_inquisitor%29.asi)
+**[Windows x86](https://github.com/xinitkey/ModernCore/releases/download/v1.5-beta/ModernCore-v1.5-beta-Windows-x86.zip) · [macOS (Wine / Sikarugir)](https://github.com/xinitkey/ModernCore/releases/download/v1.5-beta/ModernCore-v1.5-beta-macOS-Wine.zip) · [v1.5-beta](https://github.com/xinitkey/ModernCore/releases/tag/v1.5-beta)**
 
 **Создано сообществом**
 
@@ -45,7 +45,7 @@
 
 GTA: San Andreas вышла в 2004 году, работает в одном потоке процессора и на старом DirectX 9. В людных местах или на большом капте видеокарта простаивает на 10-15%, пока одно ядро захлёбывается от 2000 draw call'ов за кадр, костылей эмуляции DX9 в Windows 10/11 и софтовой PS2-окклюзии. А если каким-то чудом выжать 300+ FPS, начинает ломаться физика, плавание и тормоза машин, потому что логика игры намертво привязана к кадрам (1 кадр = 1 тик).
 
-**ModernCore** - это отдельный `.asi` плагин (<!-- AUTO:lines -->100,213 строк<!-- /AUTO:lines --> на C++20 и HLSL) для **GTA:SA 1.0 US и SA-MP**, который полностью пересаживает игру на Direct3D 11.1, разделяет симуляцию мира и рендер, а батчинг геометрии и отсечение невидимых объектов переносит на видеокарту.
+**ModernCore** - это отдельный `.asi` плагин (<!-- AUTO:lines -->104,523 строки<!-- /AUTO:lines --> на C++20 и HLSL) для **GTA:SA 1.0 US и SA-MP**, который полностью пересаживает игру на Direct3D 11.1, разделяет симуляцию мира и рендер, а батчинг геометрии и отсечение невидимых объектов переносит на видеокарту.
 
 Никакого сжатия текстур в мыло, никакого вырезания карты и **никакого фреймгена**. Каждый кадр из 1500-3000+ FPS - это честная 3D-картинка со свежим поворотом мыши на 1000 Гц и GPU-интерполяцией машин, колёс, скинов и частиц.
 
@@ -115,11 +115,12 @@ GTA: San Andreas вышла в 2004 году, работает в одном п�
 
 ## Установка и управление
 
-1. Скачай `ModernCore.zip` из [GitHub Releases](https://github.com/xKumorio/ModernCore/releases/latest). Закрой игру, удали старую ASI ModernCore и распакуй **`ModernCore(tg @softik_inquisitor).asi`** рядом с `gta_sa.exe`. Оставь только одну копию плагина.
-   Все официальные релизы собираются автоматически на **GitHub Actions** прямо из этого кода с включённым **Immutable Releases**, **SHA-256** и криптографической подписью **SLSA build provenance** (после публикации бинарник невозможно подменить, а происхождение проверяется через `gh attestation verify`).
-   - **Ранний актуальный билд (с последнего коммита в `main`):** [Прямое скачивание (`ModernCore-dev.zip`)](https://nightly.link/xKumorio/ModernCore/workflows/ci/main/ModernCore-dev.zip) или в [GitHub Actions CI](https://github.com/xKumorio/ModernCore/actions/workflows/ci.yml).
-2. Запусти игру. В папке создаются только два файла: `ModernCore.ini` и `ModernCore.log`.
-3. Нажми **`F12`** в игре для открытия меню настроек.
+1. Скачайте [версию для Windows](https://github.com/xinitkey/ModernCore/releases/download/v1.5-beta/ModernCore-v1.5-beta-Windows-x86.zip) или [версию для macOS с Wine](https://github.com/xinitkey/ModernCore/releases/download/v1.5-beta/ModernCore-v1.5-beta-macOS-Wine.zip). Оба архива содержат один и тот же 32-битный плагин для GTA:SA 1.0 US и инструкции для выбранной платформы. [Описание выпуска и контрольные суммы](https://github.com/xinitkey/ModernCore/releases/tag/v1.5-beta).
+   - Закройте игру и лаунчер. Перенесите старый ASI ModernCore за пределы игры, сделайте копию `ModernCore.ini` и сохраните исходный INI на месте.
+   - Скопируйте только `ModernCore(tg @softik_inquisitor).asi` рядом с `gta_sa.exe`. Нужны загрузчик ASI и поддержка Direct3D 11 с уровнем возможностей 11.0 или выше.
+   - В Sikarugir откройте «Показать содержимое пакета» → `Contents/SharedSupport/prefix/drive_c`. Для Arizona обычный путь внутри диска C — `Program Files/Arizona Games Launcher/bin/arizona`. Wine и драйверы устанавливаются отдельно.
+2. Запустите игру и найдите `v1.5-beta` и `3f307cc` в новом сеансе в `ModernCore.log`.
+3. Откройте настройки клавишей **F12** или **Fn + F12** на Mac. Для отката закройте игру и лаунчер, уберите новый ASI и верните сохранённые файлы.
 
 ### Команды в чате
 
@@ -136,7 +137,6 @@ GTA: San Andreas вышла в 2004 году, работает в одном п�
 | `/mc fse [0 \| 1]` | Переключить Exclusive Fullscreen |
 | `/mc hud` | Показать/скрыть оверлей (`F12`) |
 | `/mc lang [ru \| en]` | Переключить язык меню, чата и INI |
-| `/mc debug [сек] [описание]` | Снять подробный дебаг и отправить репорт |
 | `/mc reset` | Сбросить настройки |
 
 ### Пейсинг GPU (`GpuPace`)
@@ -157,23 +157,14 @@ Render-поток держит в полёте всего несколько к�
 
 ### Телеметрия и отчёты
 
-ModernCore отправляет данные на сервер отчётов проекта (`telemetry.3b3t.org`, порт 8765, `/api/report`). Сейчас соединение **по HTTP, без шифрования**.
-
-Параметр `Telemetry` в секции `[ModernCore]` (`ModernCore.ini`) управляет автоматической отправкой. По умолчанию в `main` стоит `Telemetry=1`.
-
-- **Автоматические отчёты** (`Telemetry=1`): логи крашей, отчёты о провалах FPS и фоновая диагностика.
-- **Анонимный пинг FPS и железа**: примерно через 60 секунд после начала игры, затем каждые 10 минут, пока окно игры в фокусе.
-- **Ручные отчёты** (`/mc debug`): отправляются при каждом запуске команды, даже с `Telemetry=0`. В них входит описание, которое вы введёте.
-- **Отключение**: `Telemetry=0` выключает автоматические отчёты и пинги.
-
-Что может быть в отчёте: игра и вид отчёта, данные об оборудовании (`system.json`), список загруженных модулей, `ModernCore.ini`, лог плагина (`ModernCore.log`) и текстовый диагностический дамп (`ModernCore_dump.log`) при его наличии. В логах могут встречаться локальные пути к папке игры (включая имя пользователя Windows) и текст описания, который вы сами ввели в `/mc debug`.
+В этом форке загрузчик отчётов отключён при сборке. Для диагностики используйте локальный файл `ModernCore.log`. Прежде чем делиться выдержками из него, удалите личные данные и пути к файлам.
 
 ## Сборка из исходников
 
 Нужна **Visual Studio 2022** с **x86 Win32 C++** тулсетом.
 
 ```bat
-build.bat           :: online-сборка -> build\ModernCore.asi
+build.bat           :: сборка форка -> build\ModernCore.asi
 build.bat offline   :: offline-сборка -> build\offline\ModernCore(tg @softik_inquisitor).asi
 ```
 
@@ -182,14 +173,14 @@ build.bat offline   :: offline-сборка -> build\offline\ModernCore(tg @soft
 <!-- AUTO:tree -->
 ```text
 src/
-  core/  конфиг, логи, boot sentinel, авто-деградация (L0-L5), хуки SA-MP, профайлер  (83 файла, 17,636 строк)
-  gfx/  D3D9Bridge, D3D11.1 executor, транспилятор шейдеров, Mega-Draw, Hi-Z, HBAO, кэш HUD  (135 файлов, 50,106 строк)
+  core/  конфиг, логи, boot sentinel, авто-деградация (L0-L5), хуки SA-MP, профайлер  (91 файл, 18,071 строка)
+  gfx/  D3D9Bridge, D3D11.1 executor, транспилятор шейдеров, Mega-Draw, Hi-Z, HBAO, кэш HUD  (146 файлов, 50,980 строк)
   input/  поток RawInput 1000 Гц, орбита камеры и математика переходов прицела  (9 файлов, 2,875 строк)
-  retained/  перехват RenderWare (здания, авто, скины, Im3D, World2D-якоря)  (41 файл, 13,630 строк)
-  sim/  decoupled loop, subtick, SSE2 математика, O(1) хеш моделей, CPU-оптимизации  (44 файла, 11,354 строки)
-  ui/  внутриигровое меню F12 и D3D11 HUD-оверлей  (10 файлов, 3,942 строки)
-  Всего: 323 файла, 100,213 строк
-  Тесты: 276
+  retained/  перехват RenderWare (здания, авто, скины, Im3D, World2D-якоря)  (41 файл, 13,695 строк)
+  sim/  decoupled loop, subtick, SSE2 математика, O(1) хеш моделей, CPU-оптимизации  (76 файлов, 14,163 строки)
+  ui/  внутриигровое меню F12 и D3D11 HUD-оверлей  (10 файлов, 4,001 строка)
+  Всего: 374 файла, 104,523 строки
+  Тесты: 295
 ```
 <!-- /AUTO:tree -->
 
@@ -207,10 +198,10 @@ src/
 Нет. Никакой нейросети, мыла и задержки на мышке. Каждый кадр честно рисуется в 3D на Direct3D 11.1.
 
 **За это могут забанить?**  
-Нет. Спидхака, аима и ускорения анимаций нет, скорость персонажа и физика ванильные. Сделано Softik Inquisitor (создатель [`@sampAntistealerBot`](https://t.me/sampAntistealerBot)).
+Проверьте правила выбранного сервера перед установкой. Допустимость плагинов определяет администрация сервера.
 
 **Нашёл баг или краш?**  
-Пропиши в игре `/mc debug 30` и скинь номер репорта или `ModernCore.log` в наш [Discord](https://discord.gg/a9tQ66UfpX).
+Укажите версию мода, платформу и шаги для воспроизведения. Для краткой записи включите `/mc log`, воспроизведите проблему и выключите запись командой `/mc log 0`. Сохраните нужный фрагмент `ModernCore.log` до следующего запуска игры.
 
 > [!TIP]
 > **Репорт теперь отвечает на больше вопросов.** В найтли от 25.12.2026 в логе есть цифры, за которыми раньше приходилось идти в отладчик: отказ хука заканчивается `- disabled: <фича>` (какую фичу ModernCore снёс чужой хук); строки `SLOW_READBACK` заканчиваются `phasesUs=` — восемь значений в микросекундах (постановка / очередь / до exec / exec / подготовка / копия / map / завершение), так что видно, ушло 18 мс на ожидание или на копирование; эта разбивка есть только во время `/mc debug rage`, в остальное время там `phasesUs=n/a`. Строки `SIM_GPU_IO` несут `burstTop=` / `burstKinds=`, когда залогирован всплеск кадра или длинный разрыв (2041 копия одной текстуры или 2041 разных); строки `FRAME` несут `paceDepth=` / `gpuBound=` при включённом полном логе (`/mc log`).

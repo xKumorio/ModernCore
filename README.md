@@ -7,13 +7,13 @@
 # ModernCore
 
 **Direct3D 11.1 GPU-driven renderer & decoupled sub-tick engine for GTA: San Andreas**  
-Built for **GTA:SA 1.0 US & SA-MP** (<!-- AUTO:version -->`ModernCore v1.5`<!-- /AUTO:version -->, by Softik Inquisitor)
+Built for **GTA:SA 1.0 US & SA-MP** (<!-- AUTO:version -->`ModernCore v1.5-beta`<!-- /AUTO:version -->, by Softik Inquisitor)
 
 [![Telegram](https://img.shields.io/badge/Telegram-@softik__inquisitor-26A5E4?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/softik_inquisitor)
 [![YouTube](https://img.shields.io/badge/YouTube-@softikq-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/@softikq)
 [![Discord](https://img.shields.io/badge/Discord-Bugs%20%26%20Support-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/a9tQ66UfpX)
 
-[![Download Nightly](https://img.shields.io/badge/Nightly%20Build-Download%20Latest%20(Unreleased)-2EA043?style=for-the-badge&logo=githubactions&logoColor=white)](https://xkumorio.github.io/ModernCore/ModernCore%28tg%20%40softik_inquisitor%29.asi)
+**[Windows x86](https://github.com/xinitkey/ModernCore/releases/download/v1.5-beta/ModernCore-v1.5-beta-Windows-x86.zip) · [macOS (Wine / Sikarugir)](https://github.com/xinitkey/ModernCore/releases/download/v1.5-beta/ModernCore-v1.5-beta-macOS-Wine.zip) · [v1.5-beta](https://github.com/xinitkey/ModernCore/releases/tag/v1.5-beta)**
 
 **Made by the community**
 
@@ -45,7 +45,7 @@ Built for **GTA:SA 1.0 US & SA-MP** (<!-- AUTO:version -->`ModernCore v1.5`<!-- 
 
 GTA: San Andreas is a 2004 single-threaded DirectX 9 game. On a modern PC in crowded areas or big PvP fights, your GPU sits at 10-15% usage while one CPU core chokes on 2,000 draw calls per frame, old DX9 driver emulation, and PS2-era CPU occlusion. Even if you somehow push 300+ FPS, physics, swimming, and car braking break because game logic is hardcoded to 1 frame = 1 tick.
 
-**ModernCore** is a standalone x86 `.asi` plugin (<!-- AUTO:lines -->100,213 lines<!-- /AUTO:lines --> of C++20 and HLSL) for **GTA:SA 1.0 US and SA-MP** that moves the entire game onto Direct3D 11.1, splits simulation from rendering, and moves world batching and occlusion onto the GPU.
+**ModernCore** is a standalone x86 `.asi` plugin (<!-- AUTO:lines -->104,523 lines<!-- /AUTO:lines --> of C++20 and HLSL) for **GTA:SA 1.0 US and SA-MP** that moves the entire game onto Direct3D 11.1, splits simulation from rendering, and moves world batching and occlusion onto the GPU.
 
 No texture downscaling, no deleted map objects, and **no frame generation**. Every frame at 1500-3000+ FPS is a real 3D frame rendered with live 1000 Hz mouse input and GPU-interpolated vehicles, wheels, peds, and particles.
 
@@ -115,11 +115,12 @@ Works like Minecraft or CS2:
 
 ## Install & Usage
 
-1. Download `ModernCore.zip` from [GitHub Releases](https://github.com/xKumorio/ModernCore/releases/latest). Close the game, remove any previous ModernCore ASI and extract **`ModernCore(tg @softik_inquisitor).asi`** next to `gta_sa.exe`. Keep only one copy of the plugin.
-   All official releases are built automatically on **GitHub Actions** directly from this repository with **Immutable Releases**, **SHA-256 checksums**, and **SLSA build provenance attestations** (binaries can never be swapped after publishing and can be verified with `gh attestation verify`).
-   - **Latest dev build (unreleased, from latest `main` commit):** [Direct download (`ModernCore-dev.zip`)](https://nightly.link/xKumorio/ModernCore/workflows/ci/main/ModernCore-dev.zip) or via [GitHub Actions CI](https://github.com/xKumorio/ModernCore/actions/workflows/ci.yml).
-2. Launch the game. It only creates `ModernCore.ini` and `ModernCore.log` in the game folder.
-3. Press **`F12`** in-game to open the settings overlay.
+1. Download the [Windows package](https://github.com/xinitkey/ModernCore/releases/download/v1.5-beta/ModernCore-v1.5-beta-Windows-x86.zip) or the [macOS Wine package](https://github.com/xinitkey/ModernCore/releases/download/v1.5-beta/ModernCore-v1.5-beta-macOS-Wine.zip). Each contains the same 32-bit plugin for GTA:SA 1.0 US and a platform-specific guide. [Release notes and checksums](https://github.com/xinitkey/ModernCore/releases/tag/v1.5-beta).
+   - Close the game and launcher. Move the previous ModernCore ASI outside the game folder, back up `ModernCore.ini`, and leave the original INI in place.
+   - Copy only `ModernCore(tg @softik_inquisitor).asi` next to `gta_sa.exe`. You need an ASI loader and Direct3D 11 feature level 11.0 or higher.
+   - In Sikarugir, choose Show Package Contents → `Contents/SharedSupport/prefix/drive_c`. For Arizona, the usual path on drive C is `Program Files/Arizona Games Launcher/bin/arizona`. Wine and drivers are installed separately.
+2. Start the game and check the newest session in `ModernCore.log` for `v1.5-beta` and `3f307cc`.
+3. Press **F12** or **Fn + F12** on Mac to open settings. To roll back, close the game and launcher, remove the new ASI and restore the saved files.
 
 On supported clients, change `/mc` in the **Chat command** field next to the menu hotkey. Enter the name without `/` and press Enter. ModernCore saves it as `ChatCommand` in `ModernCore.ini`.
 
@@ -136,7 +137,6 @@ On supported clients, change `/mc` in the **Chat command** field next to the men
 | `/mc fse [0 \| 1]` | Toggle Exclusive Fullscreen |
 | `/mc hud` | Toggle overlay (`F12`) |
 | `/mc lang [ru \| en]` | Switch UI/chat/INI language |
-| `/mc debug [sec] [note]` | Record debug telemetry and upload report |
 | `/mc reset` | Reset config to defaults |
 
 ### GPU pacing (`GpuPace`)
@@ -157,23 +157,14 @@ The render thread keeps only a few frames in flight by waiting on a GPU fence. T
 
 ### Telemetry and reports
 
-ModernCore sends data to the project's report server (`telemetry.3b3t.org`, port 8765, `/api/report`). The current connection is **plain HTTP, not encrypted**.
-
-Setting `Telemetry` in `[ModernCore]` (`ModernCore.ini`) controls automatic sending. The default on `main` is `Telemetry=1`.
-
-- **Automatic reports** (`Telemetry=1`): crash logs, performance (hitch) reports, and background diagnostics.
-- **Anonymous FPS and hardware ping**: about 60 seconds after gameplay starts, then every 10 minutes while the game window is focused.
-- **Manual reports** (`/mc debug`): sent whenever you run the command, even with `Telemetry=0`. They also include the description you type.
-- **Opt out**: `Telemetry=0` turns off automatic reports and pings.
-
-What a report can contain: the game and report kind, a hardware fingerprint (`system.json`), the list of loaded modules, `ModernCore.ini`, the plugin log (`ModernCore.log`), and a text diagnostic dump (`ModernCore_dump.log`) when one exists. Logs may include local file paths (such as your Windows user folder) and any note you type after `/mc debug`.
+The fork builds the plugin with report uploads disabled. Use the local `ModernCore.log` for diagnostics. Remove personal data and local paths before sharing excerpts.
 
 ## Building
 
 Needs **Visual Studio 2022** with the **x86 Win32 C++** toolset.
 
 ```bat
-build.bat           :: online build -> build\ModernCore.asi
+build.bat           :: fork build -> build\ModernCore.asi
 build.bat offline   :: offline build -> build\offline\ModernCore(tg @softik_inquisitor).asi
 ```
 
@@ -182,14 +173,14 @@ Built with `/W4 /WX /GR- /EHs-c-`.
 <!-- AUTO:tree -->
 ```text
 src/
-  core/  config, logging, boot sentinel, auto-degrade (L0-L5), SA-MP hooks, profiler  (83 files, 17,636 lines)
-  gfx/  D3D9Bridge, D3D11.1 executor, shader transpiler, Mega-Draw, Hi-Z, HBAO, HUD cache  (135 files, 50,106 lines)
+  core/  config, logging, boot sentinel, auto-degrade (L0-L5), SA-MP hooks, profiler  (91 files, 18,071 lines)
+  gfx/  D3D9Bridge, D3D11.1 executor, shader transpiler, Mega-Draw, Hi-Z, HBAO, HUD cache  (146 files, 50,980 lines)
   input/  1000 Hz RawInput thread, camera orbit & aim transition math  (9 files, 2,875 lines)
-  retained/  RenderWare leaf capture (buildings, cars, skinned peds, Im3D, World2D anchors)  (41 files, 13,630 lines)
-  sim/  decoupled loop, subtick engine, SSE2 math, O(1) model hash, CPU optimizations  (44 files, 11,354 lines)
-  ui/  in-game F12 menu & D3D11 telemetry HUD  (10 files, 3,942 lines)
-  Total: 323 files, 100,213 lines
-  Tests: 276
+  retained/  RenderWare leaf capture (buildings, cars, skinned peds, Im3D, World2D anchors)  (41 files, 13,695 lines)
+  sim/  decoupled loop, subtick engine, SSE2 math, O(1) model hash, CPU optimizations  (76 files, 14,163 lines)
+  ui/  in-game F12 menu & D3D11 telemetry HUD  (10 files, 4,001 lines)
+  Total: 374 files, 104,523 lines
+  Tests: 295
 ```
 <!-- /AUTO:tree -->
 
@@ -207,12 +198,10 @@ No. World physics stay at 30-100 Hz while rendering runs uncapped, so swimming, 
 No. Zero AI interpolation, zero blur, zero added mouse lag. Every frame is freshly rasterized in 3D on Direct3D 11.1.
 
 **Can you get banned for this?**  
-No. No speedhack, no aimbot, no animation speedup. Character movement and physics stay vanilla. Built by Softik Inquisitor (creator of [`@sampAntistealerBot`](https://t.me/sampAntistealerBot)).
+Check the rules of your server before installing. Each server decides which plugins are allowed.
 
 **Found a bug or crash?**  
-Run `/mc debug 30` in-game and drop the report number or `ModernCore.log` in our [Discord server](https://discord.gg/a9tQ66UfpX).
-If the game closes before you can run the command, set `StartupDiagnostics=1` and `LogEnabled=1` under `[ModernCore]` in `ModernCore.ini`. Reproduce the problem and save `ModernCore.log` before restarting.
-For hitches and other hard cases, turn on `/mc log`, reproduce the problem, turn it off with `/mc log 0`, and send `ModernCore.log`. It appends every tick, frame, resource and window event to `ModernCore.log`; chat and typed keys are left out. Turn it on only while hunting a bug.
+Include the plugin version, platform and steps to reproduce. Run `/mc log`, reproduce the problem and stop logging with `/mc log 0`. Save the relevant part of `ModernCore.log` before restarting.
 
 > [!TIP]
 > **A bug report answers more than it used to.** In nightly builds from 25.12.2026 the log carries the numbers that used to need a debugger: a refused hook ends with `- disabled: <feature>` (which ModernCore feature another plugin's hook took down); `SLOW_READBACK` lines end with `phasesUs=`, eight values in microseconds (enqueue / queue / pre-exec / exec / prepare / copy / map / finish), so an 18 ms readback shows whether it was waiting or copying. The split is measured only during `/mc debug rage`; otherwise it reads `phasesUs=n/a`. `SIM_GPU_IO` lines carry `burstTop=` / `burstKinds=` when a frame spike or long gap is logged (whether a load-screen burst is 2041 copies of one texture or 2041 different ones); `FRAME` lines carry `paceDepth=` / `gpuBound=` while full logging (`/mc log`) is on.
