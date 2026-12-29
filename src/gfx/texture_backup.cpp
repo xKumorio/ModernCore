@@ -304,6 +304,16 @@ bool SafeCopyToView(void *dst, const void *src, size_t bytes) noexcept
 	}
 }
 
+bool SafeZeroView(void *dst, size_t bytes) noexcept
+{
+	__try {
+		memset(dst, 0, bytes);
+		return true;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
+}
+
 bool StoreTextureBackupImpl(TextureBackup &backup, const std::atomic<uint32_t> *gen, uint32_t expectedGen,
                             const void *data, size_t bytes, TextureBackupKind kind)
 {
@@ -418,15 +428,23 @@ bool PatchTextureBackup(TextureBackup &backup, uint32_t totalSize, uint32_t offs
 			uint8_t *view = MapChunkLocked(target.chunk, transientView);
 			if (view) {
 				uint8_t *dst = view + target.offset;
+				bool copied = true;
 				if (!reuse) {
-					if (offset > 0u) memset(dst, 0, offset);
-					if (offset + bytes < totalSize) memset(dst + offset + bytes, 0, totalSize - offset - bytes);
+					if (offset > 0u) copied = SafeZeroView(dst, offset);
+					if (copied && offset + bytes < totalSize)
+						copied = SafeZeroView(dst + offset + bytes, totalSize - offset - bytes);
 				}
-				memcpy(dst + offset, data, bytes);
-				backup.offset   = target.offset;
-				backup.capacity = target.capacity;
-				backup.size     = totalSize;
-				std::atomic_ref<uint32_t>(backup.chunk).store(target.chunk, std::memory_order_seq_cst);
+				if (copied) copied = SafeCopyToView(dst + offset, data, bytes);
+				if (copied) {
+					backup.offset   = target.offset;
+					backup.capacity = target.capacity;
+					backup.size     = totalSize;
+					std::atomic_ref<uint32_t>(backup.chunk).store(target.chunk, std::memory_order_seq_cst);
+				} else {
+					if (reuse) FreeLocked(backup);
+					else FreeLocked(target);
+					ok = false;
+				}
 			} else {
 				if (!reuse) FreeLocked(target);
 				ok = false;
@@ -466,10 +484,8 @@ bool LoadTextureBackup(const TextureBackup &backup, void *out, size_t bytes)
 	bool ok = false;
 	WithSrwExclusiveSeh(&g_lock, [&] {
 		const uint8_t *view = backup.Valid() && backup.size == bytes ? MapChunkLocked(backup.chunk, transientView) : nullptr;
-		if (view) {
-			memcpy(out, view + backup.offset, bytes);
-			ok = true;
-		}
+		if (view)
+			ok = SafeCopyToView(out, view + backup.offset, bytes);
 	});
 	if (transientView) UnmapViewOfFile(transientView);
 	return ok;

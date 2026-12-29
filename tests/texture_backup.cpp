@@ -257,6 +257,23 @@ void TestStorage()
 	Check(!PatchTextureBackup(patched, 12288u, 12000u, partA.data(), 1024u), "out-of-bounds patch is refused");
 	FreeTextureBackup(patched);
 
+	// Fault containment: inaccessible source/dest pages must fail cleanly without crashing or leaking blocks (#567423).
+	if (void *badPage = VirtualAlloc(nullptr, 4096u, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS)) {
+		TextureBackup faultB;
+		Check(!StoreTextureBackup(faultB, badPage, 4096u) && !faultB.Valid(),
+		      "StoreTextureBackup contains unreadable source faults");
+		Check(!PatchTextureBackup(faultB, 4096u, 0u, badPage, 4096u) && !faultB.Valid(),
+		      "PatchTextureBackup contains unreadable source faults");
+		Check(StoreTextureBackup(faultB, partA.data(), partA.size()) && faultB.Valid(),
+		      "valid store succeeds after contained fault");
+		Check(!LoadTextureBackup(faultB, badPage, partA.size()),
+		      "LoadTextureBackup contains unwritable destination faults");
+		Check(!PatchTextureBackup(faultB, static_cast<uint32_t>(partA.size()), 0u, badPage, partA.size()) && !faultB.Valid(),
+		      "PatchTextureBackup drops reused backup cleanly on source fault");
+		FreeTextureBackup(faultB);
+		VirtualFree(badPage, 0u, MEM_RELEASE);
+	}
+
 	// Policy checks: RAM-scaled cap, dedicated buffer reserve, and 4-step sub-octave size classes.
 	constexpr uint64_t kGiB = 1024ull * 1024ull * 1024ull;
 	Check(ComputeTextureBackupMaxChunks(4u * kGiB, 8u * kGiB) == 192u, "4 GB RAM stays at 768 MB floor");
