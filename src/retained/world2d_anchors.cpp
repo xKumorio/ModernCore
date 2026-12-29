@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "world2d_anchors.h"
+#include "world2d_anchor_filter.h"
 #include "leaf_capture.h"
 #include "local_live_pose.h"
 #include "../core/gta_addrs.h"
@@ -223,7 +224,7 @@ void World2DAnchorCollector::RecordCalcScreenAnchor(float wx, float wy, float wz
 	// Drop wildly offscreen projections (e.g. near-plane explosions scr=(65924, 1631)) before consuming anchor slots.
 	const float maxW = (m_lastVpW > 0u) ? static_cast<float>(m_lastVpW) : 4096.0f;
 	const float maxH = (m_lastVpH > 0u) ? static_cast<float>(m_lastVpH) : 4096.0f;
-	if (sx < -maxW || sx > 2.0f * maxW || sy < -maxH || sy > 2.0f * maxH)
+	if (!IsCalcScreenAnchorInBounds(sx, sy, maxW, maxH))
 		return;
 	if (const uint16_t nearIdx1 = FindNearScreenGrid(m_calcScreenGrid, m_calcAnchors, sx, sy)) {
 		auto &existing = m_calcAnchors[nearIdx1 - 1u];
@@ -234,7 +235,7 @@ void World2DAnchorCollector::RecordCalcScreenAnchor(float wx, float wy, float wz
 		}
 		return;
 	}
-	if (m_calcAnchors.size() >= mc::gfx::kMaxWorld2DAnchors)
+	if (!ShouldAcceptCalcScreenAnchor(sx, sy, depthZ, maxW, maxH, m_calcAnchors.size(), mc::gfx::kMaxWorld2DAnchors))
 		return;
 	RawCalcAnchor r{};
 	r.worldPos[0]  = wx;
@@ -401,8 +402,7 @@ void World2DAnchorCollector::FinalizeAndSubmit(mc::gfx::ProxyD3D11Device9 *dev,
 	for (const auto &c : m_calcAnchors) {
 		if (m_outAnchors.size() >= mc::gfx::kMaxWorld2DAnchors)
 			break;
-		if (c.screenPos[0] < -fVpW || c.screenPos[0] > 2.0f * fVpW ||
-		    c.screenPos[1] < -fVpH || c.screenPos[1] > 2.0f * fVpH)
+		if (!IsCalcScreenAnchorInBounds(c.screenPos[0], c.screenPos[1], fVpW, fVpH))
 			continue;
 		if (IsNearOutScreenGrid(c.screenPos[0], c.screenPos[1]))
 			continue;
