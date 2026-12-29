@@ -120,7 +120,20 @@ int run(bool ru) {
 	return 0;
 }
 }
+static HRESULT CALLBACK closeTestDialog(HWND window,UINT event,WPARAM,LPARAM,LONG_PTR) {
+	if (event==TDN_CREATED) PostMessageW(window,TDM_CLICK_BUTTON,IDOK,0);
+	return S_OK;
+}
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,LPWSTR args,int) {
+	if (wcscmp(args,L"--test-dialog")==0) {
+		TASKDIALOGCONFIG config{};
+		config.cbSize=sizeof(config);
+		config.pszMainInstruction=L"ModernCore Setup";
+		config.dwCommonButtons=TDCBF_OK_BUTTON;
+		config.pfCallback=closeTestDialog;
+		int button=0;
+		return SUCCEEDED(TaskDialogIndirect(&config,&button,nullptr,nullptr)) && button==IDOK ? 0 : 1;
+	}
 	if (wcscmp(args,L"--verify")==0) {
 		try { setup::validate(payload()); return 0; } catch (...) { return 1; }
 	}

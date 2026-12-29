@@ -40,8 +40,13 @@ def windows():
     run("rc", "/nologo", "/fo", "setup.res", SRC / "setup.rc")
     exe = OUT / (NAME + "Windows-x86.exe")
     run(*flags, SRC / "windows.cpp", "setup.res", "/Fe:" + exe.name, "/link",
-        "/SUBSYSTEM:WINDOWS", "ole32.lib", "shell32.lib", "uuid.lib", "user32.lib")
+        "/SUBSYSTEM:WINDOWS", "/MANIFEST:EMBED", "ole32.lib", "shell32.lib", "uuid.lib", "user32.lib")
+    run("mt", "-nologo", "-inputresource:" + exe.name + ";#1", "-out:setup.manifest")
+    if b"Microsoft.Windows.Common-Controls" not in (OUT / "setup.manifest").read_bytes():
+        raise ValueError("Missing Common Controls v6 dependency")
     run(exe, "--verify")
+    subprocess.run([exe, "--test-dialog"], cwd=OUT, check=True, timeout=20)
+    print("PASS: embedded manifest and Windows task dialog")
     return exe
 
 
