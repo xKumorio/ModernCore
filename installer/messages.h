@@ -6,6 +6,12 @@ namespace setup {
 constexpr auto title="ModernCore 1.5 beta";
 inline const char* message(Error error,bool ru) {
 	switch (error) {
+	case Error::limit:
+		return ru ? "Слишком много папок. Выберите папку ближе к игре." : "Search limit reached. Choose a folder closer to the game.";
+	case Error::invalidBackup:
+		return ru ? "Копия повреждена или не подходит для этой игры." : "The backup is damaged or does not match this game.";
+	case Error::changed:
+		return ru ? "Файлы игры изменились. Повторите поиск." : "Game files changed. Search again.";
 	case Error::missing:
 		return ru ? "Выберите папку с gta_sa.exe или с amazing.exe и файлом azmp.dll либо aggmain.asi."
 			: "Choose the folder containing gta_sa.exe or amazing.exe with azmp.dll or aggmain.asi.";
@@ -36,6 +42,8 @@ inline const char* message(Error error,bool ru) {
 	}
 }
 inline const char* message(Status status,bool ru) {
+	if (status==Status::removed) return ru ? "ModernCore удалён. Настройки сохранены." : "ModernCore removed. Settings preserved.";
+	if (status==Status::restored) return ru ? "Версия из резервной копии восстановлена." : "Backup restored.";
 	if (status==Status::current) return ru ? "Эта версия уже установлена." : "This version is already installed.";
 	if (status==Status::updated) return ru ? "ModernCore обновлён." : "ModernCore updated.";
 	return ru ? "ModernCore установлен." : "ModernCore installed.";
