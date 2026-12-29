@@ -16,6 +16,7 @@
 #include "gfx/d3d11_device9.h"
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <utility>
 #include <vector>
 
@@ -239,6 +240,23 @@ void CheckStateBlocks(Device *dev)
 	recorded->Release();
 	all->Release();
 }
+
+void CheckGetterStartOverflow(Device *dev)
+{
+	const int values[8] = { 11, 12, 13, 14, 21, 22, 23, 24 };
+	Check(dev->SetVertexShaderConstantI(0, values, 2) == D3D_OK, "set vertex integers for overflow read");
+	Check(dev->SetPixelShaderConstantI(0, values, 2) == D3D_OK, "set pixel integers for overflow read");
+	for (const bool pixel : { false, true }) {
+		int got[8];
+		memset(got, 0x5A, sizeof(got));
+		const HRESULT hr = pixel ? dev->GetPixelShaderConstantI(UINT32_MAX, got, 2)
+		                         : dev->GetVertexShaderConstantI(UINT32_MAX, got, 2);
+		Check(hr == D3D_OK, "the established getter HRESULT is unchanged");
+		for (const int value : got)
+			Check(value == 0, pixel ? "pixel getter start does not wrap into register zero"
+			                        : "vertex getter start does not wrap into register zero");
+	}
+}
 }
 
 int main()
@@ -332,6 +350,7 @@ int main()
 	if (boundPs) boundPs->Release();
 
 	CheckStateBlocks(dev);
+	CheckGetterStartOverflow(dev);
 
 	exec->Shutdown();
 	delete exec;

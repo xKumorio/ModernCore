@@ -2,6 +2,7 @@
 #pragma once
 
 #include "d3d9_clip_plane.h"
+#include "d3d9_shader_const_i.h"
 #include "raster_status.h"
 #include "../core/debug_cpu_profiler.h"
 #include "../core/debug_skin.h"
@@ -204,10 +205,7 @@ public:
 	HRESULT STDMETHODCALLTYPE GetVertexShaderConstantI(UINT start, int *data, UINT count) override
 	{
 		if (!data) return D3DERR_INVALIDCALL;
-		for (UINT i = 0u; i < count; ++i) {
-			if (start + i < 16u) memcpy(&data[i * 4u], &m_vsConstI[(start + i) * 4u], 16u);
-			else memset(&data[i * 4u], 0, 16u);
-		}
+		CopyShaderConstI(m_vsConstI, data, start, count);
 		return D3D_OK;
 	}
 	HRESULT STDMETHODCALLTYPE SetVertexShaderConstantB(UINT start, CONST BOOL *data, UINT count) override;
@@ -231,10 +229,7 @@ public:
 	HRESULT STDMETHODCALLTYPE GetPixelShaderConstantI(UINT start, int *data, UINT count) override
 	{
 		if (!data) return D3DERR_INVALIDCALL;
-		for (UINT i = 0u; i < count; ++i) {
-			if (start + i < 16u) memcpy(&data[i * 4u], &m_psConstI[(start + i) * 4u], 16u);
-			else memset(&data[i * 4u], 0, 16u);
-		}
+		CopyShaderConstI(m_psConstI, data, start, count);
 		return D3D_OK;
 	}
 	HRESULT STDMETHODCALLTYPE SetPixelShaderConstantB(UINT start, CONST BOOL *data, UINT count) override;
