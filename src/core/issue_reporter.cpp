@@ -80,14 +80,19 @@ void SetPendingChat(const char *msg)
 std::string Ansi1251ToUtf8(const char *s)
 {
 	if (!s || !s[0]) return {};
-	const int wlen = MultiByteToWideChar(1251, 0, s, -1, nullptr, 0);
-	if (wlen <= 1) return std::string(s);
-	std::wstring ws(static_cast<size_t>(wlen - 1), L'\0');
-	MultiByteToWideChar(1251, 0, s, -1, &ws[0], wlen);
-	const int ulen = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
-	if (ulen <= 1) return std::string(s);
-	std::string out(static_cast<size_t>(ulen - 1), '\0');
-	WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, &out[0], ulen, nullptr, nullptr);
+	// Count the bytes once and use that count in every call below, so no call is asked to write a
+	// terminating null into a buffer that was sized without one. With cch/cb = -1 both APIs do write
+	// the null, which is where the previous version wrote one unit past the string.
+	const int bytes = static_cast<int>(strlen(s));
+	const int wlen = MultiByteToWideChar(1251, 0, s, bytes, nullptr, 0);
+	if (wlen <= 0) return std::string(s);
+	std::wstring ws(static_cast<size_t>(wlen), L'\0');
+	if (MultiByteToWideChar(1251, 0, s, bytes, ws.data(), wlen) != wlen) return std::string(s);
+	const int ulen = WideCharToMultiByte(CP_UTF8, 0, ws.data(), wlen, nullptr, 0, nullptr, nullptr);
+	if (ulen <= 0) return std::string(s);
+	std::string out(static_cast<size_t>(ulen), '\0');
+	if (WideCharToMultiByte(CP_UTF8, 0, ws.data(), wlen, out.data(), ulen, nullptr, nullptr) != ulen)
+		return std::string(s);
 	return out;
 }
 
