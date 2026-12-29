@@ -41,12 +41,33 @@ int main()
 	ok &= ResolveEffectivePedHz(500u, true,  false, false) == 100u;
 	ok &= ResolveEffectivePedHz(500u, false, true,  false) == 100u;
 	ok &= ResolveEffectivePedHz(500u, false, false, false) == 500u;
-	// #490: Never hard-lock Render FPS to 60 when CameraInterp=0 (no GPU Replay); only cap SimHz when Replay is active (#314).
-	ok &= !ShouldCapSniperSimHz(100u, 0u, false, true);
-	ok &=  ShouldCapSniperSimHz(100u, 0u, true,  true);
-	ok &= !ShouldCapSniperSimHz(60u,  0u, true,  true);
-	ok &= !ShouldCapSniperSimHz(100u, 2u, true,  true);
-	ok &= !ShouldCapSniperSimHz(100u, 0u, true,  false);
+	auto expect = [&](bool condition, const char *what) {
+		if (!condition) { std::printf("FAIL: %s\n", what); ok = false; }
+	};
+	// #490: cap SimHz only when GPU Replay is actually active, not merely when CameraInterp=1.
+	expect(!ShouldCapSniperSimHz(100u, 0u, 100u, 120u, false, true), "CameraInterp=0 remains uncapped");
+	expect(ShouldCapSniperSimHz(100u, 0u, 100u, 120u, true, true), "Replay headroom keeps the sniper cap");
+	expect(ShouldCapSniperSimHz(100u, 0u, 100u, 0u, true, true), "uncapped Replay keeps the sniper cap");
+	expect(!ShouldCapSniperSimHz(100u, 0u, 100u, 100u, true, true), "Cap == SimHz is lockstep, not Replay");
+	expect(!ShouldCapSniperSimHz(100u, 0u, 100u, 60u, true, true), "Cap < SimHz is lockstep, not Replay");
+	expect(!ShouldCapSniperSimHz(100u, 0u, 0u, 120u, true, true), "SimHz=0 is 1:1 true FPS");
+	expect(!ShouldCapSniperSimHz(60u, 0u, 100u, 120u, true, true), "60 Hz needs no additional cap");
+	expect(!ShouldCapSniperSimHz(100u, 2u, 100u, 120u, true, true), "integer present stride remains excluded");
+	expect(!ShouldCapSniperSimHz(100u, 0u, 100u, 120u, true, false), "no sniper means no cap");
+
+	// Exercise the same ResolveEffectiveSimHz -> ComputeSimPacing -> sniper gate sequence as PaceBeforeTimerUpdate.
+	auto capFor = [](uint32_t simHz, uint32_t capFps, bool cameraInterp, bool hasAmazing) {
+		const uint32_t effCfg = mc::ResolveEffectiveSimHz(simHz, capFps, cameraInterp, hasAmazing);
+		uint32_t hz = 0u, stride = 0u;
+		mc::ComputeSimPacing(effCfg, capFps, hz, stride);
+		return ShouldCapSniperSimHz(hz, stride, simHz, capFps, cameraInterp, true);
+	};
+	expect(!capFor(100u, 120u, false, true), "original Amazing #490 remains uncapped");
+	expect(!capFor(100u, 100u, true, false), "CameraInterp=1 with Cap == SimHz remains uncapped");
+	expect(!capFor(100u, 60u, true, false), "CameraInterp=1 with Cap < SimHz remains uncapped");
+	expect(capFor(100u, 120u, true, false), "real Replay headroom retains the #314 cap");
+	expect(capFor(100u, 0u, true, false), "uncapped Render retains the #314 cap");
+	expect(!capFor(100u, 30u, true, false), "integer present stride remains excluded end-to-end");
 	// #243: Amazing Online preserves SimHz cap when CameraInterp=0; non-Amazing stays 1:1 when cap >= simHz.
 	ok &= mc::ResolveEffectiveSimHz(100u, 240u, false, true) == 100u;
 	ok &= mc::ResolveEffectiveSimHz(100u, 240u, false, false) == 0u;
