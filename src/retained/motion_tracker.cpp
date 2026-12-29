@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "motion_tracker.h"
+#include "local_attach_soft_lock.h"
 #include "rw_quat_math.h"
 #include "local_live_pose.h"
 #include "veh_occupant_policy.h"
@@ -379,7 +380,7 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 	const bool isAnyVeh       = isLocalVeh || isLocalTrailer || PedAttachLock::IsInVehicleRender() ||
 	                            (rootE && (rootE->vehicleRootFrame == frameId || rootE->vehicleRootFrame + 1u == frameId));
 	const bool isLocalAim     = m_localAiming && (isLocalPed || isLocalWeapon);
-	const bool forceLocalSlot = isLocalAim || isLocalPed || isLocalWeapon || isLocalVeh || isLocalTrailer || isVehOcc || (!isAnyVeh && e->attachedBoneIdx >= 0);
+	const bool forceLocalSlot = isLocalAim || isLocalPed || isLocalWeapon || isLocalVeh || isLocalTrailer || isVehOcc || (!isAnyVeh && (e->attachedBoneIdx >= 0 || e->softAttachLocal));
 
 	float m12[12]{};
 	if (precomputedLtm) {
@@ -453,7 +454,7 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 	const bool hasPrevBones = hasCurrBones && (m_prevLocalBonesFrame + 1u == frameId && m_prevLocalBoneCnt == m_localBoneCnt);
 	const bool hasPreBones  = (m_preRenderBonesFrame == frameId && m_preRenderBoneCnt > 0u);
 	const bool hasPrevPreBones = hasPreBones && (m_prevPreRenderBonesFrame + 1u == frameId && m_prevPreRenderBoneCnt == m_preRenderBoneCnt);
-	if (isAnyVeh) { e->attachedBoneIdx = -1; e->attachedPedKey = 0u; e->attachedRemoteBoneIdx = -1; }
+	if (isAnyVeh) { e->attachedBoneIdx = -1; e->softAttachLocal = false; e->attachedPedKey = 0u; e->attachedRemoteBoneIdx = -1; }
 	if (isLocalWeapon && !reusedKey && hasCurrBones && m_localRHandIdx >= 0 && static_cast<uint32_t>(m_localRHandIdx) < m_localBoneCnt) {
 		boundBone = m_localRHandIdx;
 		matchedCurrBones = m_localBones; matchedPrevBones = m_prevLocalBones; matchedHasPrevBones = hasPrevBones;
@@ -521,23 +522,21 @@ uint32_t MotionTracker::TrackFrame(rw::RwFrame *targetFr, uint64_t frameId, floa
 		if (boundBone < 0 && e->lastFrame + 1u == frameId && e->flipped == flipped) {
 			const bool got = (hasPrevBones && acquireBoneSet(m_localBones, m_localBoneCnt, m_prevLocalBones)) ||
 			                 (hasPrevPreBones && acquireBoneSet(m_preRenderBones, m_preRenderBoneCnt, m_prevPreRenderBones));
-			if (!got && hasPrevBones && m_localVehRoot == nullptr) {
-				const float rdx = currPos[0] - m_localBones[0].pos[0], rdy = currPos[1] - m_localBones[0].pos[1], rdz = currPos[2] - m_localBones[0].pos[2];
-				if (rdx * rdx + rdy * rdy + rdz * rdz < 2.25f) {
-					// Soft root-lock fallback for animated/bobbing/spinning local ped accessories (reject stationary rotating pickups!).
-					const float bdx = m_localBones[0].pos[0] - m_prevLocalBones[0].pos[0];
-					const float bdy = m_localBones[0].pos[1] - m_prevLocalBones[0].pos[1];
-					const float bdz = m_localBones[0].pos[2] - m_prevLocalBones[0].pos[2];
-					const float odx = currPos[0] - e->pos[0], ody = currPos[1] - e->pos[1], odz = currPos[2] - e->pos[2];
-					const float bd2 = bdx * bdx + bdy * bdy + bdz * bdz, od2 = odx * odx + ody * ody + odz * odz;
-					const float ex = odx - bdx, ey = ody - bdy, ez = odz - bdz;
-					const float dotOB = odx * bdx + ody * bdy + odz * bdz;
-					if (od2 > 2.5e-5f && bd2 > 2.5e-5f && dotOB > 0.5f * bd2 && (ex * ex + ey * ey + ez * ez) < (std::min)(0.0225f, 0.25f * bd2)) {
-						boundBone = 0;
-						matchedCurrBones = m_localBones; matchedPrevBones = m_prevLocalBones; matchedHasPrevBones = true;
-					}
-				}
+			if (got) {
+				e->softAttachLocal = false;
+			} else if (hasPrevBones && m_localVehRoot == nullptr &&
+			           MatchSoftLocalRootAttach(currPos, e->pos, m_localBones[0].pos, m_localBones[0].quat,
+			                                    m_prevLocalBones[0].pos, m_prevLocalBones[0].quat, e->softAttachLocal)) {
+				e->softAttachLocal = true;
+				boundBone = 0;
+				matchedCurrBones = m_localBones; matchedPrevBones = m_prevLocalBones; matchedHasPrevBones = true;
+			} else {
+				e->softAttachLocal = false;
 			}
+		} else if (boundBone >= 0) {
+			e->softAttachLocal = false;
+		} else {
+			e->softAttachLocal = false;
 		}
 	}
 	const bool isLocalAttach = (boundBone >= 0);

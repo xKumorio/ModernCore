@@ -95,6 +95,7 @@ private:
 		float     rawBackQuat[4]  = { 0.0f, 0.0f, 0.0f, 1.0f };
 		bool      hasPrevDelta    = false;
 		bool      wheelDelegated  = false;
+		bool      softAttachLocal = false;
 		uintptr_t delegatedKey          = 0;
 		uintptr_t attachedPedKey        = 0;
 		uint64_t  vehicleRootFrame      = 0;
