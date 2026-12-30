@@ -50,7 +50,10 @@ bool ProxyD3D11Device9::OnSetRenderTargetOffscreen(D11Surface9 *newRt)
 			return false;
 		}
 		if (haz) {
-			AbortOffscreenIsoToMain();
+			// Commands already recorded in m_offscreenCmd passed hazard checks against m_savedMainCmd,
+			// so they commute cleanly before m_savedMainCmd; exit isolation instead of flushing main
+			// and blocking Replay when switching from a clean RT to an RT marked noOffscreenIso (#512).
+			ExitOffscreenIso();
 			return true;
 		}
 		return false;
@@ -102,16 +105,18 @@ void ProxyD3D11Device9::AbortOffscreenIsoToMain()
 	m_savedMainCmd = nullptr;
 	FlushRetainedIfPending();
 	if (m_curCmd && m_curCmd->CmdBytes() > 0u && m_curSlot >= 0) {
+		const bool canPreserve = !m_mainColorDirtyThisFrame && !m_emittedRetainedThisFrame;
 		if (m_presenter.CanSubmitSync()) {
 			SyncHeldDeviceRefs();
 			m_presenter.BeginSubmitSlotWithSync(
 				m_curSlot, m_mainColor ? m_mainColor->Rtv() : nullptr, &m_deferQueue,
-				m_frameId.load(std::memory_order_relaxed), false,
+				m_frameId.load(std::memory_order_relaxed), canPreserve,
 				[](void *, ID3D11Device *, ID3D11DeviceContext *) {}, nullptr);
 			m_curCmd = &m_presenter.AcquireWriteSlot(m_curSlot);
-			m_replayBlocks.current |= ReplayBlockTrace::OffscreenConflict;
+			if (!canPreserve)
+				m_replayBlocks.current |= ReplayBlockTrace::OffscreenConflict;
 			m_presenter.WaitSyncDone();
-		} else {
+		} else if (!canPreserve) {
 			m_replayBlocks.current |= ReplayBlockTrace::OffscreenConflict;
 		}
 	}
@@ -173,12 +178,14 @@ bool ProxyD3D11Device9::CheckOffscreenStretchRect(D11Surface9 *src, D11Surface9 
 		outCmd = &Cmd();
 		return false;
 	}
-	if (!m_savedMainCmd && m_offscreenDirty && src && src->m_offCmdWriteFrame == fid && dst != m_mainColor) {
+	const bool dstMainTouched = dst && (dst->m_mainCmdWriteFrame == fid ||
+	                                    (dst->OwnerTex() && (dst->OwnerTex()->m_mainCmdWriteFrame == fid ||
+	                                                         dst->OwnerTex()->m_mainCmdReadFrame == fid)));
+	if (!m_savedMainCmd && m_offscreenDirty && src && src->m_offCmdWriteFrame == fid &&
+	    dst && dst != m_mainColor && !dstMainTouched) {
 		if (src->HasInflightUploads()) m_offscreenNeedsStaticDrain = true;
-		if (dst) {
-			dst->MarkGpuWritten();
-			dst->m_offCmdWriteFrame = fid;
-		}
+		dst->MarkGpuWritten();
+		dst->m_offCmdWriteFrame = fid;
 		outCmd = &m_offscreenCmd;
 		return true;
 	}

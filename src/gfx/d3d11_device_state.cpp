@@ -372,7 +372,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetDepthStencilSurface(IDirect3DSur
 	m_curDS = s;
 	m_effectiveDS = ResolveEffectiveDsv();
 	if (m_savedMainCmd && MainDepthHazard(CurrentFrameId())) {
-		AbortOffscreenIsoToMain();
+		// Prior isolated draws used the previous clean depth surface and still commute before main;
+		// exit isolation cleanly so subsequent draws using the dirty main depth record in main (#512).
+		ExitOffscreenIso();
 		return D3D_OK;
 	}
 	EmitTargets();

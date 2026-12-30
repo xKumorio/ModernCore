@@ -47,7 +47,10 @@ struct Dirty     { inline static bool ProxyD3D11Device9::*value{}; };
 struct Off       { inline static FrameCmdBuffer ProxyD3D11Device9::*value{}; };
 struct OffDirty  { inline static bool ProxyD3D11Device9::*value{}; };
 struct NeedDrain { inline static bool ProxyD3D11Device9::*value{}; };
+struct CurSlot   { inline static int ProxyD3D11Device9::*value{}; };
+struct ReplayBlk { inline static ReplayBlockTrace ProxyD3D11Device9::*value{}; };
 struct CheckDraw { inline static void (ProxyD3D11Device9::*value)(bool, bool){}; };
+struct SyncHeld  { inline static void (ProxyD3D11Device9::*value)(){}; };
 template struct Access<Cur,       &ProxyD3D11Device9::m_curCmd>;
 template struct Access<MainColor, &ProxyD3D11Device9::m_mainColor>;
 template struct Access<CurRT,     &ProxyD3D11Device9::m_curRT>;
@@ -57,7 +60,10 @@ template struct Access<Dirty,     &ProxyD3D11Device9::m_mainColorDirtyThisFrame>
 template struct Access<Off,       &ProxyD3D11Device9::m_offscreenCmd>;
 template struct Access<OffDirty,  &ProxyD3D11Device9::m_offscreenDirty>;
 template struct Access<NeedDrain, &ProxyD3D11Device9::m_offscreenNeedsStaticDrain>;
+template struct Access<CurSlot,   &ProxyD3D11Device9::m_curSlot>;
+template struct Access<ReplayBlk, &ProxyD3D11Device9::m_replayBlocks>;
 template struct Access<CheckDraw, &ProxyD3D11Device9::CheckOffscreenDrawHazard>;
+template struct Access<SyncHeld,  &ProxyD3D11Device9::SyncHeldDeviceRefs>;
 
 int g_failures = 0;
 void Check(bool ok, const char *what)
@@ -130,7 +136,66 @@ int main()
 		lvl0->Release();
 	}
 
+	// Regression #512 (report #604157): switching inside offscreen isolation from a clean RT (rt)
+	// directly to another offscreen RT already marked m_noOffscreenIso (e.g. shadow/blur RT pool)
+	// must exit isolation cleanly without flushing main or setting ReplayBlockTrace::OffscreenConflict.
+	IDirect3DSurface9 *rtNoIso = nullptr;
+	IDirect3DSurface9 *dirtyDs = nullptr;
+	Check(SUCCEEDED(dev->CreateRenderTarget(256, 256, D3DFMT_X8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &rtNoIso, nullptr)) &&
+	      SUCCEEDED(dev->CreateDepthStencilSurface(512, 512, D3DFMT_D24S8, D3DMULTISAMPLE_NONE, 0, FALSE, &dirtyDs, nullptr)),
+	      "create 256x256 secondary offscreen RT and matching 512x512 depth surface");
+	auto *rtSurf = static_cast<D11Surface9 *>(rt);
+	auto *rtNoIsoSurf = static_cast<D11Surface9 *>(rtNoIso);
+	auto *dirtyDsSurf = static_cast<D11Surface9 *>(dirtyDs);
+	rtNoIsoSurf->m_noOffscreenIso = true;
+	dev->*CurSlot::value = 0;
+	(dev->*ReplayBlk::value).current = 0u;
+
+	dev->SetRenderTarget(0, rt);
+	Check(dev->*Cur::value != main, "rt enters offscreen isolation cleanly");
+	Check(SUCCEEDED(dev->Clear(0, nullptr, D3DCLEAR_TARGET, 0xFF223344u, 1.0f, 0u)), "Clear on rt succeeds");
+	dev->SetRenderTarget(0, rtNoIso);
+	Check(dev->*Cur::value == main && (dev->*OffDirty::value),
+	      "switching from isolated rt to noOffscreenIso rtNoIso exits isolation cleanly");
+	Check((dev->*ReplayBlk::value).current == 0u && !rtSurf->m_noOffscreenIso,
+	      "switching to noOffscreenIso RT does not set OffscreenConflict or taint clean rt");
+	dev->SetRenderTarget(0, mainRt);
+
+	// Binding a main-dirty depth surface while isolated must also exit cleanly without blocking Replay.
+	dirtyDsSurf->m_mainCmdWriteFrame = fid;
+	dev->SetRenderTarget(0, rt);
+	Check(dev->*Cur::value != main, "rt re-enters offscreen isolation cleanly");
+	dev->SetDepthStencilSurface(dirtyDs);
+	Check(dev->*Cur::value == main && (dev->*ReplayBlk::value).current == 0u,
+	      "binding dirty depth surface exits isolation cleanly without setting OffscreenConflict");
+	dev->SetDepthStencilSurface(nullptr);
+	dev->SetRenderTarget(0, mainRt);
+
+	// Even when a real draw-time hazard calls AbortOffscreenIsoToMain() before mainColor/Retained is dirty,
+	// Replay must still be preserved; only mid-scene aborts (m_mainColorDirtyThisFrame==true) set OffscreenConflict.
+	tex9->m_mainCmdWriteFrame = fid;
+	dev->*Dirty::value = false;
+	dev->SetRenderTarget(0, rt);
+	dev->SetTexture(0, tex);
+	(dev->*CheckDraw::value)(false, false);
+	Check(dev->*Cur::value == main && (dev->*ReplayBlk::value).current == 0u,
+	      "frame-start AbortOffscreenIsoToMain preserves Replay when mainColor is clean");
+	rtSurf->m_noOffscreenIso = false;
+	dev->SetRenderTarget(0, mainRt);
+
+	dev->*Dirty::value = true;
+	dev->SetRenderTarget(0, rt);
+	dev->SetTexture(0, tex);
+	(dev->*CheckDraw::value)(false, false);
+	Check(dev->*Cur::value == main &&
+	      ((dev->*ReplayBlk::value).current & ReplayBlockTrace::OffscreenConflict) != 0u,
+	      "mid-scene AbortOffscreenIsoToMain sets OffscreenConflict when mainColor is dirty");
+	tex9->m_mainCmdWriteFrame = 0u;
+	dev->*CurSlot::value = -1;
+	dev->SetRenderTarget(0, mainRt);
+
 	dev->SetTexture(0, nullptr);
+	(dev->*SyncHeld::value)();
 	if (dev->*CurRT::value) {
 		(dev->*CurRT::value)->ReleasePrivate();
 		dev->*CurRT::value = nullptr;
@@ -141,6 +206,8 @@ int main()
 	main->ReleaseRetained();
 	dev->*Cur::value = nullptr;
 	delete main;
+	dirtyDs->Release();
+	rtNoIso->Release();
 	tex->Release();
 	cpu->Release();
 	rt->Release();
