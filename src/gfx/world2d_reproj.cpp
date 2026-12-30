@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "world2d_reproj.h"
+#include "world2d_cluster_merge.h"
 #include "d3d11_cmd_stream.h"
 #include "d3d_util.h"
 #include "../core/debug_diag.h"
@@ -295,7 +296,25 @@ uint16_t World2DReproj::MatchClusterToAnchor(const Cluster2D &c, bool isRhw, boo
 			}
 		}
 	}
-	const bool inVOnlyStrip = isVertsOnly && (inRadarCorner || inTopRightHud || (c.minX < 0.08f * fw && c.maxY < 0.36f * fh) || (c.minX > 0.72f * fw && c.minY > 0.14f * fh && c.maxY < 0.68f * fh));
+	// Same-line cross-draw nametag word cohesion (e.g. color-coded "[Tag] Nick_Name (123)" emitted across
+	// consecutive ID3DXSprite draws): keep horizontally adjacent words on the exact same line locked to one anchor
+	// so halves never diverge or fold along X on replay frames (#489).
+	if (bestId == 0u && isVertsOnly && !isRhw && !(blockSpatialHud && (inRadarCorner || inTopRightHud)) &&
+	    h >= 6.0f && h <= 36.0f) {
+		for (size_t ri = m_matchedRects.size(); ri > 0u; --ri) {
+			const auto &mr = m_matchedRects[ri - 1u];
+			if ((mr.flags & 5u) != 4u) continue;
+			const float mrH = mr.maxY - mr.minY;
+			if (mrH > 36.0f || fabsf(c.minY - mr.minY) > 3.0f || fabsf(c.maxY - mr.maxY) > 3.0f) continue;
+			const float xGap = (std::min)(24.0f, 1.5f * (std::max)(h, mrH));
+			const float nMinX = (std::min)(c.minX, mr.minX), nMaxX = (std::max)(c.maxX, mr.maxX);
+			if (c.minX <= mr.maxX + xGap && c.maxX >= mr.minX - xGap && (nMaxX - nMinX) <= kClusterWidth) {
+				bestId = mr.anchorId;
+				break;
+			}
+		}
+	}
+	const bool inVOnlyStrip = isVertsOnly && (inRadarCorner || inTopRightHud || (c.minX >= -4.0f && c.minX < 0.08f * fw && c.maxY < 0.36f * fh) || (c.minX > 0.72f * fw && c.minY > 0.14f * fh && c.maxY < 0.68f * fh));
 	if (bestId == 0u && isRhw && blockSpatialHud && (inRadarCorner || inTopRightHud || inCrosshair)) {
 		if (inCrosshair && mc::IsDebugSessionActive())
 			mc::DebugSessionRecordW2dEvent(1u, true, isVertsOnly, c.minX, c.minY, c.maxX, c.maxY, c.primCount, 0u, 0u);
@@ -770,41 +789,7 @@ bool World2DReproj::TagIndexedDraw(ID3D11DeviceContext *ctx,
 		m_primCluster[p] = assigned;
 	}
 
-	// Merge overlapping clusters (e.g. outline pass + fill pass emitted >32 clusters apart) before anchor matching.
-	if (m_clusters.size() > 1u) {
-		const size_t n = m_clusters.size();
-		std::vector<uint32_t> parent(n);
-		for (size_t i = 0u; i < n; ++i) parent[i] = static_cast<uint32_t>(i);
-		auto findRoot = [&](uint32_t x) {
-			while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
-			return x;
-		};
-		for (size_t i = 0u; i < n; ++i) {
-			for (size_t j = i + 1u; j < n; ++j) {
-				const uint32_t ri = findRoot(static_cast<uint32_t>(i));
-				const uint32_t rj = findRoot(static_cast<uint32_t>(j));
-				if (ri == rj) continue;
-				Cluster2D &a = m_clusters[ri];
-				const Cluster2D &b = m_clusters[rj];
-				if (a.minX <= b.maxX + 4.0f && a.maxX >= b.minX - 4.0f &&
-				    a.minY <= b.maxY + 3.0f && a.maxY >= b.minY - 3.0f) {
-					const float nMinX = (std::min)(a.minX, b.minX), nMaxX = (std::max)(a.maxX, b.maxX);
-					const float nMinY = (std::min)(a.minY, b.minY), nMaxY = (std::max)(a.maxY, b.maxY);
-					if ((nMaxX - nMinX) <= kClusterWidth && (nMaxY - nMinY) <= kClusterHeight) {
-						a.minX = nMinX; a.maxX = nMaxX; a.minY = nMinY; a.maxY = nMaxY;
-						a.primCount += b.primCount;
-						parent[rj] = ri;
-					}
-				}
-			}
-		}
-		for (uint32_t &ci : m_primCluster) {
-			if (ci != UINT32_MAX) ci = findRoot(ci);
-		}
-		for (size_t i = 0u; i < n; ++i) {
-			if (findRoot(static_cast<uint32_t>(i)) != i) m_clusters[i].primCount = 0u;
-		}
-	}
+	MergeWorld2DClusters(m_clusters, m_primCluster, kClusterWidth, kClusterHeight);
 
 	if (!MatchCurrentClusters(isRhw, scissorEn, scissorRect, fVpX, fVpY, fVpW, fVpH))
 		return false;
@@ -957,41 +942,7 @@ bool World2DReproj::TagNonIndexedDraw(ID3D11DeviceContext *ctx,
 		m_primCluster[p] = assigned;
 	}
 
-	// Merge overlapping clusters (e.g. outline pass + fill pass emitted >32 clusters apart) before anchor matching.
-	if (m_clusters.size() > 1u) {
-		const size_t n = m_clusters.size();
-		std::vector<uint32_t> parent(n);
-		for (size_t i = 0u; i < n; ++i) parent[i] = static_cast<uint32_t>(i);
-		auto findRoot = [&](uint32_t x) {
-			while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
-			return x;
-		};
-		for (size_t i = 0u; i < n; ++i) {
-			for (size_t j = i + 1u; j < n; ++j) {
-				const uint32_t ri = findRoot(static_cast<uint32_t>(i));
-				const uint32_t rj = findRoot(static_cast<uint32_t>(j));
-				if (ri == rj) continue;
-				Cluster2D &a = m_clusters[ri];
-				const Cluster2D &b = m_clusters[rj];
-				if (a.minX <= b.maxX + 4.0f && a.maxX >= b.minX - 4.0f &&
-				    a.minY <= b.maxY + 3.0f && a.maxY >= b.minY - 3.0f) {
-					const float nMinX = (std::min)(a.minX, b.minX), nMaxX = (std::max)(a.maxX, b.maxX);
-					const float nMinY = (std::min)(a.minY, b.minY), nMaxY = (std::max)(a.maxY, b.maxY);
-					if ((nMaxX - nMinX) <= kClusterWidth && (nMaxY - nMinY) <= kClusterHeight) {
-						a.minX = nMinX; a.maxX = nMaxX; a.minY = nMinY; a.maxY = nMaxY;
-						a.primCount += b.primCount;
-						parent[rj] = ri;
-					}
-				}
-			}
-		}
-		for (uint32_t &ci : m_primCluster) {
-			if (ci != UINT32_MAX) ci = findRoot(ci);
-		}
-		for (size_t i = 0u; i < n; ++i) {
-			if (findRoot(static_cast<uint32_t>(i)) != i) m_clusters[i].primCount = 0u;
-		}
-	}
+	MergeWorld2DClusters(m_clusters, m_primCluster, kClusterWidth, kClusterHeight);
 
 	if (!MatchCurrentClusters(isRhw, scissorEn, scissorRect, fVpX, fVpY, fVpW, fVpH))
 		return false;
@@ -1081,36 +1032,7 @@ bool World2DReproj::TagVertsOnlyDraw(ID3D11DeviceContext *ctx,
 			}
 			m_primCluster[q] = assigned;
 		}
-		if (m_clusters.size() > 1u) {
-			const size_t n = m_clusters.size();
-			std::vector<uint32_t> parent(n);
-			for (size_t i = 0u; i < n; ++i) parent[i] = static_cast<uint32_t>(i);
-			auto findRoot = [&](uint32_t x) {
-				while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
-				return x;
-			};
-			for (size_t i = 0u; i < n; ++i) {
-				for (size_t j = i + 1u; j < n; ++j) {
-					const uint32_t ri = findRoot(static_cast<uint32_t>(i));
-					const uint32_t rj = findRoot(static_cast<uint32_t>(j));
-					if (ri == rj) continue;
-					Cluster2D &a = m_clusters[ri];
-					const Cluster2D &b = m_clusters[rj];
-					if (a.minX <= b.maxX + 4.0f && a.maxX >= b.minX - 4.0f &&
-					    a.minY <= b.maxY + 3.0f && a.maxY >= b.minY - 3.0f) {
-						const float nMinX = (std::min)(a.minX, b.minX), nMaxX = (std::max)(a.maxX, b.maxX);
-						const float nMinY = (std::min)(a.minY, b.minY), nMaxY = (std::max)(a.maxY, b.maxY);
-						if ((nMaxX - nMinX) <= kClusterWidth && (nMaxY - nMinY) <= kClusterHeight) {
-							a.minX = nMinX; a.maxX = nMaxX; a.minY = nMinY; a.maxY = nMaxY;
-							a.primCount += b.primCount;
-							parent[rj] = ri;
-						}
-					}
-				}
-			}
-			for (uint32_t &ci : m_primCluster) if (ci != UINT32_MAX) ci = findRoot(ci);
-			for (size_t i = 0u; i < n; ++i) if (findRoot(static_cast<uint32_t>(i)) != i) m_clusters[i].primCount = 0u;
-		}
+		MergeWorld2DClusters(m_clusters, m_primCluster, kClusterWidth, kClusterHeight);
 		if (!MatchCurrentClusters(isRhw, scissorEn, scissorRect, fVpX, fVpY, fVpW, fVpH, true))
 			return false;
 		uint16_t uniformAid = 0u;

@@ -469,6 +469,10 @@ public:
 	uint32_t             PushPassthroughMotionId(uint32_t motionId);
 	void                 PopPassthroughMotionId(uint32_t prevMotionId) { SetPassthroughMotionId(prevMotionId); }
 	uint32_t             CurPassthroughMotionId() const { return m_curPassthroughMotionId; }
+	using CoronaDrawCaptureFn = bool(*)(D3DPRIMITIVETYPE pt, UINT primCnt, const void *vData, UINT stride);
+	void                 SetCoronaDrawCaptureFn(CoronaDrawCaptureFn fn) { m_coronaCaptureFn = fn; }
+	IDirect3DBaseTexture9 *BoundTexture0() const { return m_tex[0]; }
+	bool                 HasCoronaRhw28Layout() const;
 	void                 SetRadarTransform(float cx, float cy, float rx, float ry, uint32_t mode);
 	void                 RecordRetainedEvictTex(uint64_t texKey);
 	bool                 GetLast3DEyePos(float outEye[3]);
@@ -778,6 +782,7 @@ private:
 	RetainedCallbackFn        m_retainedFlushIfTransFn = nullptr;
 	RetainedCallbackFn        m_retainedFlushIfLitFn   = nullptr;
 	RetainedCallbackFn        m_retainedResetFn  = nullptr;
+	CoronaDrawCaptureFn       m_coronaCaptureFn  = nullptr;
 	SimViewPublishFn          m_simViewPublishFn = nullptr;
 	MenuActiveFn              m_menuActiveFn     = nullptr;
 	GtaCamPosFn               m_gtaCamPosFn      = nullptr;

@@ -29,6 +29,17 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawPrimitive(D3DPRIMITIVETYPE pt, 
 	if (!IsValidPrimitiveCount(primCnt)) return D3DERR_INVALIDCALL;
 	// Nothing bound on stream 0: the emitted draw read from a null buffer and the geometry vanished silently.
 	if (!DrawHasRequiredBindings(m_vb[0] != nullptr, false, false)) return D3DERR_INVALIDCALL;
+	if (m_coronaCaptureFn && primCnt <= 4u && m_vb[0] && m_vb[0]->CpuData() &&
+	    m_vbStride[0] == 28u && HasCoronaRhw28Layout()) {
+		const uint32_t vCnt = VertCountForPrims(pt, primCnt);
+		const uint64_t offB = static_cast<uint64_t>(m_vbOff[0]) + static_cast<uint64_t>(startV) * 28u;
+		const uint64_t endB = offB + static_cast<uint64_t>(vCnt) * 28u;
+		if (vCnt >= 3u && vCnt <= 12u && endB <= m_vb[0]->Desc().Size) {
+			if (m_dirtyProxyDev) RestoreProxyTex0IfDirty();
+			if (m_coronaCaptureFn(pt, primCnt, m_vb[0]->CpuData() + static_cast<size_t>(offB), 28u))
+				return D3D_OK;
+		}
+	}
 	FlushRetainedIfPending();
 	if (m_dirtyProxyDev) RestoreProxyTex0IfDirty();
 	ApiLockGuard lock(&m_apiLock);
@@ -214,6 +225,14 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawPrimitiveUP(D3DPRIMITIVETYPE pt
 	if (!IsValidPrimitiveCount(primCnt) || !MulFitsU32(VertCountForPrims(pt, primCnt), stride))
 		return D3DERR_INVALIDCALL;
 	if (!IsValidPrimitiveType(static_cast<uint32_t>(pt))) return D3DERR_INVALIDCALL;
+	if (m_coronaCaptureFn && primCnt <= 4u && stride == 28u && HasCoronaRhw28Layout()) {
+		const uint32_t vCnt = VertCountForPrims(pt, primCnt);
+		if (vCnt >= 3u && vCnt <= 12u) {
+			if (m_dirtyProxyDev) RestoreProxyTex0IfDirty();
+			if (m_coronaCaptureFn(pt, primCnt, vData, 28u))
+				return D3D_OK;
+		}
+	}
 	FlushRetainedIfPending();
 	if (m_dirtyProxyDev) RestoreProxyTex0IfDirty();
 	ApiLockGuard lock(&m_apiLock);
@@ -361,6 +380,23 @@ void ProxyD3D11Device9::SubmitWorld2DAnchors(const D3DMATRIX &simView, const D3D
 	c.anchorArenaOff = off;
 	c.anchorCount    = count;
 	cmd.Emit(CmdOp::World2DAnchors, c);
+}
+
+bool ProxyD3D11Device9::HasCoronaRhw28Layout() const
+{
+	if (m_vdecl && !m_vdecl->Elements().empty()) {
+		bool hasPos = false, hasCol = false, hasUv = false;
+		for (const auto &e : m_vdecl->Elements()) {
+			if (e.Stream == 0xFF) break;
+			if (e.Stream != 0) return false;
+			if (e.Usage == D3DDECLUSAGE_POSITIONT && e.Offset == 0 && e.Type == D3DDECLTYPE_FLOAT4) hasPos = true;
+			else if (e.Usage == D3DDECLUSAGE_COLOR && e.UsageIndex == 0 && e.Offset == 16 && e.Type == D3DDECLTYPE_D3DCOLOR) hasCol = true;
+			else if (e.Usage == D3DDECLUSAGE_TEXCOORD && e.UsageIndex == 0 && e.Offset == 20 && e.Type == D3DDECLTYPE_FLOAT2) hasUv = true;
+			else return false;
+		}
+		return hasPos && hasCol && hasUv;
+	}
+	return m_fvf == (D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
 }
 
 const ProxyD3D11Device9::RetainedRenderStates &ProxyD3D11Device9::SnapshotRetainedRenderStates()

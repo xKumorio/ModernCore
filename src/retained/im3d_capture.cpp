@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "im3d_capture.h"
+#include "corona_quad_promote.h"
 #include "rw_quat_math.h"
 #include "../core/debug_activity.h"
 #include "capture_policy.h"
@@ -251,11 +252,148 @@ bool IsStockCoronaDrawSpriteTarget(uintptr_t tgt)
 	return SafeReadBytes(reinterpret_cast<const void *>(tgt), pro, 6) && memcmp(pro, kStockPro, 6) == 0;
 }
 
+struct ExtCoronaScope {
+	CoronaPromoteParams params{};
+	uint32_t            ncQ    = 0u;
+	bool                active = false;
+};
+
+ExtCoronaScope g_extCorScope{};
+
+bool TryCaptureExternalCoronaDraw(D3DPRIMITIVETYPE pt, UINT primCnt, const void *vData, UINT stride)
+{
+	if (!g_extCorScope.active || !g_dev || !vData || stride != sizeof(RhwCoronaVert28) ||
+	    g_dev->HasCustomShadersBound() || !g_dev->IsRenderingToMainTarget()) {
+		return false;
+	}
+	const uint32_t vCnt = CoronaVertCountForPrim(static_cast<uint32_t>(pt), static_cast<uint32_t>(primCnt));
+	const uint32_t iCnt = static_cast<uint32_t>(primCnt) * 3u;
+	if (vCnt < 3u || vCnt > 12u ||
+	    g_verts.size() + vCnt >= mc::gfx::RetainedGpuRenderer::kIm3DVbMaxVerts ||
+	    g_indices.size() + iCnt >= mc::gfx::RetainedGpuRenderer::kIm3DIbMaxIndices) {
+		return false;
+	}
+
+	const auto &rs = g_dev->SnapshotRetainedRenderStates();
+	if (rs.nonLinearFog || rs.stencilEnable || rs.alphaFuncUnsupported || (rs.colorWriteMask & 0xFu) != 0xFu ||
+	    rs.stage1ColorOp > D3DTOP_DISABLE) {
+		return false;
+	}
+	const bool blendOk = !rs.alphaBlend || ((rs.blendOp == D3DBLENDOP_ADD || rs.blendOp == 0u) &&
+		((rs.srcBlend == D3DBLEND_SRCALPHA && (rs.dstBlend == D3DBLEND_INVSRCALPHA || rs.dstBlend == D3DBLEND_ONE)) ||
+		 (rs.srcBlend == D3DBLEND_ONE && rs.dstBlend == D3DBLEND_ONE) ||
+		 (rs.srcBlend == D3DBLEND_ZERO && rs.dstBlend == D3DBLEND_ONE)));
+	const bool zFuncOk = !rs.zEnable || rs.zFunc == D3DCMP_LESSEQUAL || rs.zFunc == D3DCMP_LESS || rs.zFunc == D3DCMP_ALWAYS;
+	if (!blendOk || !zFuncOk)
+		return false;
+
+	IDirect3DBaseTexture9 *rawTex = g_dev->BoundTexture0();
+	mc::gfx::D11Texture9 *pTex = mc::gfx::AsOwnTexture9(rawTex);
+	if (rawTex && !pTex)
+		return false;
+	ID3D11ShaderResourceView *srv = pTex ? pTex->Srv() : nullptr;
+	if (rawTex && !srv)
+		return false;
+	if (srv) {
+		if (rs.stage0Ttf != D3DTTFF_DISABLE || (rs.stage0Tci & 0xFFFF0000u) != 0u ||
+		    rs.stage0ColorOp != D3DTOP_MODULATE) {
+			return false;
+		}
+		const uint32_t a1 = rs.stage0ColorArg1 & D3DTA_SELECTMASK;
+		const uint32_t a2 = rs.stage0ColorArg2 & D3DTA_SELECTMASK;
+		const bool stdMod = (a1 == D3DTA_TEXTURE && a2 == D3DTA_DIFFUSE) ||
+		                    (a1 == D3DTA_DIFFUSE && a2 == D3DTA_TEXTURE);
+		if (!stdMod || (rs.stage0ColorArg1 & ~D3DTA_SELECTMASK) != 0u ||
+		    (rs.stage0ColorArg2 & ~D3DTA_SELECTMASK) != 0u) {
+			return false;
+		}
+		if (rs.stage0AlphaOp != D3DTOP_MODULATE && (rs.alphaBlend || rs.stage0AlphaOp != D3DTOP_DISABLE))
+			return false;
+	}
+
+	const auto *src = static_cast<const RhwCoronaVert28 *>(vData);
+	if (rs.alphaBlend && rs.dstBlend == D3DBLEND_ONE && !HasNonZeroCoronaRgb(src, vCnt))
+		return true;
+
+	const uint32_t bv = static_cast<uint32_t>(g_verts.size());
+	const uint32_t bi = static_cast<uint32_t>(g_indices.size());
+	PromotedCoronaVert tmpV[12]{};
+	uint32_t tmpI[12]{};
+	uint32_t outVCnt = 0u, outICnt = 0u;
+	if (!PromoteCoronaRhwVertsToBillboard(static_cast<uint32_t>(pt), static_cast<uint32_t>(primCnt),
+	                                      src, g_extCorScope.params, bv, tmpV, outVCnt, tmpI, outICnt)) {
+		return false;
+	}
+
+	if (pTex) g_dev->RetainTextureInCmd(pTex);
+	for (uint32_t i = 0u; i < outVCnt; ++i) {
+		mc::gfx::WorldIm3DVertex v{};
+		memcpy(&v, &tmpV[i], sizeof(v));
+		g_verts.push_back(v);
+	}
+	for (uint32_t i = 0u; i < outICnt; ++i)
+		g_indices.push_back(tmpI[i]);
+
+	mc::gfx::Im3DDrawSubmit d{};
+	d.startIndex = bi;
+	d.indexCount = outICnt;
+	d.srv        = srv;
+	uint32_t fl  = (srv ? 1u : 0u) | 64u; // 3D GPU billboard
+	if (rs.alphaTest)     fl |= 8u;
+	if (rs.fogEnable)     fl |= 16u;
+	if (rs.stage0ClampUV) fl |= 32u;
+	if (rs.zEnable && g_extCorScope.ncQ > 0u) fl |= 256u | (g_extCorScope.ncQ << 16u);
+	if (rs.alphaBlend && rs.dstBlend == D3DBLEND_ONE) fl |= 512u;
+	d.flags      = fl;
+	d.alphaRef   = rs.alphaTest ? rs.alphaRefF : 0.0f;
+	d.zEnable    = rs.zEnable ? 1u : 0u;
+	d.zWrite     = rs.zWrite ? 1u : 0u;
+	d.zFunc      = static_cast<uint8_t>(rs.zFunc & 0xFFu);
+	d.alphaBlend = rs.alphaBlend ? 1u : 0u;
+	d.srcBlend   = static_cast<uint8_t>(rs.srcBlend & 0xFFu);
+	d.dstBlend   = static_cast<uint8_t>(rs.dstBlend & 0xFFu);
+	d.cullMode   = 1u;
+	g_draws.push_back(d);
+	return true;
+}
+
 void __cdecl hkCoronaDrawSprite(float sx, float sy, float sz, float halfW, float halfH,
                                 uint8_t r, uint8_t g, uint8_t b, int16_t intensity, float rhw, float angle, uint8_t a)
 {
+	const bool stockTarget = IsStockCoronaDrawSpriteTarget(reinterpret_cast<uintptr_t>(g_origCoronaDrawSpr));
+	if (!stockTarget) {
+		if (g_dev && g_cfg.retainedIm3D && IsSubTickInterpActive() && g_corValid &&
+		    g_corScaleX > 1e-4f && g_corScaleY > 1e-4f &&
+		    !g_dev->HasCustomShadersBound() && g_dev->IsRenderingToMainTarget()) {
+			const rw::RwV3d usePos = g_corRawValid ? g_corRawWorldPos : g_corWorldPos;
+			const float useZ = (g_corRawValid && g_corRawScreenZ > 0.05f) ? g_corRawScreenZ : ((sz > 0.05f) ? sz : g_corScreenZ);
+			float pxX = 0.0f, pxY = 0.0f; g_dev->GetCoronaProjScale(pxX, pxY);
+			const float invScaleX = (pxX > 1.0f && useZ > 0.05f) ? (useZ / pxX) : (1.0f / g_corScaleX);
+			const float invScaleY = (pxY > 1.0f && useZ > 0.05f) ? (useZ / pxY) : (1.0f / g_corScaleY);
+			uint32_t ncQ = 0u;
+			if (g_corRawValid) {
+				const float nc = (std::clamp)(g_corRawScreenZ - sz, 0.0f, 5.10f);
+				ncQ = (std::min)(255u, static_cast<uint32_t>(nc * 50.0f + 0.5f));
+			}
+			const uint32_t mid = ResolveCoronaMotionIdSeh(usePos);
+			FlushLeafCaptureRigidAndSkinned();
+			g_extCorScope.params = CoronaPromoteParams{
+				{ usePos.x, usePos.y, usePos.z }, sx, sy, invScaleX, invScaleY, mid, 60.0f
+			};
+			g_extCorScope.ncQ    = ncQ;
+			g_extCorScope.active = true;
+			g_dev->SetCoronaDrawCaptureFn(&TryCaptureExternalCoronaDraw);
+			g_corValid = false; g_corRawValid = false;
+			g_origCoronaDrawSpr(sx, sy, sz, halfW, halfH, r, g, b, intensity, rhw, angle, a);
+			g_dev->SetCoronaDrawCaptureFn(nullptr);
+			g_extCorScope.active = false;
+			return;
+		}
+		g_corValid = false; g_corRawValid = false;
+		g_origCoronaDrawSpr(sx, sy, sz, halfW, halfH, r, g, b, intensity, rhw, angle, a);
+		return;
+	}
 	if (!g_dev || !g_cfg.retainedIm3D || !IsSubTickInterpActive() || !g_corValid ||
-	    !IsStockCoronaDrawSpriteTarget(reinterpret_cast<uintptr_t>(g_origCoronaDrawSpr)) ||
 	    g_corScaleX <= 1e-4f || g_corScaleY <= 1e-4f ||
 	    g_dev->HasCustomShadersBound() || !g_dev->IsRenderingToMainTarget() ||
 	    g_verts.size() + 4u >= mc::gfx::RetainedGpuRenderer::kIm3DVbMaxVerts ||
@@ -716,6 +854,8 @@ void FlushIm3DBatch()
 void ResetIm3DCapture()
 {
 	g_capturing = false;
+	g_extCorScope.active = false;
+	if (g_dev) g_dev->SetCoronaDrawCaptureFn(nullptr);
 	g_verts.clear();
 	g_indices.clear();
 	g_draws.clear();
@@ -828,7 +968,7 @@ bool InstallIm3DCapture(mc::gfx::ProxyD3D11Device9 *dev)
 			int32_t relC = 0, relD = 0; memcpy(&relC, bCalc + 1, 4); memcpy(&relD, bDraw + 1, 4);
 			const uintptr_t tgtC = static_cast<uintptr_t>(static_cast<intptr_t>(gta::kCoronasCallCalcCoors + 5u) + relC);
 			const uintptr_t tgtD = static_cast<uintptr_t>(static_cast<intptr_t>(gta::kCoronasCallDrawSprite + 5u) + relD);
-			if (IsExecutableCodeAddr(tgtC) && IsExecutableCodeAddr(tgtD) && IsStockCoronaDrawSpriteTarget(tgtD)) {
+			if (IsExecutableCodeAddr(tgtC) && IsExecutableCodeAddr(tgtD)) {
 				g_origCoronaCalcCoors = reinterpret_cast<CalcScreenCoorsFn>(tgtC);
 				g_origCoronaDrawSpr   = reinterpret_cast<DrawCoronaSprFn>(tgtD);
 				auto patchE8 = [](uintptr_t site, const uint8_t expect[5], void *fn) {
