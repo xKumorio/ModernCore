@@ -122,4 +122,30 @@ inline uint32_t SkinAlphaTestFlags(bool isTranslucent, bool alphaFuncActive, boo
 	return softPass ? 524288u : 8u;
 }
 
+// Mirrors GTA:SA 1.0 US _rpD3D9VertexShaderAtomicLighting (0x00761170) and
+// _rxD3D9SkinVertexShaderMeshRender (0x007C82BC):
+// - Ambient lighting (+ additive prelit) is active whenever rpGEOMETRYLIGHT (0x20) is set, even if
+//   the skin mesh has no rpGEOMETRYNORMALS (0x10) (e.g. Blender/custom skins exported without normals, #513).
+// - Directional lights (sun + nearby extra point lights) require normals; without normals diffuseScale=0.
+struct SkinLightingProps {
+	bool  useLighting  = false;
+	float ambientScale = 0.0f;
+	float diffuseScale = 0.0f;
+};
+
+inline SkinLightingProps ComputeSkinLightingProps(uint32_t geomFlags, bool geomHasNormals,
+                                                  bool hasMat, float matAmbient, float matDiffuse) noexcept
+{
+	SkinLightingProps out{};
+	out.useLighting = (geomFlags & 0x00000020u) != 0u; // rpGEOMETRYLIGHT
+	if (!out.useLighting)
+		return out;
+	const bool useNormals = geomHasNormals && ((geomFlags & 0x00000010u) != 0u); // rpGEOMETRYNORMALS
+	out.ambientScale = hasMat ? ((isfinite(matAmbient) && matAmbient >= 0.0f) ? matAmbient : 0.0f) : 1.0f;
+	out.diffuseScale = useNormals
+		? (hasMat ? ((isfinite(matDiffuse) && matDiffuse >= 0.0f) ? matDiffuse : 0.0f) : 1.0f)
+		: 0.0f;
+	return out;
+}
+
 } // namespace mc::retained

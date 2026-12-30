@@ -524,6 +524,12 @@ bool PedSkinBatcher::CaptureSkinnedAtomic(mc::gfx::ProxyD3D11Device9 *dev, rw::R
 	const uint32_t geomFlags = atomic->geometry->flags;
 	const bool modMatCol = (geomFlags & rw::kRpGeomModulateMatCol) != 0;
 	const bool hasPrelit = (geomFlags & rw::kRpGeomPrelit) != 0;
+	const bool hasLight  = (geomFlags & rw::kRpGeomLight) != 0;
+	if (!hasLight && !hasPrelit) {
+		if (trace) ++trace->geometryFallback;
+		m_snapMats.resize(srcMatOff);
+		return false;
+	}
 
 	// Sample live RenderWare pAmbient & pDirect set by CPed::SetupLighting() (runs inside TryCaptureSkinnedSeh's
 	// __try/__except boundary — zero VirtualQuery syscalls per ped).
@@ -610,8 +616,12 @@ bool PedSkinBatcher::CaptureSkinnedAtomic(mc::gfx::ProxyD3D11Device9 *dev, rw::R
 			return false;
 		}
 
-		const float ambS  = (mat && mat->surfaceProps.ambient > 0.0f) ? mat->surfaceProps.ambient : 1.0f;
-		const float diffS = (mat && mat->surfaceProps.diffuse > 0.0f) ? mat->surfaceProps.diffuse : 1.0f;
+		const SkinLightingProps lp = ComputeSkinLightingProps(
+			geomFlags, cg->hasNormals, mat != nullptr,
+			mat ? mat->surfaceProps.ambient : 1.0f,
+			mat ? mat->surfaceProps.diffuse : 1.0f);
+		const float ambS  = lp.ambientScale;
+		const float diffS = lp.diffuseScale;
 
 		mc::gfx::SkinnedDrawSubmit sd{};
 		memcpy(sd.boundSphere, pedSphere, 16);
@@ -647,7 +657,7 @@ bool PedSkinBatcher::CaptureSkinnedAtomic(mc::gfx::ProxyD3D11Device9 *dev, rw::R
 		const bool isTranslucent = texHasAlpha || VertAlphaBlends(cs.hasVertexAlpha, hasPrelit) || (mCol.a < 255u);
 		uint32_t flags = 0;
 		if (pTex) flags |= 1u;
-		if (cg->hasNormals && (geomFlags & rw::kRpGeomLight)) flags |= 4u;
+		if (lp.useLighting) flags |= 4u;
 		flags |= SkinAlphaTestFlags(isTranslucent, rs.alphaFuncActive, softPass);
 		if (rs.fogEnable) flags |= 16u;
 		if (hasPrelit) flags |= 32u;

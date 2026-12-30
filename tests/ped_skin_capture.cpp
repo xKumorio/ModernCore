@@ -134,6 +134,44 @@ int main()
 	CHECK(SkinAlphaTestFlags(false, true, false) == 0u);
 	CHECK(SkinAlphaTestFlags(true, false, false) == 0u);
 
+	// 8. Skinned ped lighting parity with GTA:SA _rpD3D9VertexShaderAtomicLighting (0x00761170, #513):
+	//    rpGEOMETRYLIGHT enables ambient lighting even when the skin lacks rpGEOMETRYNORMALS,
+	//    while directional diffuse lighting is zeroed without normals.
+	{
+		// Custom Blender/public skin with rpGEOMETRYLIGHT but no normals: ambient works, diffuse=0.
+		const auto noNorm = ComputeSkinLightingProps(kRpGeomLight | kRpGeomTextured, false, true, 0.8f, 1.0f);
+		CHECK(noNorm.useLighting);
+		CHECK(noNorm.ambientScale == 0.8f);
+		CHECK(noNorm.diffuseScale == 0.0f);
+
+		// Same with rpGEOMETRYPRELIT + rpGEOMETRYLIGHT but no normals: ambient + prelit both active.
+		const auto prelitNoNorm = ComputeSkinLightingProps(kRpGeomLight | kRpGeomPrelit, false, true, 1.0f, 1.0f);
+		CHECK(prelitNoNorm.useLighting);
+		CHECK(prelitNoNorm.ambientScale == 1.0f);
+		CHECK(prelitNoNorm.diffuseScale == 0.0f);
+
+		// Normals flag set in geometry flags, but extracted geometry has no normals buffer: diffuse=0.
+		const auto nullNormBuf = ComputeSkinLightingProps(kRpGeomLight | kRpGeomNormals, false, true, 1.0f, 0.9f);
+		CHECK(nullNormBuf.useLighting);
+		CHECK(nullNormBuf.ambientScale == 1.0f);
+		CHECK(nullNormBuf.diffuseScale == 0.0f);
+
+		// Normal lit ped with normals: both ambient and diffuse active, including explicit 0.0f surfaceProps.
+		const auto fullLit = ComputeSkinLightingProps(kRpGeomLight | kRpGeomNormals, true, true, 0.75f, 0.5f);
+		CHECK(fullLit.useLighting && fullLit.ambientScale == 0.75f && fullLit.diffuseScale == 0.5f);
+
+		const auto zeroProps = ComputeSkinLightingProps(kRpGeomLight | kRpGeomNormals, true, true, 0.0f, 0.0f);
+		CHECK(zeroProps.useLighting && zeroProps.ambientScale == 0.0f && zeroProps.diffuseScale == 0.0f);
+
+		// Null material defaults to 1.0f scales when lit.
+		const auto nullMat = ComputeSkinLightingProps(kRpGeomLight | kRpGeomNormals, true, false, 0.0f, 0.0f);
+		CHECK(nullMat.useLighting && nullMat.ambientScale == 1.0f && nullMat.diffuseScale == 1.0f);
+
+		// Unlit prelit-only skin: lighting disabled.
+		const auto unlit = ComputeSkinLightingProps(kRpGeomPrelit | kRpGeomNormals, true, true, 1.0f, 1.0f);
+		CHECK(!unlit.useLighting && unlit.ambientScale == 0.0f && unlit.diffuseScale == 0.0f);
+	}
+
 	if (g_fails == 0) printf("[PASS] ped_skin_capture\n");
 	return g_fails ? 1 : 0;
 }
