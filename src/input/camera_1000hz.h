@@ -241,6 +241,21 @@ inline void ExtractViewCamPos(const D3DMATRIX &v, float outPos[3])
 	}
 }
 
+// Advance vehicle subtick publishQpc to the latest RenderThread evaluation frontier when RenderThread is
+// slightly ahead of wall clock (e.g. +2.5 ms simEvalLeadQpc). Keeps prevTargetPos/prevVeh anchored at
+// the exact displayed frontier so a post-freeze period stretch (V_new < V_old) never teleports backwards.
+inline int64_t ResolveVehicleSubtickPublishQpc(int64_t wallNowQpc, int64_t rtLastEvalQpc,
+                                               int64_t prevPubQpc, int64_t qpcFreq)
+{
+	int64_t pubQpc = wallNowQpc;
+	const int64_t maxLeadQpc = (qpcFreq > 0) ? ((qpcFreq * 8LL) / 1000LL) : 0LL;
+	if (rtLastEvalQpc > pubQpc && maxLeadQpc > 0 && (rtLastEvalQpc - pubQpc) <= maxLeadQpc)
+		pubQpc = rtLastEvalQpc;
+	if (prevPubQpc > 0 && pubQpc < prevPubQpc)
+		pubQpc = prevPubQpc;
+	return pubQpc;
+}
+
 // Zero-Latency Spherical Orbit Camera Interpolator:
 // - Decomposes camera into exact World-Z (yaw, pitch, roll) + yaw-aligned 3rd-person orbit offset around CamTargetEntity
 //   so horizontal mouse motion has 0.0 deg vertical bobbing, 0.0 roll wobble, and 0.0 chord zoom.
@@ -275,6 +290,7 @@ public:
 	int64_t LastSubPublishQpc() const { return m_subLast.valid ? m_subLast.publishQpc : 0; }
 	int64_t LastSubPeriodQpc() const { return m_subLast.valid ? m_subLast.periodQpc : 0; }
 	int64_t LastSubAcceptedPublishQpc() const { return m_subCam.valid ? m_subCam.publishQpc : 0; }
+	int64_t LastSubAcceptedWallQpc() const { return m_subCam.valid ? m_subAcceptedWallQpc : 0; }
 	int64_t LastSubAcceptedPeriodQpc() const { return m_subCam.valid ? m_subCam.periodQpc : 0; }
 	bool    LastSubSnapped() const { return m_subLast.valid && m_subLast.snapped; }
 
@@ -443,6 +459,7 @@ private:
 	mutable uint32_t              m_rtCamAppliedBatch = 0u;
 	mutable int64_t               m_rtVehiclePubQpc  = 0; // [RenderThread]
 	mutable int64_t               m_rtLastEvalQpc     = 0;
+	mutable std::atomic<int64_t>  m_rtLastEvalQpcAtomic{ 0 };
 	mutable bool                  m_rtLastSnapped      = false;
 	mutable bool                  m_rtLastSnapFallback = false;
 	Snapshot              m_prevSnap{}; // [SimThread]
@@ -513,6 +530,8 @@ private:
 	int64_t               m_interpOriginQpc  = 0;
 	int64_t               m_subEmaPeriodQpc  = 0;
 	int64_t               m_subPrevSpanQpc   = 0;
+	int64_t               m_subPrevWallQpc   = 0;
+	int64_t               m_subAcceptedWallQpc = 0;
 	uint8_t               m_subNomLockStreak = 0;
 	uint8_t               m_subSlowStreak    = 0;
 	uint8_t               m_nomLockStreak    = 0;

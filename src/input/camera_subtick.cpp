@@ -312,7 +312,8 @@ void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender
 	const int64_t maxValidDt = (std::max)(nomPer * 6LL, freqLi.QuadPart / 4LL);
 	int64_t realDt = nomPer;
 	if (prev.valid && prev.publishQpc > 0) {
-		const int64_t dt = nowLi.QuadPart - prev.publishQpc;
+		const int64_t prevWall = (m_subPrevWallQpc > 0) ? m_subPrevWallQpc : prev.publishQpc;
+		const int64_t dt = nowLi.QuadPart - prevWall;
 		realDt = (std::clamp)(dt, minStepQpc, maxValidDt);
 		if (m_lastSubWasPreRender) {
 			// Measure exact post-PreRender gap (Scene3D+HUD+Subtick#1 or back-to-back PreRender at 60-80 FPS)
@@ -358,9 +359,15 @@ void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender
 		return;
 	}
 
+	const bool isVehSub = (IsVehicleTarget(p.mode) || m_prevSnap.vehicleAttached) && !p.inTransition && !prev.tr.active;
+	const int64_t rtEvalQpc = isVehSub ? m_rtLastEvalQpcAtomic.load(std::memory_order_relaxed) : 0;
+	const int64_t pubQpc = isVehSub
+		? ResolveVehicleSubtickPublishQpc(nowLi.QuadPart, rtEvalQpc, prev.valid ? prev.publishQpc : 0, freqLi.QuadPart)
+		: nowLi.QuadPart;
+
 	float uPrev = 0.0f;
 	if (prev.valid && prev.publishQpc > 0 && prev.periodQpc > 0) {
-		const float rawA = static_cast<float>(static_cast<double>(nowLi.QuadPart - prev.publishQpc) / static_cast<double>(prev.periodQpc));
+		const float rawA = static_cast<float>(static_cast<double>(pubQpc - prev.publishQpc) / static_cast<double>(prev.periodQpc));
 		const float prevA = (rawA <= 0.0f) ? 0.0f : ((rawA >= 1.0f) ? 1.0f : rawA);
 		uPrev = (std::clamp)(1.0f - prevA, 0.0f, 0.98f);
 	}
@@ -444,7 +451,7 @@ void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender
 			// snap angle & orbit arm cleanly while keeping target position C0-continuous.
 			const bool targetCut = (rejCode == 2u);
 			SubCamState anc{};
-			anc.baseFrameId = m_prevSnap.frameId; anc.publishQpc = nowLi.QuadPart; anc.periodQpc = usePer;
+			anc.baseFrameId = m_prevSnap.frameId; anc.publishQpc = pubQpc; anc.periodQpc = usePer;
 			anc.currYaw = p.yaw; anc.currPitch = p.pitch; anc.currRoll = p.roll; anc.tr = p.tr;
 			anc.tr.entryYawOff = 0.0f; anc.tr.entryPitchOff = 0.0f; anc.pivotZ = p.pivotZ;
 			memcpy(anc.currTargetPos, p.targetPos, 12u);
@@ -456,12 +463,13 @@ void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender
 			anc.baseRawX = m_tickBaseRawX; anc.baseRawY = m_tickBaseRawY; anc.mode = p.mode; anc.vehicleAttached = m_prevSnap.vehicleAttached; anc.valid = true; anc.snapped = targetCut;
 			anc.mouseIgnored = m_uiCursorActive.load(std::memory_order_relaxed) || m_padMouseBlocked.load(std::memory_order_relaxed) || mc::IsGtaInputLocked();
 			m_subLast = anc;
+			m_subPrevWallQpc = nowLi.QuadPart;
 			if (rejCode == 3u || rejCode == 4u) {
 				// Wide orbit-arm or angle cut (>2.5m arm / >43 deg yaw, e.g. Look-Behind / E/Q / wall clip):
 				// update private m_subLast to stop cascade, but do NOT flip m_subCam onto the old culled frameId.
 				m_preRenderSubPub = false;
 			} else {
-				m_subCamUsed = true; m_preRenderSubPub = preRender;
+				m_subCamUsed = true; m_preRenderSubPub = preRender; m_subAcceptedWallQpc = nowLi.QuadPart;
 				const uint32_t seq = m_subCamSeq.load(std::memory_order_relaxed);
 				m_subCamSeq.store(seq + 1u, std::memory_order_release);
 				std::atomic_thread_fence(std::memory_order_release);
@@ -506,7 +514,7 @@ void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender
 
 	SubCamState next{};
 	next.baseFrameId    = m_prevSnap.frameId;
-	next.publishQpc     = nowLi.QuadPart;
+	next.publishQpc     = pubQpc;
 	next.periodQpc      = usePer;
 	next.currYaw        = p.yaw;
 	next.currPitch      = p.pitch;
@@ -636,6 +644,8 @@ void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender
 		}
 	}
 	m_subLast         = next;
+	m_subPrevWallQpc  = nowLi.QuadPart;
+	m_subAcceptedWallQpc = nowLi.QuadPart;
 	m_subCamUsed      = true;
 	m_preRenderSubPub = preRender;
 	if (IsDebugSessionActive()) {
@@ -771,6 +781,7 @@ void Camera1000Hz::FinalizeSubtickHandoff(Snapshot &next, uint64_t frameId, int6
 	                             (mc::IsSubtickEngineActiveFlag() || (prevSubPeriod > 0 && prevSubPeriod < usePeriod));
 	m_subLast = SubCamState{};
 	m_subLast.baseFrameId = frameId; m_subLast.publishQpc = originQpc;
+	m_subPrevWallQpc = originQpc;
 	m_subLast.periodQpc = keepSubTimeline ? prevSubPeriod : usePeriod;
 	m_subLast.currYaw = next.currYaw; m_subLast.currPitch = next.currPitch; m_subLast.currRoll = next.currRoll;
 	m_subLast.nonMouseDYaw = next.nonMouseDYaw; m_subLast.nonMouseDPitch = next.nonMouseDPitch; m_subLast.nonMouseDRoll = next.nonMouseDRoll;
@@ -794,6 +805,7 @@ void Camera1000Hz::FinalizeSubtickHandoff(Snapshot &next, uint64_t frameId, int6
 	// On subExiting, leave m_subCam intact while baseFrameId < frameId so RenderThread Replay frames of frameId-1
 	// never flip useSub true->false mid-frameId before SubmitSlot publishes frameId (zero backward camera snap!).
 	if (keepSubTimeline || (subExiting && m_subCam.valid && m_subCam.baseFrameId >= frameId)) {
+		m_subAcceptedWallQpc = originQpc;
 		const uint32_t seq = m_subCamSeq.load(std::memory_order_relaxed);
 		m_subCamSeq.store(seq + 1u, std::memory_order_release);
 		std::atomic_thread_fence(std::memory_order_release);

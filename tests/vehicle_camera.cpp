@@ -120,6 +120,32 @@ static int CheckHandoff()
 	      "large aircraft 45.6m camera arm rejected in vehicle mode (#258/#462717)");
 	check(85.0f * 85.0f > MaxSubtickCameraArmSq(18) && planeArmSq > MaxSubtickCameraArmSq(4),
 	      "detached camera arm still rejected cleanly");
+	// #258/#538528: When RenderThread evaluates ahead of wall clock (+2.5 ms simEvalLeadQpc) and
+	// PreRender publishes a slower post-freeze period (V_new < V_old), anchoring pubQpc at rtLastEvalQpc
+	// guarantees monotonic forward pose (X_2 >= X_1) with zero backwards teleport.
+	constexpr int64_t kFreq = 1000000LL;
+	check(ResolveVehicleSubtickPublishQpc(1000000, 1002500, 992000, kFreq) == 1002500,
+	      "vehicle subtick publishQpc did not advance to RenderThread +2.5ms frontier (#258/#538528)");
+	check(ResolveVehicleSubtickPublishQpc(1000000, 1020000, 992000, kFreq) == 1000000,
+	      "vehicle subtick publishQpc accepted implausible >8ms future frontier");
+	check(ResolveVehicleSubtickPublishQpc(1000000, 998000, 1001000, kFreq) == 1001000,
+	      "vehicle subtick publishQpc moved backwards below prevPubQpc");
+	{
+		// Exact #538528 f=93165 scenario: Exec 1 at T_wall + 2.5 ms (alpha=0.565, X1=5.65m),
+		// then PreRender publishes at T_wall with period stretched 10ms -> 30ms (V_new < V_old).
+		const int64_t prevPub = 996850, prevPer = 10000, wallNow = 1000000, eval1 = 1002500, nextPer = 30000;
+		const float p0[3] = { 0.0f, 0.0f, 0.0f }, p1[3] = { 10.0f, 0.0f, 0.0f }, p2[3] = { 13.0f, 0.0f, 0.0f };
+		const float a1 = static_cast<float>(eval1 - prevPub) / static_cast<float>(prevPer);
+		float x1[3]{};
+		InterpolateCameraTarget(18, p0, p1, 1.0f - a1, x1);
+		const int64_t pubNew = ResolveVehicleSubtickPublishQpc(wallNow, eval1, prevPub, kFreq);
+		const float uPrev = 1.0f - static_cast<float>(pubNew - prevPub) / static_cast<float>(prevPer);
+		float ancPrev[3]{}, x2[3]{};
+		InterpolateCameraTarget(18, p0, p1, uPrev, ancPrev);
+		const float a2 = (eval1 > pubNew) ? (static_cast<float>(eval1 - pubNew) / static_cast<float>(nextPer)) : 0.0f;
+		InterpolateCameraTarget(18, ancPrev, p2, 1.0f - a2, x2);
+		check(x2[0] + 1e-4f >= x1[0], "post-freeze period stretch teleported camera backwards (#258/#538528)");
+	}
 	return failures;
 }
 

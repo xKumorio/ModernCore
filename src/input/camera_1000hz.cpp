@@ -318,6 +318,7 @@ void Camera1000Hz::Shutdown()
 {
 	RestoreCamTargetSmoothFix();
 	m_installed = false;
+	m_rtLastEvalQpcAtomic.store(0, std::memory_order_relaxed);
 	m_cacheGen.fetch_add(1u, std::memory_order_release);
 }
 
@@ -833,7 +834,8 @@ bool Camera1000Hz::BuildLiveView(D3DMATRIX &outView, float &outSubTickAlpha, flo
 {
 	outSubTickAlpha = 1.0f; outProjScale = 1.0f; outRadarDYaw = 0.0f;
 	const int64_t rtDtQpc = (m_rtLastEvalQpc > 0 && nowQpc > m_rtLastEvalQpc) ? (nowQpc - m_rtLastEvalQpc) : 0;
-	m_rtLastEvalQpc = nowQpc; m_rtLastSnapped = false; m_rtVehiclePubQpc = 0;
+	m_rtLastEvalQpc = nowQpc; m_rtLastEvalQpcAtomic.store(nowQpc, std::memory_order_relaxed);
+	m_rtLastSnapped = false; m_rtVehiclePubQpc = 0;
 	ResetRtLocalAim();
 	if (!g_cfg.cameraInterp)
 		return false;

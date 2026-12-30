@@ -537,7 +537,7 @@ void __cdecl GuardPreRenderWater()
 		auto &cam = mc::input::Camera1000Hz::Instance();
 		cam.PublishSubtickCamera(per, true);
 		const int64_t camPub = cam.LastSubAcceptedPublishQpc(), camPer = cam.LastSubAcceptedPeriodQpc();
-		const bool camAccepted = (camPub >= preT0 && camPer > 0), camSnap = cam.LastSubSnapped();
+		const bool camAccepted = (cam.LastSubAcceptedWallQpc() >= preT0 && camPub > 0 && camPer > 0), camSnap = cam.LastSubSnapped();
 		mc::retained::SetLocalPreRenderRejected(!camAccepted);
 		if (camAccepted) {
 			if (hasVeh) mc::retained::PublishLocalVehPosePreRender(camPer, camPub, camSnap);
@@ -1257,7 +1257,7 @@ void __cdecl HookedIdle(void *param)
 	const bool lastSubBeforeRender = IsLastSubtickBeforeRender(simStart, g_nextSimQpc, g_nextRenderQpc, minSafeTicks, gridInterval, renderInterval, g_emaSubDurQpc, renderHeadroom, g_simTicksSinceRender, maxSubticks);
 	cam.PublishSubtickCamera(gridInterval, false, lastSubBeforeRender);
 	const int64_t rawSubPub = cam.LastSubAcceptedPublishQpc();
-	if (rawSubPub >= simStart) {
+	if (cam.LastSubAcceptedWallQpc() >= simStart && rawSubPub > 0) {
 		const int64_t subPer = cam.LastSubAcceptedPeriodQpc();
 		mc::retained::PublishLocalLivePose((subPer > 0) ? subPer : gridInterval, true, rawSubPub, false, cam.LastSubSnapped());
 	}

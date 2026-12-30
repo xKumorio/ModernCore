@@ -744,6 +744,47 @@ bool CheckTowedTrailerLivePoseAndLink(Fixture fix)
 	       interpOk && swapResetOk && unhitchOk;
 }
 
+bool CheckPostFreezeCarryAndCameraParity(Fixture)
+{
+	// #258/#538528 f=93161..93162: 88.9ms freeze (16.5m) followed 13.5ms later by another tick (18.35m total
+	// segment from carried prevVeh). vehMaxD2 must account for unfinished carry span instead of rejecting at 12m.
+	ResetLocalLivePose();
+	mc::sim::g_subtickActive.store(true, std::memory_order_release);
+	g_active.store(true, std::memory_order_release);
+	g_rtSnapValid = false;
+	RigidPose p{}; p.quat[3] = p.scale[0] = p.scale[1] = p.scale[2] = 1.0f;
+	AdvanceVehSnapLocked(p, kPub, kPeriod, true);
+	p.pos[0] = 16.5f;
+	AdvanceVehSnapLocked(p, kPub + 88900, 33400, true);
+	p.pos[0] = 25.0f; // from carried prevVeh (~6.65m) -> currVeh (25.0m) = 18.35m (> 12m base, <= carry span)
+	const int64_t t2 = kPub + 88900 + 13500;
+	AdvanceVehSnapLocked(p, t2, 33400, true);
+	float vehMid[3]{};
+	const bool carryOk = ReadRtLocalVehRootPos(vehMid, t2 + 16700) && vehMid[0] > 10.0f && vehMid[0] < 22.0f;
+	if (!carryOk) std::printf("FAIL post-freeze carry snapped vehMid=%.3f vehMaxD2=%.1f\n", vehMid[0], g_snap.vehMaxD2);
+
+	// #258/#538149: When vehicle InterpRigidPose rejects a real >vehMaxD2 teleport (snapping chassis to currVeh),
+	// RtVehicleHistoryReset must return true so BuildLiveView also cuts camera target (0.0 cm separation).
+	RigidPose tp = p;
+	tp.pos[0] = 95.0f; // 70m real teleport (> 60m cap)
+	const int64_t t3 = t2 + 10000;
+	AdvanceVehSnapLocked(tp, t3, kPeriod, true);
+	Seed(Fixture{}, 18, t3, 25.0f, 95.0f);
+	D3DMATRIX view{};
+	float alpha{}, scale{}, radar{}, camPos[3]{}, vehPos[3]{};
+	const int64_t evalTp = t3 + kPeriod / 2;
+	const bool camOk = Camera1000Hz::Instance().BuildLiveView(view, alpha, scale, radar, evalTp, 1);
+	mc::input::ExtractViewCamPos(view, camPos);
+	const bool vehOk = ReadRtLocalVehRootPos(vehPos, evalTp);
+	const bool parityOk = camOk && vehOk && fabsf(camPos[0] - 95.0f) < 0.01f && fabsf(vehPos[0] - 95.0f) < 0.01f;
+	if (!parityOk) std::printf("FAIL veh/cam cut parity cam=%.3f veh=%.3f\n", camPos[0], vehPos[0]);
+
+	ResetLocalLivePose();
+	mc::sim::g_subtickActive.store(true, std::memory_order_release);
+	g_active.store(true, std::memory_order_release);
+	return carryOk && parityOk;
+}
+
 }
 
 int main()
@@ -785,6 +826,7 @@ int main()
 	errors += !CheckAttachPreVsPostRenderCapturePose(Fixture{});
 	errors += !CheckSubCamLeadAcrossOctaQueue(Fixture{});
 	errors += !CheckTowedTrailerLivePoseAndLink(Fixture{});
+	errors += !CheckPostFreezeCarryAndCameraParity(Fixture{});
 	std::printf("vehicle_stall errors=%d\n", errors);
 	return errors != 0;
 }
