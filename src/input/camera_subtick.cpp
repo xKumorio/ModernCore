@@ -375,15 +375,11 @@ void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender
 	m_subSeededFromSim = false;
 	int64_t stepQpc = realDt;
 	if (prev.valid && m_subPrevTimeMs > 0u && p.timeMs > m_subPrevTimeMs && (p.timeMs - m_subPrevTimeMs) <= 250u && freqLi.QuadPart > 0) {
-		const int64_t dtGame      = (static_cast<int64_t>(p.timeMs - m_subPrevTimeMs) * freqLi.QuadPart) / 1000LL;
-		// On entry from Sim Present, physics dtGame legitimately spans Scene3D+Game (~20ms) even when wall dt is ~1.5ms.
-		// Never floor stepQpc up to nomPer/2: a 1.5-2ms PRE step must contribute its real 1.5-2ms so SUB+PRE telescopes to 1.00x.
-		const int64_t maxGameStep = seededEntry ? maxValidDt : (std::max)((realDt * 5LL) / 4LL, nomPer);
-		stepQpc = (std::clamp)(dtGame, minStepQpc, (std::min)(maxGameStep, maxValidDt));
+		const int64_t dtGame = (static_cast<int64_t>(p.timeMs - m_subPrevTimeMs) * freqLi.QuadPart) / 1000LL;
+		stepQpc = ResolveSubtickGameStepQpc(dtGame, realDt, nomPer, minStepQpc, maxValidDt, freqLi.QuadPart, seededEntry);
 	}
 	const int64_t prevSpan = (m_subPrevSpanQpc > 0) ? m_subPrevSpanQpc : ((prev.valid && prev.periodQpc > 0) ? prev.periodQpc : nomPer);
-	const int64_t maxSpan  = (std::min)(maxValidDt, (std::max)((std::max)(usePer * 2LL, realDt * 2LL), stepQpc * 2LL));
-	const int64_t spanQpc  = (std::clamp)(TargetTravelSpanQpc(prev.mode, stepQpc, uPrev, prevSpan), minStepQpc, maxSpan);
+	const int64_t spanQpc  = ResolveSubtickTravelSpanQpc(prev.mode, stepQpc, uPrev, prevSpan, usePer, realDt, minStepQpc, maxValidDt);
 	usePer = ResolveSubtickPlaybackPeriodQpc(usePer, nomPer, onTargetHi, realDt, spanQpc,
 	                                         m_preRenderGapEmaQpc, preRender, m_lastSubWasPreRender, seededEntry,
 	                                         m_gameGapEmaQpc, lastBeforeSim, maxValidDt);
@@ -779,10 +775,11 @@ void Camera1000Hz::FinalizeSubtickHandoff(Snapshot &next, uint64_t frameId, int6
 		next.simPeriodQpc = prevSubPeriod;
 	const bool keepSubTimeline = !subExiting && allow && !next.snapped &&
 	                             (mc::IsSubtickEngineActiveFlag() || (prevSubPeriod > 0 && prevSubPeriod < usePeriod));
+	const bool hasLiveSubPeriod = keepSubTimeline && prevSubPeriod > 0;
 	m_subLast = SubCamState{};
 	m_subLast.baseFrameId = frameId; m_subLast.publishQpc = originQpc;
 	m_subPrevWallQpc = originQpc;
-	m_subLast.periodQpc = keepSubTimeline ? prevSubPeriod : usePeriod;
+	m_subLast.periodQpc = ResolveHandoffSubtickPeriodQpc(keepSubTimeline, prevSubPeriod, usePeriod);
 	m_subLast.currYaw = next.currYaw; m_subLast.currPitch = next.currPitch; m_subLast.currRoll = next.currRoll;
 	m_subLast.nonMouseDYaw = next.nonMouseDYaw; m_subLast.nonMouseDPitch = next.nonMouseDPitch; m_subLast.nonMouseDRoll = next.nonMouseDRoll;
 	memcpy(m_subLast.currTargetPos, next.currTargetPos, sizeof(m_subLast.currTargetPos));
@@ -796,11 +793,13 @@ void Camera1000Hz::FinalizeSubtickHandoff(Snapshot &next, uint64_t frameId, int6
 	m_subLast.liveMouseGain = next.liveMouseGain; m_subLast.liveMouseGainPitch = next.liveMouseGainPitch;
 	m_subLast.baseRawX = next.baseRawX; m_subLast.baseRawY = next.baseRawY;
 	m_subLast.mode = next.mode; m_subLast.pitchClampDir = next.pitchClampDir; m_subLast.mouseIgnored = next.mouseIgnored; m_subLast.vehicleAttached = next.vehicleAttached; m_subLast.valid = !subExiting && allow && !next.snapped;
-	m_subSeededFromSim = !keepSubTimeline && m_subLast.valid;
-	if (m_subSeededFromSim) {
+	m_subSeededFromSim = !hasLiveSubPeriod && m_subLast.valid;
+	if (m_subLast.valid) {
 		uint32_t simTimeMs = 0u;
 		if (FastReadGtaBytes(reinterpret_cast<const void *>(gta::kTimerTimeMs), &simTimeMs, sizeof(simTimeMs)) && simTimeMs > 0u)
 			m_subPrevTimeMs = simTimeMs;
+	} else {
+		m_subPrevTimeMs = 0u;
 	}
 	// On subExiting, leave m_subCam intact while baseFrameId < frameId so RenderThread Replay frames of frameId-1
 	// never flip useSub true->false mid-frameId before SubmitSlot publishes frameId (zero backward camera snap!).

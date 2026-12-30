@@ -132,6 +132,39 @@ inline int64_t ResolveSubtickPlaybackPeriodQpc(int64_t usePer, int64_t nomPer, i
 	return usePer;
 }
 
+// Never seed m_subLast / m_subCam with periodQpc=0 on the entry origIdle tick where SubtickEngine
+// turns active before any subtick has run (prevSubPeriod == 0), or Subtick #1 drops uPrev to 0 and
+// teleports the camera ahead of the vehicle (#258/#607953).
+inline int64_t ResolveHandoffSubtickPeriodQpc(bool keepSubTimeline, int64_t prevSubPeriod, int64_t usePeriod) noexcept
+{
+	return (keepSubTimeline && prevSubPeriod > 0) ? prevSubPeriod : usePeriod;
+}
+
+// Preserve GTA:SA's actual CTimer physics step (up to GTA's 100 ms single-tick cap) when a stall
+// inside the preceding Game+List / Scene3D delayed CTimer::Update into a short wall-dt subtick (#258/#607953).
+inline int64_t ResolveSubtickGameStepQpc(int64_t dtGame, int64_t realDt, int64_t nomPer,
+                                         int64_t minStepQpc, int64_t maxValidDt, int64_t qpcFreq,
+                                         bool seededEntry) noexcept
+{
+	const int64_t gtaMaxTickQpc = (qpcFreq > 0) ? ((qpcFreq * 100LL) / 1000LL) : maxValidDt;
+	const int64_t maxGameStep = seededEntry
+		? maxValidDt
+		: (std::max)((std::max)((realDt * 5LL) / 4LL, nomPer), gtaMaxTickQpc);
+	return (std::clamp)(dtGame, minStepQpc, (std::min)(maxGameStep, maxValidDt));
+}
+
+// Preserve full unplayed carry (prevSpan + stepQpc) across a short follow-up PRE/SUB tick right after
+// a long physics step so playback drains smoothly at 1.15x instead of truncating and warping (#258/#607953).
+inline int64_t ResolveSubtickTravelSpanQpc(int16_t mode, int64_t stepQpc, float uPrev, int64_t prevSpan,
+                                           int64_t usePer, int64_t realDt, int64_t minStepQpc,
+                                           int64_t maxValidDt) noexcept
+{
+	const int64_t carryCap = (uPrev > 0.0f && prevSpan > 0) ? (prevSpan + stepQpc) : 0LL;
+	const int64_t maxSpan  = (std::min)(maxValidDt,
+		(std::max)((std::max)((std::max)(usePer * 2LL, realDt * 2LL), stepQpc * 2LL), carryCap));
+	return (std::clamp)(TargetTravelSpanQpc(mode, stepQpc, uPrev, prevSpan), minStepQpc, maxSpan);
+}
+
 // Guards initial pitch seed against mods like sensfix.asi that lower accelH for aiming (e.g. m53)
 // without lowering accelV (#442/#477435: 4.0*accelV = +0.002520 vs -2.5*accelH = -0.000281 -> 9x pitch kick).
 inline float ComputeSeedScalePitch(int16_t mode, float mulYaw, float mulPitch,

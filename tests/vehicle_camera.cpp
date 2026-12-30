@@ -146,6 +146,26 @@ static int CheckHandoff()
 		InterpolateCameraTarget(18, ancPrev, p2, 1.0f - a2, x2);
 		check(x2[0] + 1e-4f >= x1[0], "post-freeze period stretch teleported camera backwards (#258/#538528)");
 	}
+	// #258/#607953: Entry origIdle when SubtickEngine flips active before any subtick has run has prevSubPeriod=0.
+	// ResolveHandoffSubtickPeriodQpc must fall back to usePeriod (never 0) so Subtick #1 keeps exact uPrev carry
+	// instead of snapping the camera +3m ahead of the vehicle.
+	check(ResolveHandoffSubtickPeriodQpc(true, 0, 25000) == 25000,
+	      "entry origIdle with keepSubTimeline=true and prevSubPeriod=0 seeded periodQpc=0 (#258/#607953)");
+	check(ResolveHandoffSubtickPeriodQpc(true, 10000, 25000) == 10000,
+	      "active subtick handoff lost live prevSubPeriod");
+	check(ResolveHandoffSubtickPeriodQpc(false, 10000, 25000) == 25000,
+	      "non-subtick handoff ignored usePeriod");
+	// #258/#607953 (f=14049->14050, f=15189->15190): A 48ms Game+List stall advances CTimer::m_snTimeInMilliseconds
+	// by 48ms on the next 6ms wall-dt subtick, then a 7ms PRE follows with uPrev=0.83. Both the 48ms physics step
+	// and the carried prevSpan must survive into spanQpc so playback drains smoothly at 1.15x instead of warping 3.3x.
+	constexpr int64_t kMaxValid = 250000LL;
+	const int64_t step48 = ResolveSubtickGameStepQpc(48000, 6000, kNom100, 1000, kMaxValid, kFreq, false);
+	check(step48 == 48000, "48ms post-stall physics step was compressed to realDt (#258/#607953)");
+	const int64_t stepCap = ResolveSubtickGameStepQpc(180000, 6000, kNom100, 1000, kMaxValid, kFreq, false);
+	check(stepCap == 100000, "extreme >100ms dtGame was not capped at GTA 100ms tick limit");
+	const int64_t spanFollow = ResolveSubtickTravelSpanQpc(18, 7000, 0.83f, 48000, 14000, 7000, 1000, kMaxValid);
+	check(spanFollow >= 46000 && spanFollow <= 47500,
+	      "short PRE after 48ms step truncated carried prevSpan to 2*usePer (#258/#607953)");
 	return failures;
 }
 
