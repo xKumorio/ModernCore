@@ -440,8 +440,9 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 
 	const bool atomicWillBeLit = (geomFlags & rw::kRpGeomLight) != 0;
 	const bool hasNormals = cg->hasNormals && (geomFlags & rw::kRpGeomNormals) != 0;
-	const bool spatial = atomicWillBeLit && LightBindings().count && UseWorldLights(isCarPipe, PedAttachLock::IsInVehicleRender(),
-	                                                    PedAttachLock::IsInPedRender(), PedAttachLock::IsInPedWeaponRender());
+	const bool spatial = atomicWillBeLit && LightBindings().count && UseWorldLights(
+		isCarPipe, PedAttachLock::IsInVehicleRender(), PedAttachLock::IsInPedRender(),
+		PedAttachLock::IsInPedWeaponRender(), PedAttachLock::IsInCObjectRender());
 	RwLightSnap curLights{};
 	uint32_t packedLight = 0u;
 	bool usePackedLight = false;

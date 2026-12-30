@@ -55,9 +55,10 @@ int main()
 			const auto accessory = sample(UseWorldLights(false, true, false, false));
 			const auto ped = sample(UseWorldLights(false, false, true, false));
 			const auto weapon = sample(UseWorldLights(false, false, false, true));
-			Check(ltmReads == 4, "per-entity light was skipped");
+			const auto cObject = sample(UseWorldLights(false, false, false, false, true));
+			Check(ltmReads == 5, "per-entity light was skipped (including SA-MP CObject attach #514)");
 			const float expected[] = {rgb.r, rgb.g, rgb.b};
-			for (auto *entity : { &car, &accessory, &ped, &weapon }) {
+			for (auto *entity : { &car, &accessory, &ped, &weapon, &cObject }) {
 				for (int c = 0; c < 3; ++c) {
 					const float light = sun == 0.f ? entity->sun[c] : entity->amb[c];
 					const float target = sun == 0.f ? expected[c] : .45f + expected[c] * .45f;

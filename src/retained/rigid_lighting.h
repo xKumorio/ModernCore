@@ -12,9 +12,12 @@ struct RwLightSnap {
 	bool  valid  = false;
 };
 
-inline bool UseWorldLights(bool carPipe, bool vehicle, bool ped, bool weapon)
+// World buildings/roads use per-pixel spatial light volumes so nearby entity lights never tint
+// whole buildings. Vehicles, peds, weapons, and CObjects (including SA-MP Attach Objects, #174/#514)
+// receive per-entity SetupLighting() extra directional RpLights (kLightExtraDirs[0..5]).
+inline bool UseWorldLights(bool carPipe, bool vehicle, bool ped, bool weapon, bool cObject = false)
 {
-	return !carPipe && !vehicle && !ped && !weapon;
+	return !carPipe && !vehicle && !ped && !weapon && !cObject;
 }
 
 inline void AddRigidPointLights(RwLightSnap &out, bool spatial,
