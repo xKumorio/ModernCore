@@ -779,6 +779,7 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 	SentinelOnHealthyFrame();
 
 	bool wantTrimPools = false;
+	bool wantAggressiveTexPoolTrim = false;
 	bool wantResumeTexPool = false;
 	uint32_t trimFreeVa = 0u;
 	const uint64_t vaPollNowMs = GetTickCount64();
@@ -787,6 +788,8 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 		uint32_t freeVa = 0;
 		const bool trim = SentinelTakeVaTrimRequest(freeVa);
 		m_lastFreeVaMb.store(freeVa, std::memory_order_relaxed);
+		const uint32_t texPoolPauseMb = ComputeTexArrayPoolPauseThresholdMb(
+			m_presenter.AdapterVramMb(), m_presenter.AdapterSharedMb(), kLowVaCritThresholdMB);
 		const size_t staging = UpdateRawPoolPressure(freeVa);
 		UpdateTex2DPoolBudget(freeVa);
 		UpdatePendingCpuTrimBudget(freeVa); m_deferQueue.SetFreeVaMb(freeVa);
@@ -806,7 +809,8 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 			if (freeVa == 0u || freeVa >= 160u)
 				EnableTextureBackup();
 			const bool critVa = (freeVa > 0u && freeVa < kLowVaCritThresholdMB);
-			if (critVa) m_texPoolPausedForVa = true;
+			const bool pauseTexPool = (freeVa > 0u && freeVa < texPoolPauseMb);
+			if (pauseTexPool) { m_texPoolPausedForVa = true; wantAggressiveTexPoolTrim = true; }
 			FlushPendingCpuTrims(0u, critVa);
 			RawByteBufTrim(); TrimIdleFontAtlasCache(this);
 			m_recentUploads.Trim();
@@ -817,7 +821,7 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 			m_trimTexThrough = nextFrameId;
 			trimFreeVa = freeVa;
 			wantTrimPools = true;
-		} else if (m_texPoolPausedForVa && (freeVa == 0u || freeVa >= kLowVaCritThresholdMB + 64u)) {
+		} else if (m_texPoolPausedForVa && (freeVa == 0u || freeVa >= texPoolPauseMb + 64u)) {
 			m_texPoolPausedForVa = false;
 			wantResumeTexPool = true;
 		}
@@ -884,9 +888,9 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 	m_mapReserve.EndFrame(MapTextureReserve::ShouldDisableForVa(wantTrimPools, trimFreeVa, kLowVaCritThresholdMB),
 	                      MapTextureReserve::ShouldResumeForVa(m_lastFreeVaMb, kLowVaCritThresholdMB));
 	if (wantTrimPools)
-		m_curCmd->Emit(CmdOp::RetainedTrimPools, CmdSetU32{ 0, trimFreeVa });
+		m_curCmd->Emit(CmdOp::RetainedTrimPools, CmdSetU32{ wantAggressiveTexPoolTrim ? 2u : 0u, trimFreeVa });
 	else if (wantResumeTexPool)
-		m_curCmd->Emit(CmdOp::RetainedTrimPools, CmdSetU32{ 1, 0u });
+		m_curCmd->Emit(CmdOp::RetainedTrimPools, CmdSetU32{ 1u, 0u });
 	// Evictions at frame START, so a freed Texture2DArray slice never collides with this frame's draws.
 	{
 		m_evictScratch.clear();

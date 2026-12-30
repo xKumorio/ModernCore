@@ -174,6 +174,18 @@ inline constexpr size_t ComputeDeferredReleaseBatchLimit(size_t pendingCount,
 	return (pendingCount > 512u) ? 256u : 64u;
 }
 
+// 32-bit VA threshold below which RetainedGpu's optional TexArrayPool pauses and releases its
+// Texture2DArray copies (falling back seamlessly to direct standalone SRVs). On UMA iGPUs
+// (vram <= 512 MB, shared >= 2048 MB), Texture2DArray copies consume 32-bit process VA directly,
+// so reclaiming up to 128 MB below 450 MB leaves headroom for 1000-texture hub bursts (#497).
+inline constexpr uint32_t ComputeTexArrayPoolPauseThresholdMb(uint32_t adapterVramMb,
+                                                              uint32_t adapterSharedMb,
+                                                              uint32_t critVaMb = 260u) noexcept
+{
+	const bool isUmaIgpu = (adapterVramMb > 0u && adapterVramMb <= 512u && adapterSharedMb >= 2048u);
+	return isUmaIgpu ? ((critVaMb > 450u) ? critVaMb : 450u) : critVaMb;
+}
+
 // Classifies high-EU Intel Gen12+ adapters (Iris Xe 80-96 EU, Arc) vs low-EU Intel UHD iGPUs.
 // Excludes Alder Lake-N / Twin Lake (0x46D0..0x46DF) and Tiger/Alder/Raptor Lake UHD iGPUs
 // (e.g. 0xA7A8 48-EU Raptor Lake-U UHD, #239) so 128 MB UMA UHD parts use compact low-end

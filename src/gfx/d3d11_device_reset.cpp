@@ -266,6 +266,9 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 		RebuildLiveResourcesAfterDeviceLoss();
 		if (m_presenter.NoteDeviceLossIfRemoved("RebuildLiveResources")) return D3DERR_DEVICELOST;
 		const uint32_t recoverVa = SentinelQueryFreeVaMB();
+		const uint32_t texPoolPauseMb = ComputeTexArrayPoolPauseThresholdMb(
+			m_presenter.AdapterVramMb(), m_presenter.AdapterSharedMb(), kLowVaCritThresholdMB);
+		m_texPoolPausedForVa = (recoverVa > 0u && recoverVa < texPoolPauseMb);
 		UpdateRawPoolPressure(recoverVa);
 		UpdateTex2DPoolBudget(recoverVa);
 		UpdatePendingCpuTrimBudget(recoverVa); m_deferQueue.SetFreeVaMb(recoverVa);
@@ -344,6 +347,8 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 	m_curCmd->Emit(CmdOp::ResetState, CmdSetU32{ 0, 0 });
 	EmitTargets();
 	ReplayAllStateToCmd();
+	if (m_texPoolPausedForVa)
+		m_curCmd->Emit(CmdOp::RetainedTrimPools, CmdSetU32{ 2u, SentinelQueryFreeVaMB() });
 	RecordLifecycle(LifecycleEvent::Reset, m_pp.BackBufferWidth, m_pp.BackBufferHeight);
 	if (IsGta10US()) {
 		m_postFxRasterPending = true;

@@ -212,7 +212,7 @@ bool D3D11Executor::ExecuteRetainedOp(CmdOp op, const void *pay, const FrameCmdB
 				return true;
 			}
 			const uint32_t freeVa = trimCmd ? trimCmd->value : 0u;
-			const bool aggressive = (freeVa != 0u && freeVa < kLowVaCritThresholdMB);
+			const bool aggressive = (trimCmd && trimCmd->index == 2u) || (freeVa != 0u && freeVa < kLowVaCritThresholdMB);
 			// Upload scratch is not referenced by replay. Drop its high-water dimensions under VA pressure.
 			ReleaseTexUploadStaging();
 			std::vector<std::vector<uint8_t>>().swap(m_shadowCpuPool);

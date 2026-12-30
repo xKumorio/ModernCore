@@ -175,6 +175,12 @@ void TestTex2DPoolBudgetPolicy()
 	Check(ComputeTdrDemoteLevel(3u) == 2u, "2 TDRs at L3 demotes to L2 (passthrough)");
 	Check(ComputeTdrDemoteLevel(2u) == 1u, "2 TDRs at L2 demotes to L1");
 	Check(ComputeTdrDemoteLevel(1u) == 1u, "L1 stays at L1");
+
+	Check(ComputeTexArrayPoolPauseThresholdMb(128u, 3967u) == 450u, "UMA Intel UHD 128MB pauses TexArrayPool below 450 MB VA (#497)");
+	Check(ComputeTexArrayPoolPauseThresholdMb(512u, 4096u) == 450u, "UMA 512MB iGPU pauses TexArrayPool below 450 MB VA");
+	Check(ComputeTexArrayPoolPauseThresholdMb(4096u, 8192u) == 260u, "Discrete 4GB GPU keeps 260 MB TexArrayPool pause threshold");
+	Check(ComputeTexArrayPoolPauseThresholdMb(1024u, 4096u) == 260u, "Discrete 1GB GPU keeps 260 MB TexArrayPool pause threshold");
+	Check(ComputeTexArrayPoolPauseThresholdMb(0u, 0u) == 260u, "Unknown adapter keeps 260 MB TexArrayPool pause threshold");
 }
 
 void TestRebuildMidRecoveryLoss()
