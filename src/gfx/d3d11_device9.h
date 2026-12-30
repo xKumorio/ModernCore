@@ -4,6 +4,7 @@
 #include "d3d9_clip_plane.h"
 #include "d3d9_shader_const_i.h"
 #include "raster_status.h"
+#include "../core/amazing_camera_extent.h"
 #include "../core/debug_cpu_profiler.h"
 #include "../core/debug_skin.h"
 #include "async_upload_queue.h"
@@ -299,6 +300,7 @@ public:
 		if (w >= 64u && h >= 64u) {
 			m_cachedClientW.store(w, std::memory_order_relaxed);
 			m_cachedClientH.store(h, std::memory_order_relaxed);
+			if (m_hwnd) UpdateAmazingClientRectTarget(m_hwnd, w, h);
 		}
 	}
 	void FlushArenaIfNearFull(uint32_t incomingBytes);

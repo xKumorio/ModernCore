@@ -462,7 +462,7 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 			if (startingAmazing)
 				return 0;
 			// Windows restores a window that is minimized while a mode change is still being applied.
-			const bool allowMinimize = ShouldMinimizeOnFullscreenDeactivation(SentinelEnv().hasAmazing);
+			const bool allowMinimize = ShouldMinimizeOnFullscreenDeactivation(SentinelEnv().hasAmazing, IsAmazingClientRectGuarded());
 			const bool minimizeFirst = allowMinimize && ShouldMinimizeBeforeDisplayRelease(device->NeedsDisplayRelease(), device->IsExclusiveFullscreenActive());
 			if (!minimizeFirst) device->OnFullscreenDeactivated();
 			// Recheck after leaving exclusive mode. A failed style query is not a borderless window.
@@ -496,6 +496,8 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 		else if (wParam == static_cast<WPARAM>(GWL_EXSTYLE))
 			ss->styleNew = SanitizeBorderlessExStyle(static_cast<uint32_t>(ss->styleNew), keepDxgiFse);
 	}
+	if (msg == WM_SIZE && wParam == SIZE_MINIMIZED && SentinelEnv().hasAmazing && IsAmazingClientRectGuarded())
+		return 0;
 	if (msg == WM_SIZE && wParam != SIZE_MINIMIZED && device && !device->IsInMainSwapOp()) {
 		const UINT w = LOWORD(lParam);
 		const UINT h = HIWORD(lParam);
@@ -1273,6 +1275,7 @@ void ShutdownD3D9Bridge()
 {
 	SetLoadLibraryBridgeHooks(nullptr, nullptr);
 	UninstallAmazingCameraExtent();
+	UninstallAmazingClientRectGuard();
 	if (g_ldrNotifyCookie) {
 		if (HMODULE ntdll = GetModuleHandleA("ntdll.dll")) {
 			if (auto unregFn = reinterpret_cast<LdrUnregisterDllNotificationFn>(GetProcAddress(ntdll, "LdrUnregisterDllNotification")))

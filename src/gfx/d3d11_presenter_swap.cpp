@@ -4,6 +4,7 @@
 #include "d3d11_presenter.h"
 #include "d3d11_formats.h"
 #include "swapchain_transition.h"
+#include "../core/amazing_camera_extent.h"
 #include "../core/config.h"
 #include "../core/delay_load_guard.h"
 #include "../core/debug_diag.h"
@@ -497,7 +498,7 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 				if ((exSt & WS_EX_APPWINDOW) == 0 || (exSt & WS_EX_TOOLWINDOW) != 0)
 					SetWindowLongW(m_hwnd, GWL_EXSTYLE, (exSt & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
 				const bool dropOnExit = !stillFocused && (curSt & WS_CAPTION) == 0u;
-				if (dropOnExit && !ShouldMinimizeOnFullscreenDeactivation(SentinelEnv().hasAmazing)) {
+				if (dropOnExit && !ShouldMinimizeOnFullscreenDeactivation(SentinelEnv().hasAmazing, IsAmazingClientRectGuarded())) {
 					// HWND_BOTTOM atomically clears WS_EX_TOPMOST and lowers below all non-topmost windows
 					// without briefly raising the window to the top of non-topmost apps (HWND_NOTOPMOST).
 					const UINT swpFlags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE |

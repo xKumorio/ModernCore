@@ -122,6 +122,8 @@ bool ProxyD3D11Device9::Initialize(D3DPRESENT_PARAMETERS &startupParams)
 		swapH = static_cast<UINT>(cr.bottom - cr.top);
 		UpdateCachedClientSize(swapW, swapH);
 	}
+	if (SentinelEnv().hasAmazing && m_hwnd)
+		InstallAmazingClientRectGuard(m_hwnd, swapW, swapH);
 	// Keep BackBufferWidth/Height consistent with the requested resolution: never 1920x1080 in Initialize and
 	// 1280x720 in ResetInternal. When CDS_FULLSCREEN succeeded, swapW/H == baseW/H.
 	m_pp.BackBufferWidth  = (m_pp.BackBufferWidth  >= 64u) ? baseW : swapW;

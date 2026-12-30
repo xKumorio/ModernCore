@@ -6,6 +6,7 @@
 #include "../core/config.h"
 #include "../core/debug_diag.h"
 #include "../core/log.h"
+#include "../core/patch.h"
 #include "../core/sentinel.h"
 #include "../core/util_inline.h"
 
@@ -789,3 +790,78 @@ bool D11Surface9::RebuildForNewDevice(ID3D11Device *dev)
 }
 
 } // namespace mc::gfx
+
+namespace mc {
+
+namespace {
+
+using GetClientRectFn = BOOL(WINAPI *)(HWND, LPRECT);
+GetClientRectFn g_origGetClientRect = nullptr;
+std::atomic<bool> g_crInstalled{ false };
+std::atomic<bool> g_crActive{ false };
+std::atomic<void *> g_crHwnd{ nullptr };
+std::atomic<uint32_t> g_crW{ 0u };
+std::atomic<uint32_t> g_crH{ 0u };
+
+BOOL WINAPI hkAmazingGetClientRect(HWND hWnd, LPRECT lpRect)
+{
+	const BOOL ok = g_origGetClientRect ? g_origGetClientRect(hWnd, lpRect) : FALSE;
+	if (ok && lpRect && g_crActive.load(std::memory_order_acquire) &&
+	    hWnd && hWnd == static_cast<HWND>(g_crHwnd.load(std::memory_order_relaxed)) &&
+	    (lpRect->right <= lpRect->left || lpRect->bottom <= lpRect->top) &&
+	    IsIconic(hWnd)) {
+		const uint32_t w = g_crW.load(std::memory_order_relaxed);
+		const uint32_t h = g_crH.load(std::memory_order_relaxed);
+		if (w >= 64u && h >= 64u) {
+			lpRect->left   = 0;
+			lpRect->top    = 0;
+			lpRect->right  = static_cast<LONG>(w);
+			lpRect->bottom = static_cast<LONG>(h);
+		}
+	}
+	return ok;
+}
+
+} // namespace
+
+void UpdateAmazingClientRectTarget(void *hwnd, uint32_t width, uint32_t height) noexcept
+{
+	if (hwnd) g_crHwnd.store(hwnd, std::memory_order_relaxed);
+	if (width >= 64u && height >= 64u) {
+		g_crW.store(width, std::memory_order_relaxed);
+		g_crH.store(height, std::memory_order_relaxed);
+	}
+}
+
+bool InstallAmazingClientRectGuard(void *hwnd, uint32_t width, uint32_t height)
+{
+	UpdateAmazingClientRectTarget(hwnd, width, height);
+	if (!g_crInstalled.exchange(true, std::memory_order_acq_rel)) {
+		HMODULE user32 = GetModuleHandleA("user32.dll");
+		if (!user32) user32 = LoadLibraryA("user32.dll");
+		if (user32 && PatchExportJump5(user32, "GetClientRect",
+		                               reinterpret_cast<void *>(&hkAmazingGetClientRect),
+		                               reinterpret_cast<void **>(&g_origGetClientRect))) {
+			g_crActive.store(true, std::memory_order_release);
+			LogInfo("AmazingClientRectGuard: armed on user32!GetClientRect (%ux%u)", width, height);
+		} else {
+			LogWarn("AmazingClientRectGuard: user32!GetClientRect hook failed -> falling back to HWND_BOTTOM");
+		}
+	} else if (g_origGetClientRect) {
+		g_crActive.store(true, std::memory_order_release);
+	}
+	return g_crActive.load(std::memory_order_acquire);
+}
+
+bool IsAmazingClientRectGuarded() noexcept
+{
+	return g_crActive.load(std::memory_order_acquire);
+}
+
+void UninstallAmazingClientRectGuard() noexcept
+{
+	g_crActive.store(false, std::memory_order_release);
+	g_crHwnd.store(nullptr, std::memory_order_release);
+}
+
+} // namespace mc

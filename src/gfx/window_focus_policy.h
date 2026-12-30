@@ -97,11 +97,13 @@ inline bool ShouldPostFullscreenDeactivation(bool fullscreenWindow, bool visible
 
 // Amazing Online (libcef.dll CefRenderWidgetHostViewOSR::GetScreenInfo, #319) calls
 // CefRenderHandler::GetViewRect() on a background thread and aborts with CHECK_GT(view_rect.width, 0)
-// (0x80000003 at libcef.dll+0x27BB2D) if the HWND is minimized (GetClientRect == 0x0) while D3D9 stays
-// active without D3DERR_DEVICELOST. Lower Amazing's borderless window to HWND_BOTTOM instead of minimizing.
-inline bool ShouldMinimizeOnFullscreenDeactivation(bool hasAmazing) noexcept
+// (0x80000003 at libcef.dll+0x27BB2D) if GetClientRect returns 0x0 while minimized.
+// When AmazingClientRectGuard is active (returning the cached non-zero client rect while iconic and
+// swallowing WM_SIZE(SIZE_MINIMIZED)), real SW_MINIMIZE works cleanly without crashing CEF; otherwise
+// fall back to lowering Amazing's borderless window to HWND_BOTTOM.
+inline bool ShouldMinimizeOnFullscreenDeactivation(bool hasAmazing, bool clientRectGuarded = false) noexcept
 {
-	return !hasAmazing;
+	return !hasAmazing || clientRectGuarded;
 }
 
 // Win / Alt+Tab: releasing the emulated display mode before SW_MINIMIZE makes Windows restore the game window

@@ -133,6 +133,43 @@ int main()
 	delayed(true, 2, false, false, true);
 	delayed(false, 1, false, true, false);
 	delayed(true, 1, true, false, false);
+	// When AmazingClientRectGuard is armed, Amazing Online minimizes cleanly (SW_MINIMIZE) while
+	// GetClientRect stays non-zero when iconic and WM_SIZE(SIZE_MINIMIZED) is swallowed for CEF safety.
+	if (!mc::InstallAmazingClientRectGuard(hwnd, 1920u, 1080u) || !mc::IsAmazingClientRectGuarded()) {
+		puts("FAIL: InstallAmazingClientRectGuard did not arm on user32!GetClientRect");
+		++errors;
+	} else {
+		run(true, 2, true, false, true, true, false);
+		delayed(true, 2, false, true, false);
+		// Verify WM_SIZE(SIZE_MINIMIZED) is swallowed when guarded on Amazing.
+		env.hasAmazing = true;
+		bool prevSawMinSize = false;
+		g_prevWndProc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT {
+			if (m == WM_SIZE && w == SIZE_MINIMIZED) return 42;
+			return DefWindowProcW(h, m, w, l);
+		};
+		prevSawMinSize = (hkGameWndProc(hwnd, WM_SIZE, SIZE_MINIMIZED, 0) == 42);
+		g_prevWndProc = DefWindowProcW;
+		if (prevSawMinSize) {
+			puts("FAIL: WM_SIZE(SIZE_MINIMIZED) leaked to Amazing WndProc while guarded");
+			++errors;
+		}
+		// Verify GetClientRect returns the cached 1920x1080 rect on an iconic top-level window.
+		HWND top = CreateWindowExW(WS_EX_APPWINDOW, L"STATIC", L"", WS_POPUP | WS_MINIMIZE,
+		                           0, 0, 1920, 1080, nullptr, nullptr, nullptr, nullptr);
+		if (top && IsIconic(top)) {
+			mc::UpdateAmazingClientRectTarget(top, 1920u, 1080u);
+			RECT rc{};
+			if (!GetClientRect(top, &rc) || rc.right != 1920 || rc.bottom != 1080) {
+				printf("FAIL: guarded GetClientRect on iconic Amazing HWND returned %ldx%ld\n",
+				       rc.right - rc.left, rc.bottom - rc.top);
+				++errors;
+			}
+			mc::UpdateAmazingClientRectTarget(hwnd, 1920u, 1080u);
+		}
+		if (top) DestroyWindow(top);
+		mc::UninstallAmazingClientRectGuard();
+	}
 	// An unavailable legacy style query must not turn a captioned window into fullscreen.
 	SetWindowLongW(hwnd, GWL_STYLE, WS_POPUP | WS_CAPTION);
 	dev->OnWindowActivated();
@@ -157,8 +194,9 @@ int main()
 	    ShouldSuppressAmazingStartupDeactivation(true, true, false, false, 2u, false) ||
 	    ShouldSuppressAmazingStartupDeactivation(true, true, false, false, 80u, true) ||
 	    ShouldSuppressAmazingStartupDeactivation(false, true, false, false, 1u, true, true) ||
-	    ShouldMinimizeOnFullscreenDeactivation(true) ||
-	    !ShouldMinimizeOnFullscreenDeactivation(false)) {
+	    ShouldMinimizeOnFullscreenDeactivation(true, false) ||
+	    !ShouldMinimizeOnFullscreenDeactivation(true, true) ||
+	    !ShouldMinimizeOnFullscreenDeactivation(false, false)) {
 		puts("FAIL: Amazing focus policy mismatch");
 		++errors;
 	}
