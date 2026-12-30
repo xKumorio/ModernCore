@@ -410,6 +410,16 @@ int main()
 		      "critical VA trim (<260 MB) disables MapTextureReserve");
 		Check(!MapTextureReserve::ShouldDisableForVa(false, 220u, 260u),
 		      "no trim flag never disables MapTextureReserve");
+		// #497: UMA iGPUs (vram <= 512 MB, shared >= 2048 MB) share the 450 MB VA pause threshold so
+		// MapTextureReserve drains its 128 MB UMA reserve before 32-bit VA plunges below 260 MB.
+		const uint32_t umaPauseMb = ComputeTexArrayPoolPauseThresholdMb(128u, 3967u, 260u);
+		Check(MapTextureReserve::ShouldDisableForVa(true, 310u, umaPauseMb),
+		      "UMA 310 MB VA trim drains MapTextureReserve below 450 MB (#497)");
+		Check(!MapTextureReserve::ShouldDisableForVa(true, 479u, umaPauseMb),
+		      "UMA 479 MB VA trim keeps MapTextureReserve alive");
+		Check(!MapTextureReserve::ShouldResumeForVa(513u, umaPauseMb) &&
+		      MapTextureReserve::ShouldResumeForVa(514u, umaPauseMb),
+		      "UMA MapTextureReserve resumes with 64 MB hysteresis at 514 MB (#497)");
 		Check(ComputeAsyncBackupQueueBudget(479u, 260u) == 64u * 1024u * 1024u &&
 		      ComputeAsyncBackupQueueBudget(320u, 260u) == 16u * 1024u * 1024u &&
 		      ComputeAsyncBackupQueueBudget(220u, 260u) == 0u,

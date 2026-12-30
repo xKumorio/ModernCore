@@ -174,10 +174,10 @@ inline constexpr size_t ComputeDeferredReleaseBatchLimit(size_t pendingCount,
 	return (pendingCount > 512u) ? 256u : 64u;
 }
 
-// 32-bit VA threshold below which RetainedGpu's optional TexArrayPool pauses and releases its
-// Texture2DArray copies (falling back seamlessly to direct standalone SRVs). On UMA iGPUs
-// (vram <= 512 MB, shared >= 2048 MB), Texture2DArray copies consume 32-bit process VA directly,
-// so reclaiming up to 128 MB below 450 MB leaves headroom for 1000-texture hub bursts (#497).
+// 32-bit VA threshold below which optional GPU texture caches (RetainedGpu's TexArrayPool and
+// MapTextureReserve) pause and release their pre-cached copies. On UMA iGPUs (vram <= 512 MB,
+// shared >= 2048 MB), both pools consume 32-bit process VA directly, so reclaiming up to 256 MB
+// below 450 MB leaves headroom for 1000-texture hub bursts before hitting critical VA (#497).
 inline constexpr uint32_t ComputeTexArrayPoolPauseThresholdMb(uint32_t adapterVramMb,
                                                               uint32_t adapterSharedMb,
                                                               uint32_t critVaMb = 260u) noexcept

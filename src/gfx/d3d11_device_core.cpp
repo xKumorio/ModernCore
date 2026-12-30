@@ -784,14 +784,14 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 	bool wantAggressiveTexPoolTrim = false;
 	bool wantResumeTexPool = false;
 	uint32_t trimFreeVa = 0u;
+	const uint32_t texPoolPauseMb = ComputeTexArrayPoolPauseThresholdMb(
+		m_presenter.AdapterVramMb(), m_presenter.AdapterSharedMb(), kLowVaCritThresholdMB);
 	const uint64_t vaPollNowMs = GetTickCount64();
 	if ((nextFrameId & 0x7Fu) == 0u || (vaPollNowMs - m_lastVaPollMs) >= 500ull) {
 		m_lastVaPollMs = vaPollNowMs;
 		uint32_t freeVa = 0;
 		const bool trim = SentinelTakeVaTrimRequest(freeVa);
 		m_lastFreeVaMb.store(freeVa, std::memory_order_relaxed);
-		const uint32_t texPoolPauseMb = ComputeTexArrayPoolPauseThresholdMb(
-			m_presenter.AdapterVramMb(), m_presenter.AdapterSharedMb(), kLowVaCritThresholdMB);
 		const size_t staging = UpdateRawPoolPressure(freeVa);
 		UpdateTex2DPoolBudget(freeVa);
 		UpdatePendingCpuTrimBudget(freeVa); m_deferQueue.SetFreeVaMb(freeVa);
@@ -887,8 +887,8 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 	DebugDumpOnSimFrameStart(nextFrameId, m_curCmd->FrameSeq(), menuActive, m_presenter.LastFocused(),
 	                         m_d3dCursorVis.load(std::memory_order_relaxed),
 	                         m_pp.BackBufferWidth, m_pp.BackBufferHeight);
-	m_mapReserve.EndFrame(MapTextureReserve::ShouldDisableForVa(wantTrimPools, trimFreeVa, kLowVaCritThresholdMB),
-	                      MapTextureReserve::ShouldResumeForVa(m_lastFreeVaMb, kLowVaCritThresholdMB));
+	m_mapReserve.EndFrame(MapTextureReserve::ShouldDisableForVa(wantTrimPools, trimFreeVa, texPoolPauseMb),
+	                      MapTextureReserve::ShouldResumeForVa(m_lastFreeVaMb, texPoolPauseMb));
 	if (wantTrimPools)
 		m_curCmd->Emit(CmdOp::RetainedTrimPools, CmdSetU32{ wantAggressiveTexPoolTrim ? 2u : 0u, trimFreeVa });
 	else if (wantResumeTexPool)
