@@ -1067,6 +1067,7 @@ void ProxyD3D11Device9::FlushArenaIfNearFull(uint32_t incomingBytes)
 		const size_t offWatermark = ComputeMidFrameArenaWatermarkBytes(freeVa, false, kLowVaCritThresholdMB, kLowVaSoftThresholdMB);
 		if (m_offscreenCmd.CmdBytes() > 0u && m_offscreenCmd.ArenaBytes() + incomingBytes + 64u > offWatermark) {
 			LogInfo("FlushArenaIfNearFull: flushing %zu KB offscreen arena mid-load", m_offscreenCmd.ArenaBytes() / 1024u);
+			SyncHeldDeviceRefs();
 			m_presenter.ExecuteOffscreenCmdSync(m_offscreenCmd, m_mainColor ? m_mainColor->Rtv() : nullptr);
 			m_offscreenCmd.Reset(0x80000000u | (++m_offscreenSeq));
 			m_offscreenDirty = false;
@@ -1119,6 +1120,7 @@ bool ProxyD3D11Device9::ReclaimSurfaceCpuWriteAccessLocked(D11Surface9 *surf, bo
 	auto flushPendingCmds = [&]() {
 		if (!allowFlushMainCmd) return;
 		if (m_offscreenCmd.CmdBytes() > 0u) {
+			SyncHeldDeviceRefs();
 			m_presenter.ExecuteOffscreenCmdSync(m_offscreenCmd, m_mainColor ? m_mainColor->Rtv() : nullptr);
 			m_offscreenCmd.Reset(0x80000000u | (++m_offscreenSeq));
 			m_offscreenDirty = false;

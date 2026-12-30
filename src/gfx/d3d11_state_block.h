@@ -19,19 +19,17 @@ inline bool HasStateBit256(const uint64_t mask[4], uint32_t idx)
 inline void AddRefTexPrivate(IDirect3DBaseTexture9 *tex)
 {
 	if (!tex) return;
-	const D3DRESOURCETYPE t = tex->GetType();
-	if (t == D3DRTYPE_TEXTURE)          static_cast<D11Texture9 *>(tex)->AddRefPrivate();
-	else if (t == D3DRTYPE_CUBETEXTURE) static_cast<D11CubeTexture9 *>(tex)->AddRefPrivate();
-	else                                tex->AddRef();
+	if (auto *t = AsOwnTexture9(tex))          t->AddRefPrivate();
+	else if (auto *c = AsOwnCubeTexture9(tex)) c->AddRefPrivate();
+	else                                       tex->AddRef();
 }
 
 inline void ReleaseTexPrivate(IDirect3DBaseTexture9 *tex)
 {
 	if (!tex) return;
-	const D3DRESOURCETYPE t = tex->GetType();
-	if (t == D3DRTYPE_TEXTURE)          static_cast<D11Texture9 *>(tex)->ReleasePrivate();
-	else if (t == D3DRTYPE_CUBETEXTURE) static_cast<D11CubeTexture9 *>(tex)->ReleasePrivate();
-	else                                tex->Release();
+	if (auto *t = AsOwnTexture9(tex))          t->ReleasePrivate();
+	else if (auto *c = AsOwnCubeTexture9(tex)) c->ReleasePrivate();
+	else                                       tex->Release();
 }
 
 class D11StateBlock9 final : public IDirect3DStateBlock9 {

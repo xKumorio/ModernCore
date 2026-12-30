@@ -34,9 +34,13 @@ bool CpuMirrorFits(size_t bytes, const char *what)
 // D11VertexBuffer9 & D11IndexBuffer9
 // -----------------------------------------------------------------------------
 
+const void *D11VertexBuffer9::s_vtbl = nullptr;
+const void *D11IndexBuffer9::s_vtbl  = nullptr;
+
 D11VertexBuffer9::D11VertexBuffer9(ProxyD3D11Device9 *dev, ID3D11Buffer *buf, UINT len, DWORD usage, DWORD fvf, D3DPOOL pool)
 	: m_dev(dev), m_buf(buf)
 {
+	if (!s_vtbl) s_vtbl = *reinterpret_cast<const void * const *>(this);
 	m_desc.Format = D3DFMT_VERTEXDATA;
 	m_desc.Type   = D3DRTYPE_VERTEXBUFFER;
 	m_desc.Usage  = usage;
@@ -393,6 +397,7 @@ HRESULT STDMETHODCALLTYPE D11VertexBuffer9::GetDesc(D3DVERTEXBUFFER_DESC *pDesc)
 D11IndexBuffer9::D11IndexBuffer9(ProxyD3D11Device9 *dev, ID3D11Buffer *buf, UINT len, DWORD usage, D3DFORMAT fmt, D3DPOOL pool)
 	: m_dev(dev), m_buf(buf)
 {
+	if (!s_vtbl) s_vtbl = *reinterpret_cast<const void * const *>(this);
 	m_desc.Format = fmt;
 	m_desc.Type   = D3DRTYPE_INDEXBUFFER;
 	m_desc.Usage  = usage;

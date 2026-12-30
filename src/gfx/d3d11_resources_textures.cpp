@@ -292,6 +292,8 @@ bool D11Texture9::RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ct
 // D11CubeTexture9
 // -----------------------------------------------------------------------------
 
+const void *D11CubeTexture9::s_vtbl = nullptr;
+
 D11CubeTexture9::D11CubeTexture9(ProxyD3D11Device9 *dev, ID3D11Texture2D *tex, ID3D11ShaderResourceView *srv,
                                  UINT edge, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool, bool needsCpuConv,
                                  bool autoGenMips)
@@ -299,6 +301,7 @@ D11CubeTexture9::D11CubeTexture9(ProxyD3D11Device9 *dev, ID3D11Texture2D *tex, I
 	  m_usage(usage), m_fmt(fmt), m_pool(pool), m_autoGenMips(autoGenMips),
 	  m_uniqueId(g_nextTexUniqueId.fetch_add(1ull, std::memory_order_relaxed))
 {
+	if (!s_vtbl) s_vtbl = *reinterpret_cast<const void * const *>(this);
 	if (m_dev) { m_dev->AddRef(); m_dev->RegisterLiveCube(this); }
 	if (m_tex) m_tex->AddRef();
 	if (m_srv) m_srv->AddRef();

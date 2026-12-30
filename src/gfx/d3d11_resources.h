@@ -688,9 +688,11 @@ public:
 	bool                      RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ctx);
 	// The last rebuild had nothing to refill this texture from. Render targets are redrawn, so they do not count.
 	bool                      PixelsLost() const { return m_pixelsLost && (m_usage & D3DUSAGE_RENDERTARGET) == 0; }
+	static const void        *StaticVtbl() { return s_vtbl; }
 	uint32_t m_lastRetainFrame = 0;
 
 private:
+	static const void        *s_vtbl;
 	ProxyD3D11Device9        *m_dev;
 	DualRefCount              m_refs;
 	ID3D11Texture2D          *m_tex = nullptr;
@@ -739,10 +741,12 @@ public:
 	void                        FlushForDraw(class FrameCmdBuffer &cmd, uint64_t fid, uint32_t needStart, uint32_t needEnd);
 	bool                        RebuildForNewDevice(ID3D11Device *dev);
 	bool                        DataLost() const { return m_dataLost && !IsDynamic(); }
+	static const void          *StaticVtbl() { return s_vtbl; }
 	uint32_t m_lastRetainFrame   = 0;
 	uint64_t m_mainCmdWriteFrame = 0;
 
 private:
+	static const void   *s_vtbl;
 	uint64_t m_uploadTicket = 0; // [Lock/Unlock caller] Consumed before accessing the CPU data.
 	TextureBackup        m_backup;
 	bool                 m_backupComplete   = false;
@@ -807,10 +811,12 @@ public:
 	void                       FlushForDraw(class FrameCmdBuffer &cmd, uint64_t fid, uint32_t needStart, uint32_t needEnd);
 	bool                       RebuildForNewDevice(ID3D11Device *dev);
 	bool                       DataLost() const { return m_dataLost && !IsDynamic(); }
+	static const void         *StaticVtbl() { return s_vtbl; }
 	uint32_t m_lastRetainFrame   = 0;
 	uint64_t m_mainCmdWriteFrame = 0;
 
 private:
+	static const void  *s_vtbl;
 	uint64_t m_uploadTicket = 0; // [Lock/Unlock caller] Consumed before accessing the CPU data.
 	TextureBackup       m_backup;
 	bool                m_backupComplete   = false;
@@ -840,6 +846,35 @@ private:
 	bool                m_needsFrameStartUp  = false;
 	PrivateDataStore   *m_privData         = nullptr;
 };
+
+// Runtime vtable checks so foreign D3D9 COM wrappers/objects are never static_cast to our concrete classes.
+inline D11Texture9 *AsOwnTexture9(IDirect3DBaseTexture9 *tex) noexcept
+{
+	const void *const vt = D11Texture9::StaticVtbl();
+	return (tex && vt && *reinterpret_cast<const void * const *>(tex) == vt)
+		? static_cast<D11Texture9 *>(tex) : nullptr;
+}
+
+inline D11CubeTexture9 *AsOwnCubeTexture9(IDirect3DBaseTexture9 *tex) noexcept
+{
+	const void *const vt = D11CubeTexture9::StaticVtbl();
+	return (tex && vt && *reinterpret_cast<const void * const *>(tex) == vt)
+		? static_cast<D11CubeTexture9 *>(tex) : nullptr;
+}
+
+inline D11VertexBuffer9 *AsOwnVertexBuffer9(IDirect3DVertexBuffer9 *vb) noexcept
+{
+	const void *const vt = D11VertexBuffer9::StaticVtbl();
+	return (vb && vt && *reinterpret_cast<const void * const *>(vb) == vt)
+		? static_cast<D11VertexBuffer9 *>(vb) : nullptr;
+}
+
+inline D11IndexBuffer9 *AsOwnIndexBuffer9(IDirect3DIndexBuffer9 *ib) noexcept
+{
+	const void *const vt = D11IndexBuffer9::StaticVtbl();
+	return (ib && vt && *reinterpret_cast<const void * const *>(ib) == vt)
+		? static_cast<D11IndexBuffer9 *>(ib) : nullptr;
+}
 
 class D11VertexDecl9 final : public IDirect3DVertexDeclaration9 {
 public:

@@ -43,19 +43,18 @@ void ExtractSrvAndRes(IDirect3DBaseTexture9 *tex, ID3D11ShaderResourceView *&out
 {
 	outSrv = nullptr; outRes = nullptr; outIsDepth = 0u;
 	if (!tex) return;
-	if (tex->GetType() == D3DRTYPE_TEXTURE) {
-		auto *t = static_cast<D11Texture9 *>(tex);
+	if (auto *t = AsOwnTexture9(tex)) {
 		outSrv = t->Srv(); outRes = t->D3DTex(); outIsDepth = t->IsDepth() ? 1u : 0u;
-	} else if (tex->GetType() == D3DRTYPE_CUBETEXTURE) {
-		auto *c = static_cast<D11CubeTexture9 *>(tex);
+	} else if (auto *c = AsOwnCubeTexture9(tex)) {
 		outSrv = c->Srv(); outRes = c->D3DTex();
 	}
 }
 
 CmdSetTexture WithMipInfo(CmdSetTexture c, IDirect3DBaseTexture9 *tex)
 {
-	if (c.stage != 0u || !tex || tex->GetType() != D3DRTYPE_TEXTURE) return c;
-	auto *t = static_cast<D11Texture9 *>(tex);
+	if (c.stage != 0u) return c;
+	auto *t = AsOwnTexture9(tex);
+	if (!t) return c;
 	c.mipFlags = t->MipFlags(); c.mipRev = t->ContentRevision();
 	if (t->WantsWorldMips()) c.mipOwner = t;
 	return c;
@@ -277,10 +276,14 @@ void ProxyD3D11Device9::ReplayAllStateToCmd()
 	cmd.Emit(CmdOp::SetViewport, CmdSetViewport{ m_vp });
 	cmd.Emit(CmdOp::SetScissor,  CmdSetScissor{ m_scissor });
 	for (uint32_t s = 0; s < kSamplerCount; ++s) {
-		if (m_tex[s] && m_tex[s]->GetType() == D3DRTYPE_TEXTURE)
-			cmd.Retain(static_cast<D11Texture9 *>(m_tex[s]));
-		else if (m_tex[s] && m_tex[s]->GetType() == D3DRTYPE_CUBETEXTURE)
-			cmd.Retain(static_cast<D11CubeTexture9 *>(m_tex[s]));
+		if (auto *t = AsOwnTexture9(m_tex[s])) {
+			cmd.Retain(t);
+		} else if (auto *c = AsOwnCubeTexture9(m_tex[s])) {
+			cmd.Retain(c);
+		} else if (m_tex[s]) {
+			m_tex[s]->AddRef();
+			cmd.RetainCustom(m_tex[s], [](void *p) { static_cast<IDirect3DBaseTexture9 *>(p)->Release(); });
+		}
 		ID3D11ShaderResourceView *srv = nullptr; ID3D11Resource *res = nullptr; uint8_t isDepth = 0u;
 		ExtractSrvAndRes(m_tex[s], srv, res, isDepth);
 		cmd.Emit(CmdOp::SetTexture, WithMipInfo(CmdSetTexture{ s, srv, res, isDepth }, m_tex[s]));
@@ -656,19 +659,19 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetTexture(DWORD stage, IDirect3DBa
 	if (stage == 0u) m_dirtyProxyDev = nullptr;
 	auto &cmd = Cmd();
 	ID3D11ShaderResourceView *srv = nullptr; ID3D11Resource *res = nullptr; uint8_t isDepth = 0u;
-	const void *const tex2dVt = D11Texture9::StaticVtbl();
-	if (tex && tex2dVt && *reinterpret_cast<const void * const *>(tex) == tex2dVt) {
-		auto *t = static_cast<D11Texture9 *>(tex);
+	if (auto *t = AsOwnTexture9(tex)) {
 		if (t->m_lastRetainFrame != cmd.FrameSeq())
 			cmd.Retain(t);
 		if (!m_savedMainCmd) t->m_mainCmdReadFrame = m_frameId.load(std::memory_order_relaxed);
 		srv = t->Srv(); res = t->D3DTex(); isDepth = t->IsDepth() ? 1u : 0u;
+	} else if (auto *c = AsOwnCubeTexture9(tex)) {
+		if (c->m_lastRetainFrame != cmd.FrameSeq())
+			cmd.Retain(c);
+		srv = c->Srv(); res = c->D3DTex();
 	} else if (tex) {
-		if (tex->GetType() == D3DRTYPE_TEXTURE)
-			cmd.Retain(static_cast<D11Texture9 *>(tex));
-		else if (tex->GetType() == D3DRTYPE_CUBETEXTURE)
-			cmd.Retain(static_cast<D11CubeTexture9 *>(tex));
-		ExtractSrvAndRes(tex, srv, res, isDepth);
+		// Foreign IDirect3DBaseTexture9 (not created by ProxyD3D11Device9): keep alive via COM refcount only.
+		tex->AddRef();
+		cmd.RetainCustom(tex, [](void *p) { static_cast<IDirect3DBaseTexture9 *>(p)->Release(); });
 	}
 	m_tex[stage] = tex;
 	if (stage == 1u) m_retainedRsDirty = true;
@@ -1071,7 +1074,11 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetStreamSource(UINT stream, IDirec
 {
 	if (stream >= 4u) return D3DERR_INVALIDCALL; // MaxStreams is 4, and OK would hide the missing data.
 	ApiLockGuard lock(&m_apiLock);
-	auto *v = static_cast<D11VertexBuffer9 *>(vb);
+	D11VertexBuffer9 *v = nullptr;
+	if (vb) {
+		v = AsOwnVertexBuffer9(vb);
+		if (!v) return D3DERR_INVALIDCALL;
+	}
 	if (m_recordingSb) {
 		auto &sn = m_recordingSb->Snap();
 		if (v) v->AddRefPrivate();
@@ -1142,7 +1149,11 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetStreamSourceFreq(UINT stream, UI
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetIndices(IDirect3DIndexBuffer9 *ib)
 {
 	ApiLockGuard lock(&m_apiLock);
-	auto *b = static_cast<D11IndexBuffer9 *>(ib);
+	D11IndexBuffer9 *b = nullptr;
+	if (ib) {
+		b = AsOwnIndexBuffer9(ib);
+		if (!b) return D3DERR_INVALIDCALL;
+	}
 	if (m_recordingSb) {
 		auto &sn = m_recordingSb->Snap();
 		if (b) b->AddRefPrivate();
