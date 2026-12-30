@@ -396,6 +396,8 @@ private:
 	float                     m_localEmaRep1Ms    = 0.0f;
 	float                     m_localEmaRepTotMs  = 0.0f;
 	uint32_t                  m_replayExecForSim  = 0u;
+	EqualCapReplayState       m_equalCapReplay{};
+	int64_t                   m_lastVisibleSimQpc = 0;
 	GpuBoundNoReplayState     m_gpuBoundState{};
 	bool UpdateGpuBoundNoReplay(uint32_t effCfgSimHz, uint32_t cap, float curFps) {
 		bool justEntered = false;

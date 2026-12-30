@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #pragma once
 
+#include <atomic>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -85,16 +86,35 @@ uint8_t ParseKeyComboToVks(const char *str, uint32_t outVks[Config::kMaxHudToggl
 void FormatVkComboName(const uint32_t *vks, uint8_t count, char *out, size_t cap);
 void SetHudToggleCombo(const uint32_t *vks, uint8_t count);
 
-// True only when decoupled sub-tick interpolation / 3D reprojection is actually active
-// (CameraInterp enabled, SimHz > 0, and Render FPS cap is uncapped or above SimHz).
-inline constexpr bool IsSubTickInterpActive(uint32_t simHz, uint32_t capFps, bool cameraInterp) noexcept
+// Set by RenderThread when MaxFps == SimHz and SimThread is CPU-bound below MaxFps while GPU
+// still has headroom (#511/#597835), so SimThread warms MotionTracker/World2D anchors for Replay.
+inline std::atomic<bool> &EqualCapReplayFlag() noexcept
 {
-	return cameraInterp && simHz != 0u && (capFps == 0u || capFps > simHz);
+	static std::atomic<bool> s_flag{ false };
+	return s_flag;
+}
+
+inline bool IsEqualCapReplayActive() noexcept
+{
+	return EqualCapReplayFlag().load(std::memory_order_acquire);
+}
+
+inline void SetEqualCapReplayActive(bool active) noexcept
+{
+	EqualCapReplayFlag().store(active, std::memory_order_release);
+}
+
+// True only when decoupled sub-tick interpolation / 3D reprojection is actually active
+// (CameraInterp enabled, SimHz > 0, and Render FPS cap is uncapped, above SimHz, or equal-cap CPU-bound Replay).
+inline constexpr bool IsSubTickInterpActive(uint32_t simHz, uint32_t capFps, bool cameraInterp,
+                                            bool equalCapReplay = false) noexcept
+{
+	return cameraInterp && simHz != 0u && (capFps == 0u || capFps > simHz || (capFps == simHz && equalCapReplay));
 }
 
 inline bool IsSubTickInterpActive()
 {
-	return IsSubTickInterpActive(g_cfg.simHz, GetMaxFps(), g_cfg.cameraInterp);
+	return IsSubTickInterpActive(g_cfg.simHz, GetMaxFps(), g_cfg.cameraInterp, IsEqualCapReplayActive());
 }
 
 // Camera hooks serve both features, so turning raw input off must not drop them for camera interpolation.

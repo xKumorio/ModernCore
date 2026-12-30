@@ -677,9 +677,77 @@ inline constexpr uint32_t EffectivePacedSimHz(bool decoupledActive, uint32_t res
 	return decoupledActive ? resolvedSimHz : 0u;
 }
 
-inline constexpr bool ShouldPresenterWaitForCap(uint32_t cap, uint32_t effCfgSimHz) noexcept
+inline constexpr bool ShouldPresenterWaitForCap(uint32_t cap, uint32_t effCfgSimHz,
+                                                bool equalCapReplay = false) noexcept
 {
-	return cap > 0u && (effCfgSimHz == 0u || cap != effCfgSimHz);
+	return cap > 0u && (effCfgSimHz == 0u || cap != effCfgSimHz || equalCapReplay);
 }
+
+// Engages True-3D Replay when MaxFps == SimHz (e.g. 165/165 or 100/100) and SimThread is CPU-bound
+// below MaxFps while GPU/RenderThread still has headroom (#511/#597835).
+// Keeps fast CPUs hitting SimHz == MaxFps in zero-latency 1:1 DecoupledLoop lockstep (0 Replay work,
+// 0 dual-clock drift), and warms SimThread motion/anchor capture for 2 Sim frames before pinning Replay.
+struct EqualCapReplayState {
+	static constexpr uint32_t kEnterStreak   = 4u;  // ~40-60 ms of sustained CPU-bound Sim below cap
+	static constexpr uint32_t kExitStreak    = 30u; // ~200-300 ms of Sim back at cap with CPU headroom
+	static constexpr uint32_t kWarmSimFrames = 2u;  // 2 Sim frames with interp so MotionTracker has prev+curr
+
+	uint32_t underCapStreak = 0u;
+	uint32_t caughtUpStreak = 0u;
+	uint32_t warmSimFrames  = 0u;
+	bool     active         = false;
+
+	void Reset() noexcept {
+		underCapStreak = 0u;
+		caughtUpStreak = 0u;
+		warmSimFrames  = 0u;
+		active         = false;
+	}
+
+	bool IsReady() const noexcept {
+		return active && warmSimFrames >= kWarmSimFrames;
+	}
+
+	bool Update(bool eligible, uint32_t cap, float simDtMs, float lastGpuMs,
+	            float rtFrameMs, float simWorkMs) noexcept {
+		if (!eligible || cap == 0u) {
+			Reset();
+			return false;
+		}
+		// Ignore focus-loss / Alt-Tab / loading gaps (> 250 ms) and uninitialized first-frame dt (<= 0).
+		if (simDtMs <= 0.0f || simDtMs > 250.0f) {
+			return IsReady();
+		}
+		const float periodMs = 1000.0f / static_cast<float>(cap);
+		const bool  gpuFast  = (lastGpuMs <= 0.0f || lastGpuMs < periodMs * 0.88f);
+		const bool  rtFast   = (rtFrameMs <= 0.0f || rtFrameMs < periodMs * 0.88f);
+		if (!active) {
+			if (simDtMs > periodMs * 1.08f && gpuFast && rtFast) {
+				if (++underCapStreak >= kEnterStreak) {
+					active         = true;
+					underCapStreak = 0u;
+					caughtUpStreak = 0u;
+					warmSimFrames  = 0u;
+				}
+			} else {
+				underCapStreak = 0u;
+			}
+			return false;
+		}
+		if (warmSimFrames < kWarmSimFrames)
+			++warmSimFrames;
+		const bool simCaughtUp = (simDtMs <= periodMs * 1.03f) &&
+		                         (simWorkMs <= 0.0f || simWorkMs < periodMs * 0.90f);
+		if (simCaughtUp) {
+			if (++caughtUpStreak >= kExitStreak) {
+				Reset();
+				return false;
+			}
+		} else {
+			caughtUpStreak = 0u;
+		}
+		return IsReady();
+	}
+};
 
 } // namespace mc::gfx

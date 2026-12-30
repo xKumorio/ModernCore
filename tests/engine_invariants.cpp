@@ -111,6 +111,9 @@ void TestConfigDefaultsAndPacing()
 	Check(mc::IsSubTickInterpActive(), "Interp active at Sim=100 Cap=240");
 	mc::SetMaxFps(100u, false);
 	Check(!mc::IsSubTickInterpActive(), "Interp inactive at Sim=100 Cap=100");
+	mc::SetEqualCapReplayActive(true);
+	Check(mc::IsSubTickInterpActive(), "Interp active at Sim=100 Cap=100 when CPU-bound equal-cap Replay engaged");
+	mc::SetEqualCapReplayActive(false);
 	mc::SetMaxFps(60u, false);
 	Check(!mc::IsSubTickInterpActive(), "Interp inactive at Sim=100 Cap=60");
 	mc::SetMaxFps(0u, false);

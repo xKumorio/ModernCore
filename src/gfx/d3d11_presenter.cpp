@@ -270,7 +270,7 @@ void D3D11Presenter::Shutdown()
 	for (int i = 0; i < kGpuPaceSlots; ++i) if (m_gpuPaceEv[i]) { m_gpuPaceEv[i]->Release(); m_gpuPaceEv[i] = nullptr; }
 	m_gpuPaceIssuedSeq = 0; m_gpuPaceCompletedSeq = 0; m_localPresentBatch = 0; m_localReplayBatch = 0;
 	m_rbHoldoff.Reset();
-	m_localEmaRepMs = 0.0f; m_localEmaRep1Ms = 0.0f; m_localEmaRepTotMs = 0.0f; m_localEmaSimTotMs = 0.0f; m_replayExecForSim = 0u; m_localEmaPresMs = 0.0f; m_localEmaPaceWaitMs = 0.0f; m_framePaceWaitQpc = 0LL; m_gpuBoundState.Reset(); m_vsyncRecover.ResetOnFocusOrReset(); m_emaFlushCounter = 0; m_hbCounter = 0; m_lastFocusCheckQpc = 0;
+	m_localEmaRepMs = 0.0f; m_localEmaRep1Ms = 0.0f; m_localEmaRepTotMs = 0.0f; m_localEmaSimTotMs = 0.0f; m_replayExecForSim = 0u; m_localEmaPresMs = 0.0f; m_localEmaPaceWaitMs = 0.0f; m_framePaceWaitQpc = 0LL; m_gpuBoundState.Reset(); m_equalCapReplay.Reset(); m_lastVisibleSimQpc = 0; SetEqualCapReplayActive(false); m_vsyncRecover.ResetOnFocusOrReset(); m_emaFlushCounter = 0; m_hbCounter = 0; m_lastFocusCheckQpc = 0;
 	m_exec.Shutdown();
 	AcquireSRWLockExclusive(&m_cursorLock);
 	if (m_cursorSrv) { m_cursorSrv->Release(); m_cursorSrv = nullptr; }
@@ -1027,7 +1027,10 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 
 	if (m_paceStateResetReq.exchange(false, std::memory_order_acq_rel)) {
 		m_gpuBoundState.Reset();
-	m_gpuBoundAtomic.store(false, std::memory_order_release);
+		m_gpuBoundAtomic.store(false, std::memory_order_release);
+		m_equalCapReplay.Reset();
+		m_lastVisibleSimQpc = 0;
+		SetEqualCapReplayActive(false);
 		m_localEmaPresMs   = 0.0f;
 		m_cefPreemptStreak = 0u;
 	}
@@ -1036,12 +1039,46 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	// so m_gpuBoundState.active engages WaitForGpuPaceSlot(2) and caps input queue latency under GPU saturation.
 	const float curFps = m_measuredRenderFps.load(std::memory_order_relaxed);
 	const bool gpuBoundNoReplay = UpdateGpuBoundNoReplay(effCfgSimHz, cap, curFps);
-	const bool wantInterp = g_cfg.cameraInterp && !subtickDownsample && !lockStepDownsample &&
-	                        (effCfgSimHz > 0u) && (cap == 0u || cap > effCfgSimHz) && !gpuBoundNoReplay;
 	const auto work = ClassifyPresentWork(wi.isMinimized, wi.colorSrv != nullptr);
 	const bool visible = work == PresentWork::Visible;
+	const bool prevEqualCapReady = m_equalCapReplay.IsReady();
+	bool equalCapReady = prevEqualCapReady;
+	if (work == PresentWork::Minimized || !m_cachedFocused) {
+		m_equalCapReplay.Reset();
+		m_lastVisibleSimQpc = 0;
+		SetEqualCapReplayActive(false);
+		equalCapReady = false;
+	} else if (visible) {
+		LARGE_INTEGER arrQpc{};
+		QueryPerformanceCounter(&arrQpc);
+		const float visSimDtMs = (m_lastVisibleSimQpc > 0 && arrQpc.QuadPart > m_lastVisibleSimQpc)
+			? static_cast<float>(static_cast<double>(arrQpc.QuadPart - m_lastVisibleSimQpc) * m_qpcToMs)
+			: 0.0f;
+		m_lastVisibleSimQpc = arrQpc.QuadPart;
+		const bool equalCapEligible = g_cfg.cameraInterp && g_cfg.decoupledTick &&
+		                              !subtickDownsample && !lockStepDownsample && presentStride == 0u &&
+		                              (effCfgSimHz > 0u) && (cap == effCfgSimHz) && (cap == g_cfg.simHz) &&
+		                              !gpuBoundNoReplay && SentinelLevel() >= DegradeLevel::kL4UniversalUltra;
+		const float rtFrameMs = m_emaSimExecMs.load(std::memory_order_relaxed) + m_localEmaPresMs;
+		const bool prevEqualCapActive = m_equalCapReplay.active;
+		equalCapReady = m_equalCapReplay.Update(
+			equalCapEligible, cap, visSimDtMs, m_lastGpuMs, rtFrameMs, TelemetryGetSimMs());
+		SetEqualCapReplayActive(m_equalCapReplay.active);
+		if (m_equalCapReplay.active != prevEqualCapActive) {
+			static uint32_t s_eqLog = 0u;
+			if (s_eqLog < 8u) {
+				++s_eqLog;
+				LogInfo("EqualCapReplay: %s (SimHz=%u MaxFps=%u simDt=%.1fms gpu=%.1fms)",
+				        m_equalCapReplay.active ? "engaged" : "released",
+				        cap, cap, visSimDtMs, m_lastGpuMs);
+			}
+		}
+	}
+	if (prevEqualCapReady && !equalCapReady) m_presentSchedule.nextQpc = 0;
+	const bool wantInterp = g_cfg.cameraInterp && !subtickDownsample && !lockStepDownsample &&
+	                        (effCfgSimHz > 0u) && (cap == 0u || cap > effCfgSimHz || equalCapReady) && !gpuBoundNoReplay;
 	const bool paceWithCap = visible &&
-	                         wantInterp && wi.allowReplay && (cap > 0u) && (effCfgSimHz == 0u || cap != effCfgSimHz);
+	                         wantInterp && wi.allowReplay && ShouldPresenterWaitForCap(cap, simPacedHz, equalCapReady);
 	const bool hasCefNonRep = SentinelEnv().hasAmazing || SentinelEnv().hasArizona || SentinelEnv().hasEvolve;
 	const uint32_t nonRepDepth = wantInterp ? 0u : GpuBoundNoReplayState::NonReplayQueuePaceDepth(
 		m_gpuBoundState.active, hasCefNonRep, m_lastGpuMs, m_emaSimExecMs.load(std::memory_order_relaxed),
@@ -1056,7 +1093,8 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		if (depth > 0u) WaitForGpuPaceSlot(depth, false);
 	} else if (!wantInterp) { m_paceDepthState = 0u; }
 	if (IsDeviceRemoved()) return cancel();
-	const bool canPinReplay = wantInterp && wi.allowReplay && g_cfg.decoupledTick && (g_cfg.simHz > 0u) && (cap == 0u || cap > g_cfg.simHz) &&
+	const bool canPinReplay = wantInterp && wi.allowReplay && g_cfg.decoupledTick && (g_cfg.simHz > 0u) &&
+	                          (cap == 0u || cap > g_cfg.simHz || equalCapReady) &&
 	                          (m_lastGpuMs <= 0.0f || m_lastGpuMs < (1000.0f / static_cast<float>(g_cfg.simHz)) + 1.5f) && SentinelLevel() >= DegradeLevel::kL4UniversalUltra && visible && wi.mainRtv != nullptr;
 	m_lastCanPinReplay = canPinReplay;
 	ID3D11Texture2D *simColorTex = nullptr;
@@ -1179,7 +1217,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		bool allowPresent = true;
 		if (subtickDownsample || presentStride == 1u) allowPresent = true;
 		else if (lockStepDownsample) { allowPresent = (++m_downsampleCounter >= presentStride); if (allowPresent) m_downsampleCounter = 0; }
-		else if (ShouldPresenterWaitForCap(cap, simPacedHz)) allowPresent = WaitForPresentSlot(m_presentSchedule, false, true, prepSkipped ? repLeadQpc : 0LL);
+		else if (ShouldPresenterWaitForCap(cap, simPacedHz, equalCapReady)) allowPresent = WaitForPresentSlot(m_presentSchedule, false, true, prepSkipped ? repLeadQpc : 0LL);
 		if (allowPresent) {
 			const bool wantRef = prepSkipped || (simCanReplay && (m_lastGpuMs < 6.0f) && ((willRefreshSim && (simDirectBb || !hasLive)) || (hasLive && simDirectBb && !m_exec.IsVirtualGpu() && m_lastRenderMs >= 1.2f)));
 			const int64_t prevRefPresQpc = m_lastPresentQpc;

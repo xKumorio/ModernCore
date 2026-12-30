@@ -576,11 +576,61 @@ static void TestUncappedEvalLeadPhaseAlignment()
 	Check(near(ComputeUncappedEvalLeadMs(0.0f, 0.0f, 1.80f), 1.80f), "warmup falls back to exec lead");
 }
 
+// #511/#597835: MaxFps == SimHz (e.g. 165/165 on i5-3570 + GTX 1060 in Arizona) must engage True-3D Replay
+// when SimThread is CPU-bound below MaxFps while GPU/RenderThread have headroom, yet keep fast CPUs hitting
+// SimHz == MaxFps in zero-latency 1:1 lockstep and stay off when GPU-bound.
+static void TestEqualCapReplayPolicy()
+{
+	Check(ShouldPresenterWaitForCap(165u, 165u, true),
+	      "equal-cap CPU-bound Replay engages PresentSchedule cap pacing");
+	Check(!ShouldPresenterWaitForCap(165u, 165u, false),
+	      "equal-cap lockstep without CPU-bound Replay lets DecoupledLoop own pace");
+
+	EqualCapReplayState st{};
+	// Fast CPU hitting 165 Hz (6.06 ms) never engages Replay.
+	for (int i = 0; i < 40; ++i)
+		Check(!st.Update(true, 165u, 6.08f, 2.5f, 1.8f, 2.1f), "fast 165 Hz CPU stays in 1:1 lockstep");
+	Check(!st.active, "fast CPU keeps EqualCapReplay inactive");
+
+	// GPU-bound PC (8.5 ms GPU > 6.06*0.88) never engages Replay.
+	for (int i = 0; i < 20; ++i)
+		Check(!st.Update(true, 165u, 10.5f, 8.5f, 3.0f, 2.0f), "GPU-bound 165/165 stays off");
+	Check(!st.active, "GPU-bound PC never activates EqualCapReplay");
+
+	// #597835: CPU-bound Sim (84 Hz = 11.9 ms), GTX 1060 GPU (3.9 ms), RT (4.1 ms) -> engages in 4 frames,
+	// warms SimThread motion/anchor capture for 2 frames, then signals ready.
+	for (int i = 0; i < 3; ++i) {
+		Check(!st.Update(true, 165u, 11.9f, 3.9f, 4.1f, 11.8f), "not yet active before 4th slow Sim frame");
+		Check(!st.active, "active still false before enter streak");
+	}
+	Check(!st.Update(true, 165u, 11.9f, 3.9f, 4.1f, 11.8f), "4th slow frame activates interp but waits for warm-up");
+	Check(st.active && !st.IsReady(), "active=true on 4th frame, warming SimThread capture");
+	Check(!st.Update(true, 165u, 11.9f, 3.9f, 4.1f, 11.8f), "warm frame 1/2 still warming");
+	Check(st.Update(true, 165u, 11.9f, 3.9f, 4.1f, 11.8f), "warm frame 2/2 enables Replay at 165 FPS");
+	Check(st.IsReady(), "ready=true once warmed");
+
+	// Focus-loss / Alt-Tab gap (> 250 ms) preserves state without false exit.
+	Check(st.Update(true, 165u, 600.0f, 3.9f, 4.1f, 11.8f), "Alt-Tab gap does not drop active state");
+
+	// Leaving heavy area: Sim catches back up to 165 Hz (6.06 ms, 2.2 ms work) -> exits cleanly after 30 frames.
+	for (int i = 0; i < 29; ++i)
+		Check(st.Update(true, 165u, 6.06f, 2.5f, 1.8f, 2.2f), "hysteresis holds until 30 fast frames");
+	Check(!st.Update(true, 165u, 6.06f, 2.5f, 1.8f, 2.2f), "30th fast frame releases EqualCapReplay back to 1:1");
+	Check(!st.active && !st.IsReady(), "clean reset after recovery");
+
+	// Ineligible (cap != simHz or CameraInterp=0) resets immediately.
+	for (int i = 0; i < 6; ++i) st.Update(true, 100u, 15.0f, 4.0f, 3.5f, 15.0f);
+	Check(st.IsReady(), "100/100 CPU-bound at 66 Hz engages Replay");
+	Check(!st.Update(false, 100u, 15.0f, 4.0f, 3.5f, 15.0f), "ineligible resets immediately");
+	Check(!st.active, "reset clears active flag");
+}
+
 int main()
 {
 	TestHiddenTimerSampling();
 	TestCoupledMaxFpsCapEnforcement();
 	TestUncappedEvalLeadPhaseAlignment();
+	TestEqualCapReplayPolicy();
 	TestPresentWork();
 	TestPresentSchedule();
 	TestGpuBoundEntry();
