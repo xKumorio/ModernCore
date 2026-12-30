@@ -383,8 +383,11 @@ uint16_t World2DReproj::MatchClusterToAnchor(const Cluster2D &c, bool isRhw, boo
 		// when both sit on the same nametag (~40px), without letting a distant unrelated CalcScreen anchor
 		// 100+ px away hijack an Evolve custom nametag from the exact Ped anchor directly underneath it (#429/#449299).
 		const float kindBias = (kind == kW2DKindCalcScreen) ? 0.0f : ((kind == kW2DKindPed) ? 1600.0f : 3200.0f);
+		// Gentle foreground depth tie-breaker so a close player nametag beats any distant background anchor
+		// overlapping its screen box without overriding a much closer screen-space match (#489/#576360).
+		const float depthBias = (a.simDepthZ > 0.0f) ? ((std::min)(a.simDepthZ, 300.0f) * 0.5f) : 0.0f;
 		const float cxW = (isRhw || !isVertsOnly) ? 0.25f : 0.05f;
-		const float cost = (isRhw ? 1.0f : 2.0f) * dxBox * dxBox + dyBox * dyBox + cxW * dxC * dxC + 0.05f * dyC * dyC + kindBias;
+		const float cost = (isRhw ? 1.0f : 2.0f) * dxBox * dxBox + dyBox * dyBox + cxW * dxC * dxC + 0.05f * dyC * dyC + kindBias + depthBias;
 		if (cost < bestCost) {
 			bestCost = cost;
 			bestId   = static_cast<uint16_t>(i);

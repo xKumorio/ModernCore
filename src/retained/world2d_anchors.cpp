@@ -43,7 +43,7 @@ bool __cdecl hkCalcScreenCoors(const rw::RwV3d *in, rw::RwV3d *out, float *w, fl
 		const bool isGtaExe = (retAddr >= 0x00401000u && retAddr < 0x00856000u);
 		if (!isGtaExe) {
 			World2DAnchorCollector::Instance().RecordCalcScreenAnchor(
-				in->x, in->y, in->z, out->x, out->y, out->z);
+				in->x, in->y, in->z, out->x, out->y, out->z, retAddr);
 		}
 	}
 	return ret;
@@ -200,6 +200,24 @@ void World2DAnchorCollector::ResetFrame()
 	ClearCapturedAnchors();
 	m_prevCalcAnchors.clear();
 	m_nextPrevCalcAnchors.clear();
+	m_callerFilter.Reset();
+}
+
+void World2DAnchorCollector::PurgeCalcCaller(uintptr_t callerRet)
+{
+	if (callerRet == 0u || m_calcAnchors.empty())
+		return;
+	size_t dst = 0u;
+	for (size_t i = 0u; i < m_calcAnchors.size(); ++i) {
+		if (m_calcAnchors[i].callerRet != callerRet)
+			m_calcAnchors[dst++] = m_calcAnchors[i];
+	}
+	if (dst == m_calcAnchors.size())
+		return;
+	m_calcAnchors.resize(dst);
+	m_calcScreenGrid.Reset();
+	for (size_t i = 0u; i < m_calcAnchors.size(); ++i)
+		m_calcScreenGrid.Insert2D(static_cast<uint16_t>(i + 1u), m_calcAnchors[i].screenPos[0], m_calcAnchors[i].screenPos[1]);
 }
 
 void World2DAnchorCollector::ClearCapturedAnchors()
@@ -217,10 +235,16 @@ void World2DAnchorCollector::ClearCapturedAnchors()
 }
 
 void World2DAnchorCollector::RecordCalcScreenAnchor(float wx, float wy, float wz,
-                                                    float sx, float sy, float depthZ)
+                                                    float sx, float sy, float depthZ,
+                                                    uintptr_t callerRet)
 {
 	if (!m_installed || !IsSubTickInterpActive())
 		return;
+	if (m_callerFilter.Observe(callerRet, depthZ)) {
+		if (m_callerFilter.JustSuppressed())
+			PurgeCalcCaller(callerRet);
+		return;
+	}
 	// Drop wildly offscreen projections (e.g. near-plane explosions scr=(65924, 1631)) before consuming anchor slots.
 	const float maxW = (m_lastVpW > 0u) ? static_cast<float>(m_lastVpW) : 4096.0f;
 	const float maxH = (m_lastVpH > 0u) ? static_cast<float>(m_lastVpH) : 4096.0f;
@@ -232,6 +256,7 @@ void World2DAnchorCollector::RecordCalcScreenAnchor(float wx, float wy, float wz
 		if (depthZ < existing.depthZ - 0.05f) {
 			existing.worldPos[0]  = wx; existing.worldPos[1]  = wy; existing.worldPos[2]  = wz;
 			existing.screenPos[0] = sx; existing.screenPos[1] = sy; existing.depthZ       = depthZ;
+			existing.callerRet    = callerRet;
 		}
 		return;
 	}
@@ -246,6 +271,7 @@ void World2DAnchorCollector::RecordCalcScreenAnchor(float wx, float wy, float wz
 	r.depthZ       = depthZ;
 	r.kind         = mc::gfx::kW2DKindCalcScreen;
 	r.motionId     = 0u;
+	r.callerRet    = callerRet;
 	m_calcAnchors.push_back(r);
 	m_calcScreenGrid.Insert2D(static_cast<uint16_t>(m_calcAnchors.size()), sx, sy);
 }
@@ -616,6 +642,7 @@ void World2DAnchorCollector::FinalizeAndSubmit(mc::gfx::ProxyD3D11Device9 *dev,
 	}
 
 	ClearCapturedAnchors();
+	m_callerFilter.EndFrame();
 }
 
 } // namespace mc::retained

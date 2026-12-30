@@ -2,6 +2,7 @@
 #pragma once
 
 #include "../gfx/world2d_reproj.h"
+#include "world2d_anchor_filter.h"
 
 #include <stdint.h>
 #include <vector>
@@ -31,18 +32,21 @@ public:
 	                       uint32_t vpW, uint32_t vpH, float uPrev, bool camSnapped = false);
 
 	// Internal entry point for CSprite::CalcScreenCoors hook.
-	void RecordCalcScreenAnchor(float wx, float wy, float wz, float sx, float sy, float depthZ);
+	void RecordCalcScreenAnchor(float wx, float wy, float wz, float sx, float sy, float depthZ,
+	                            uintptr_t callerRet = 0u);
 
 private:
 	World2DAnchorCollector();
 	void ClearCapturedAnchors();
+	void PurgeCalcCaller(uintptr_t callerRet);
 
 	struct RawCalcAnchor {
-		float    worldPos[3];
-		float    screenPos[2];
-		float    depthZ;
-		uint32_t kind;
-		uint32_t motionId;
+		float     worldPos[3];
+		float     screenPos[2];
+		float     depthZ;
+		uint32_t  kind;
+		uint32_t  motionId;
+		uintptr_t callerRet;
 	};
 
 	struct RawEntityAnchor {
@@ -98,6 +102,7 @@ private:
 	SpatialGrid m_outScreenGrid{};
 	WorldGrid   m_prevWorldGrid[2]{};
 	uint8_t     m_prevGridIdx = 0u;
+	CalcScreenCallerFilter m_callerFilter{};
 
 	std::vector<RawCalcAnchor>          m_calcAnchors;
 	std::vector<RawEntityAnchor>        m_pedAnchors;

@@ -46,6 +46,31 @@ int main()
 	Expect(!ShouldAcceptCalcScreenAnchor(960.0f, 360.0f, 35.0f, W, H, kCap, kCap),
 	       "Full buffer must reject");
 
+	// 6. CalcScreenCallerFilter suppresses SALodLights-style distant LOD corona sweeps (>=24 far calls/frame)
+	//    while preserving SA-MP / custom nametag callers completely.
+	CalcScreenCallerFilter cf;
+	constexpr uintptr_t kLodCaller = 0x6F3CDBA9u;
+	constexpr uintptr_t kTagCaller = 0x04E51234u;
+	Expect(!cf.Observe(kTagCaller, 15.0f) && !cf.JustSuppressed(), "Near nametag caller must not be suppressed");
+	for (uint32_t i = 0u; i < 23u; ++i)
+		Expect(!cf.Observe(kLodCaller, 320.0f) && !cf.JustSuppressed(), "Before 24 far calls caller is not yet suppressed");
+	Expect(cf.Observe(kLodCaller, 320.0f) && cf.JustSuppressed(), "24th far call must trip suppression and flag retroactive purge");
+	Expect(cf.Observe(kLodCaller, 45.0f) && !cf.JustSuppressed(), "Near streetlights from suppressed LOD caller must also be dropped");
+	Expect(!cf.Observe(kTagCaller, 18.0f), "Unrelated nametag caller must remain unaffected");
+	cf.EndFrame();
+	// Next frame: suppressed immediately on call #1 (even for <250 m streetlamps), and persists across silent/interior frames.
+	Expect(cf.Observe(kLodCaller, 60.0f) && !cf.JustSuppressed(), "Suppressed LOD caller must stay suppressed on next frame");
+	cf.EndFrame();
+	cf.EndFrame(); // interior (0 calls) must not clear suppression
+	Expect(cf.Observe(kLodCaller, 80.0f), "Suppressed LOD caller must persist across zero-call interior frames");
+	// Four active frames with no far calls release suppression cleanly.
+	for (int f = 0; f < 4; ++f) {
+		cf.Observe(kLodCaller, 20.0f);
+		cf.EndFrame();
+	}
+	Expect(!cf.Observe(kLodCaller, 20.0f), "Caller that stops emitting far sweeps for 4 active frames must be released");
+	Expect(!cf.Observe(0u, 900.0f), "Zero return address must never be suppressed");
+
 	if (g_fail) return 1;
 	puts("PASS: world2d_anchor_filter");
 	return 0;

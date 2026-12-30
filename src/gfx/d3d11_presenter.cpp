@@ -1005,6 +1005,35 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		if (depth > 0u) WaitForGpuPaceSlot(depth, false);
 	} else if (!wantInterp) { m_paceDepthState = 0u; }
 	if (IsDeviceRemoved()) return cancel();
+	const bool canPinReplay = wantInterp && wi.allowReplay && g_cfg.decoupledTick && (g_cfg.simHz > 0u) && (cap == 0u || cap > g_cfg.simHz) &&
+	                          (m_lastGpuMs <= 0.0f || m_lastGpuMs < (1000.0f / static_cast<float>(g_cfg.simHz)) + 1.5f) && SentinelLevel() >= DegradeLevel::kL4UniversalUltra && visible && wi.mainRtv != nullptr;
+	m_lastCanPinReplay = canPinReplay;
+	ID3D11Texture2D *simColorTex = nullptr;
+	bool simMatchSwap = false;
+	if (visible && m_bbTex && m_bbRtv) {
+		ID3D11Resource *srcRes = nullptr;
+		wi.colorSrv->GetResource(&srcRes);
+		if (srcRes) {
+			if (SUCCEEDED(srcRes->QueryInterface(IID_PPV_ARGS(&simColorTex))) && simColorTex) {
+				D3D11_TEXTURE2D_DESC td{};
+				simColorTex->GetDesc(&td);
+				simMatchSwap = (td.Width == m_swapW && td.Height == m_swapH && td.Format == DXGI_FORMAT_B8G8R8A8_UNORM &&
+				                td.SampleDesc.Count == 1u && td.MipLevels == 1u && td.ArraySize == 1u);
+			}
+			srcRes->Release();
+		}
+	}
+	const bool simCanDirectBb = visible && !lockStepDownsample && !NeedsShaderGamma() && simMatchSwap && m_bbRtv && m_bbTex;
+	m_lastCmdBytes = static_cast<uint32_t>(m_cmdBufs[wi.slot].CmdBytes());
+	const auto liveFn = m_liveViewFn.load(std::memory_order_acquire);
+	const bool canPrepRefresh = (simCanDirectBb && m_exec.LastSimDirectBb()) || m_exec.LastSimCanPrepSkip();
+	const bool willRefreshSim = canPinReplay && wantInterp && liveFn && !m_exec.IsVirtualGpu() && (m_lastGpuMs < 6.0f) &&
+	                            canPrepRefresh && !IsRenderDumpActive() &&
+	                            (m_lastCmdBytes >= 65536u || m_localEmaSimLeadMs >= 1.2f || (paceWithCap && !simCanDirectBb));
+	const float repLeadMs = (m_localEmaRepMs > 0.02f) ? (std::min)(m_localEmaRepMs, 4.0f) : 0.0f;
+	const int64_t repLeadQpc = (repLeadMs > 0.02f)
+		? static_cast<int64_t>(static_cast<double>(repLeadMs) * static_cast<double>(m_qpcFreq) / 1000.0) : 0LL;
+
 	LARGE_INTEGER t0{}, t1{}; QueryPerformanceCounter(&t0);
 	const float simLeadMs = ComputeSimLeadMs(m_localEmaSimLeadMs, cap, paceWithCap);
 	const int64_t simLeadQpc = static_cast<int64_t>(static_cast<double>(simLeadMs) * static_cast<double>(m_qpcFreq) / 1000.0);
@@ -1017,10 +1046,13 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		? static_cast<int64_t>(static_cast<double>(simEvalLeadMs) * static_cast<double>(m_qpcFreq) / 1000.0) : 0LL;
 	// Align Sim and Replay eval->Present phase using measured total (exec + Present) latency when uncapped
 	// so Present-bound GPUs do not get an artificial 60 Hz evalQpc sawtooth (#429/#447620).
+	// When willRefreshSim is active under MaxFps, finish prep before (nextPresentQpc - repLeadQpc) so
+	// WaitForPresentSlot wakes RefreshStaleSimPresent on the exact same repLeadQpc phase as REP#1 (#489/#576360).
 	int64_t evalQpc = t0.QuadPart + simEvalLeadQpc;
 	const int64_t nextPresentQpc = m_presentSchedule.nextQpc;
 	if (paceWithCap && nextPresentQpc > 0) {
-		const int64_t wakeAt = nextPresentQpc - simLeadQpc;
+		const int64_t preLeadQpc = willRefreshSim ? (simLeadQpc + repLeadQpc) : simLeadQpc;
+		const int64_t wakeAt = nextPresentQpc - preLeadQpc;
 		if (wakeAt > t0.QuadPart) {
 			const int64_t spinMargin = m_qpcFreq / 2000LL;
 			for (;;) {
@@ -1052,29 +1084,6 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	                    m_tsDisjoint[m_tsWriteIdx] && m_tsStart[m_tsWriteIdx] && m_tsEnd[m_tsWriteIdx];
 	if (doGpuQ) { m_ctx->Begin(m_tsDisjoint[m_tsWriteIdx]); m_ctx->End(m_tsStart[m_tsWriteIdx]); }
 
-	const bool canPinReplay = wantInterp && wi.allowReplay && g_cfg.decoupledTick && (g_cfg.simHz > 0u) && (cap == 0u || cap > g_cfg.simHz) &&
-	                          (m_lastGpuMs <= 0.0f || m_lastGpuMs < (1000.0f / static_cast<float>(g_cfg.simHz)) + 1.5f) && SentinelLevel() >= DegradeLevel::kL4UniversalUltra && visible && wi.mainRtv != nullptr;
-	m_lastCanPinReplay = canPinReplay;
-	ID3D11Texture2D *simColorTex = nullptr;
-	bool simMatchSwap = false;
-	if (visible && m_bbTex && m_bbRtv) {
-		ID3D11Resource *srcRes = nullptr;
-		wi.colorSrv->GetResource(&srcRes);
-		if (srcRes) {
-			if (SUCCEEDED(srcRes->QueryInterface(IID_PPV_ARGS(&simColorTex))) && simColorTex) {
-				D3D11_TEXTURE2D_DESC td{};
-				simColorTex->GetDesc(&td);
-				simMatchSwap = (td.Width == m_swapW && td.Height == m_swapH && td.Format == DXGI_FORMAT_B8G8R8A8_UNORM &&
-				                td.SampleDesc.Count == 1u && td.MipLevels == 1u && td.ArraySize == 1u);
-			}
-			srcRes->Release();
-		}
-	}
-	const bool simCanDirectBb = visible && !lockStepDownsample && !NeedsShaderGamma() && simMatchSwap && m_bbRtv && m_bbTex;
-	m_lastCmdBytes = static_cast<uint32_t>(m_cmdBufs[wi.slot].CmdBytes());
-	const auto liveFn = m_liveViewFn.load(std::memory_order_acquire);
-	const bool willRefreshSim = canPinReplay && wantInterp && liveFn && !m_exec.IsVirtualGpu() && (m_lastGpuMs < 6.0f) &&
-	                            simCanDirectBb && m_exec.LastSimDirectBb() && (m_lastCmdBytes >= 65536u || m_localEmaSimLeadMs >= 1.2f);
 	if (!willRefreshSim) m_presentSchedule.lastEvalQpc = evalQpc;
 	D3DMATRIX liveView{};
 	float subTickAlpha = 1.0f, projScale = 1.0f, radarDYaw = 0.0f;
@@ -1119,9 +1128,9 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		bool allowPresent = true;
 		if (subtickDownsample || presentStride == 1u) allowPresent = true;
 		else if (lockStepDownsample) { allowPresent = (++m_downsampleCounter >= presentStride); if (allowPresent) m_downsampleCounter = 0; }
-		else if (ShouldPresenterWaitForCap(cap, simPacedHz)) allowPresent = WaitForPresentSlot(m_presentSchedule, false);
+		else if (ShouldPresenterWaitForCap(cap, simPacedHz)) allowPresent = WaitForPresentSlot(m_presentSchedule, false, true, prepSkipped ? repLeadQpc : 0LL);
 		if (allowPresent) {
-			const bool wantRef = prepSkipped || (simCanReplay && (m_lastGpuMs < 6.0f) && ((willRefreshSim && simDirectBb) || (hasLive && simDirectBb && !m_exec.IsVirtualGpu() && m_lastRenderMs >= 1.2f)));
+			const bool wantRef = prepSkipped || (simCanReplay && (m_lastGpuMs < 6.0f) && ((willRefreshSim && (simDirectBb || !hasLive)) || (hasLive && simDirectBb && !m_exec.IsVirtualGpu() && m_lastRenderMs >= 1.2f)));
 			const int64_t prevRefPresQpc = m_lastPresentQpc;
 			if (wantRef && RefreshStaleSimPresent(wi, simCanDirectBb, !gpuQEnded)) {
 				// RefreshStaleSimPresent already ran the first Replay-style pass (and primed ReplayCL) for this Sim slot:

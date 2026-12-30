@@ -199,10 +199,12 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 	m_execMainRtv = activeMainRtv;
 	const bool useInShaderCf = !keepReplay && mtInfo.cfFold.valid && mtInfo.cfFold.inShaderOk &&
 	                           (isReplay || !mtInfo.bindsMainAsSrv) && (m_cbCfMulActive != nullptr) && (m_cbCfMulIdent != nullptr);
-	const bool prepSkip = prepareOnly && !isReplay && !keepReplay && directToBb &&
-	                      !mtInfo.hasUnsafeDynamicPreDraw &&
-	                      !mtInfo.reusesOffscreenRt && !effBindsMain2 && !dumping &&
-	                      !m_gpuProfActive && m_cbReplayValid && (!mtInfo.cfFold.valid || useInShaderCf);
+	const bool canPrepSkipBase = (directToBb || (mainRtv != nullptr && mtInfo.overwritesMainFirst)) &&
+	                             !mtInfo.hasUnsafeDynamicPreDraw &&
+	                             !mtInfo.reusesOffscreenRt && !effBindsMain2 &&
+	                             (!mtInfo.cfFold.valid || useInShaderCf);
+	const bool prepSkip = prepareOnly && !isReplay && !keepReplay && canPrepSkipBase &&
+	                      !dumping && !m_gpuProfActive && m_cbReplayValid;
 	m_hasHudSpans = (mtInfo.hudSpanCount > 0u);
 	m_prepSkipDraw = prepSkip;
 	const bool snapsOk = !keepReplay && !directToBb && mainColorRes && (isReplay || (willPinReplay && !mtInfo.overwritesMainFirst)) && EnsureSimColorSnapshots(mainColorRes);
@@ -212,6 +214,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 	if (!isReplay && !keepReplay) {
 		m_lastPrepSkippedDraw = prepSkip;
 		m_lastSimDirectBb = directToBb && !mtInfo.reusesOffscreenRt && !effBindsMain2;
+		m_lastSimCanPrepSkip = canPrepSkipBase;
 		m_lastSimUnsafeForReplay = mtInfo.hasUnsafeDynamicPreDraw;
 		CapturePreFrameBufBackups();
 	}
@@ -247,7 +250,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 		if (m_hasSimPod) RestorePodState(m_simStartPod, m_cbReplayValid);
 		m_replayedSinceSim = true;
 		if (!directToBb) {
-			if (snapsOk && !m_hasSimSnaps) {
+			if (snapsOk && !m_hasSimSnaps && !m_lastPrepSkippedDraw) {
 				m_ctx->CopyResource(m_simEndColor, mainColorRes);
 				m_hasSimSnaps = true;
 			}

@@ -242,10 +242,20 @@ uint8_t __cdecl hkCoronaCalcScreenCoors(const rw::RwV3d *inPos, rw::RwV3d *outPo
 
 mc::gfx::D11Texture9 *ExtractStage0RwTexture();
 
+bool IsStockCoronaDrawSpriteTarget(uintptr_t tgt)
+{
+	if (tgt != 0x0070D490u)
+		return false;
+	uint8_t pro[6]{};
+	static constexpr uint8_t kStockPro[6] = { 0xD9, 0x44, 0x24, 0x0C, 0x83, 0xEC };
+	return SafeReadBytes(reinterpret_cast<const void *>(tgt), pro, 6) && memcmp(pro, kStockPro, 6) == 0;
+}
+
 void __cdecl hkCoronaDrawSprite(float sx, float sy, float sz, float halfW, float halfH,
                                 uint8_t r, uint8_t g, uint8_t b, int16_t intensity, float rhw, float angle, uint8_t a)
 {
 	if (!g_dev || !g_cfg.retainedIm3D || !IsSubTickInterpActive() || !g_corValid ||
+	    !IsStockCoronaDrawSpriteTarget(reinterpret_cast<uintptr_t>(g_origCoronaDrawSpr)) ||
 	    g_corScaleX <= 1e-4f || g_corScaleY <= 1e-4f ||
 	    g_dev->HasCustomShadersBound() || !g_dev->IsRenderingToMainTarget() ||
 	    g_verts.size() + 4u >= mc::gfx::RetainedGpuRenderer::kIm3DVbMaxVerts ||
@@ -818,7 +828,7 @@ bool InstallIm3DCapture(mc::gfx::ProxyD3D11Device9 *dev)
 			int32_t relC = 0, relD = 0; memcpy(&relC, bCalc + 1, 4); memcpy(&relD, bDraw + 1, 4);
 			const uintptr_t tgtC = static_cast<uintptr_t>(static_cast<intptr_t>(gta::kCoronasCallCalcCoors + 5u) + relC);
 			const uintptr_t tgtD = static_cast<uintptr_t>(static_cast<intptr_t>(gta::kCoronasCallDrawSprite + 5u) + relD);
-			if (IsExecutableCodeAddr(tgtC) && IsExecutableCodeAddr(tgtD)) {
+			if (IsExecutableCodeAddr(tgtC) && IsExecutableCodeAddr(tgtD) && IsStockCoronaDrawSpriteTarget(tgtD)) {
 				g_origCoronaCalcCoors = reinterpret_cast<CalcScreenCoorsFn>(tgtC);
 				g_origCoronaDrawSpr   = reinterpret_cast<DrawCoronaSprFn>(tgtD);
 				auto patchE8 = [](uintptr_t site, const uint8_t expect[5], void *fn) {

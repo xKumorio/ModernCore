@@ -618,7 +618,7 @@ public:
 	void SetWindowFocused(bool focused) { m_retained.SetWindowFocused(focused); }
 	LUID AdapterLuid() const { return m_adapterLuid; } bool AdapterHasOutputs() const { return m_adapterHasOutputs; }
 	uint32_t AdapterVendorId() const { return m_adapterVid; } uint32_t AdapterVramMb() const { return m_adapterVramMb; } uint32_t AdapterSharedMb() const { return m_adapterSharedMb; }
-	bool IsAppleMetal() const { return m_isAppleMetal; } bool LastPrepSkippedDraw() const { return m_lastPrepSkippedDraw; } bool LastSimDirectBb() const { return m_lastSimDirectBb; } bool LastSimUnsafeForReplay() const { return m_lastSimUnsafeForReplay; }
+	bool IsAppleMetal() const { return m_isAppleMetal; } bool LastPrepSkippedDraw() const { return m_lastPrepSkippedDraw; } bool LastSimDirectBb() const { return m_lastSimDirectBb; } bool LastSimCanPrepSkip() const { return m_lastSimCanPrepSkip; } bool LastSimUnsafeForReplay() const { return m_lastSimUnsafeForReplay; }
 	HRESULT DeviceLostHr() const { return m_deviceLostHr; }
 	bool IsRetainedReady() const { return m_retainedReady; } const RetainedVramBudget &RetainedVramBudgetInfo() const { return m_retained.VramBudget(); } ID3D11ShaderResourceView *LastResolvedMainSrv() const { return m_lastResolvedMainSrv; } ID3D11Texture2D *LastResolvedMainTex() const { return m_lastResolvedMainSrv ? m_msaa2dTex : nullptr; }
 	void GetLastReplayExecDiag(ReplayDiagStats &out) const;
@@ -954,7 +954,7 @@ private:
 	std::vector<std::vector<uint8_t>> m_shadowCpuPool;
 	size_t                     m_cbReplayCursor  = 0;
 	uint32_t                   m_cbRingOff = 0, m_cbRingMaxConsts = 0, m_cbRingGpuConsts = 0, m_cbRingOverflowConsts = 0;
-	bool                       m_cbRingNeedDiscard = true, m_cbReplayValid = false, m_cbRingCpuShadow = false, m_prepSkipDraw = false, m_lastPrepSkippedDraw = false, m_lastSimDirectBb = true, m_hasHudSpans = false, m_hasCopyDiscard = false;
+	bool                       m_cbRingNeedDiscard = true, m_cbReplayValid = false, m_cbRingCpuShadow = false, m_prepSkipDraw = false, m_lastPrepSkippedDraw = false, m_lastSimDirectBb = true, m_lastSimCanPrepSkip = false, m_hasHudSpans = false, m_hasCopyDiscard = false;
 	static constexpr uint32_t  kTexUpStgSlots = 6u; ID3D11Texture2D *m_texUpStg[kTexUpStgSlots] = {};
 	uint32_t                   m_texUpStgW = 0u, m_texUpStgH = 0u, m_texUpStgCursor = 0u;
 	void UploadTex2DZeroStall(const CmdUploadTex2D &c, const uint8_t *src); void ReleaseTexUploadStaging();
