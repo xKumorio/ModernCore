@@ -98,6 +98,7 @@ public:
 	bool            FseOwnsDisplayMode() const;
 	bool            IsInMainSwapOp() const { return m_inMainSwapOp.load(std::memory_order_acquire); }
 	void            Drain();
+	void            DrainAndResetExecutor();
 	void            DrainStaticUploadsSync();
 	uint32_t        NotifyActivated()   { const uint32_t seq = m_focusState.OnActivateApp(true); m_focusInvalidated.store(true, std::memory_order_release); return seq; }
 	uint32_t        NotifyDeactivated() { const uint32_t seq = m_focusState.OnActivateApp(false); RestoreHwFseGamma(); ArmNoTearWindow(); m_focusInvalidated.store(true, std::memory_order_release); m_lastFocused.store(false, std::memory_order_release); m_trimRequested.store(true, std::memory_order_release); if (m_evWake) SetEvent(m_evWake); return seq; }
@@ -173,9 +174,20 @@ private:
 		int64_t                   readbackQueued = 0;
 	};
 
+	struct RenderThreadCrashInfo {
+		DWORD    code      = 0;
+		uint32_t eip       = 0;
+		uint32_t faultAddr = 0;
+		uint32_t modOffset = 0;
+		char     access    = '?';
+		bool     hasFault  = false;
+		char     modName[64]{};
+	};
+
 	static DWORD WINAPI ThreadEntry(LPVOID param);
+	static LONG CaptureRenderThreadException(EXCEPTION_POINTERS *ep, RenderThreadCrashInfo &out);
 	void ThreadLoop();
-	void OnRenderThreadCrash(DWORD exCode);
+	void OnRenderThreadCrash(const RenderThreadCrashInfo &info);
 	void RenderHeartbeat();
 	bool CreateSwapChainAndBackbuffer(UINT w, UINT h, HRESULT *outHr = nullptr);
 	void ReleaseBackbuffer();

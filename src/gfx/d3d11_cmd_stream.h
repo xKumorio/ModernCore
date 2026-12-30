@@ -123,6 +123,12 @@ public:
 		m_retained.push_back({ ptr, fn });
 		return static_cast<uint32_t>(m_retained.size() - 1u);
 	}
+	void RetainCom(IUnknown *obj)
+	{
+		if (!obj) return;
+		obj->AddRef();
+		RetainCustom(obj, [](void *p) { static_cast<IUnknown *>(p)->Release(); });
+	}
 
 	uint32_t RetainPooledUpload(uint8_t *data, size_t bytes)
 	{
@@ -606,9 +612,9 @@ public:
 	void SetAnisoTier(uint8_t tier);
 	void UpdateAdaptiveAniso(float gpuMs);
 	void UpdateGammaLut(const D3DGAMMARAMP &ramp);
-	void BlitToBackbuffer(ID3D11RenderTargetView *dstRtv, UINT dstW, UINT dstH, ID3D11ShaderResourceView *srcSrv, bool applyGamma = false, bool pointSample = false, bool resolveMsaa = false);
+	void BlitToBackbuffer(ID3D11RenderTargetView *dstRtv, UINT dstW, UINT dstH, ID3D11ShaderResourceView *srcSrv, bool applyGamma = false, bool pointSample = false, bool resolveMsaa = false, bool restoreTargets = false);
 	// Resolves a multisampled colour target by light; falls back to the fixed-function resolve without shader access.
-	void ResolveColour(ID3D11Resource *src, UINT srcSubres, ID3D11Texture2D *dst, UINT dstSubres, ID3D11RenderTargetView *dstRtv);
+	void ResolveColour(ID3D11Resource *src, UINT srcSubres, ID3D11Texture2D *dst, UINT dstSubres, ID3D11RenderTargetView *dstRtv, bool restoreTargets = false);
 	bool CanResolveByLight() const { return !m_isVirtualGpu && !m_isAppleMetal && !(m_isLowEndIgpu && m_adapterHasOutputs); }
 	void BlitCursorOverlay(ID3D11RenderTargetView *dstRtv, UINT dstW, UINT dstH,
 	                       ID3D11ShaderResourceView *cursorSrv, int dstX, int dstY, UINT curW, UINT curH);

@@ -326,6 +326,14 @@ void ProxyD3D11Device9::EmitTargets()
 	st.dsv   = effDs ? effDs->Dsv() : nullptr;
 	st.roDsv = effDs ? effDs->RoDsv() : nullptr;
 	st.dsSrv = effDs ? effDs->Srv() : nullptr;
+	// Main targets swap D3D11 views in-place on Reset/AO retarget, so retain the views themselves too.
+	if (m_curRT && m_curRT == m_mainColor)
+		cmd.RetainCom(st.rtv);
+	if (effDs && effDs == m_mainDepth) {
+		cmd.RetainCom(st.dsv);
+		cmd.RetainCom(st.roDsv);
+		cmd.RetainCom(st.dsSrv);
+	}
 	st.rtW   = m_curRT ? m_curRT->Desc().Width  : m_pp.BackBufferWidth;
 	st.rtH   = m_curRT ? m_curRT->Desc().Height : m_pp.BackBufferHeight;
 	cmd.Emit(CmdOp::SetTargets, st);

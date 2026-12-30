@@ -284,7 +284,7 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 		}
 	}
 	if (!recoveringFromLoss) {
-		m_presenter.Drain();
+		m_presenter.DrainAndResetExecutor();
 		if (m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
 		ClearScratchDsvPool();
 		if (m_blitTmpRtv) { DeferRelease(m_blitTmpRtv); m_blitTmpRtv = nullptr; }

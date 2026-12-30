@@ -1133,7 +1133,7 @@ void D3D11Executor::UpdateGammaLut(const D3DGAMMARAMP &ramp)
 }
 
 void D3D11Executor::BlitToBackbuffer(ID3D11RenderTargetView *dstRtv, UINT dstW, UINT dstH,
-                                     ID3D11ShaderResourceView *srcSrv, bool applyGamma, bool pointSample, bool resolveMsaa)
+                                     ID3D11ShaderResourceView *srcSrv, bool applyGamma, bool pointSample, bool resolveMsaa, bool restoreTargets)
 {
 	if (!dstRtv || !srcSrv) return;
 	ID3D11ShaderResourceView *nullSrv[kPixelSamplerCount] = {};
@@ -1161,18 +1161,22 @@ void D3D11Executor::BlitToBackbuffer(ID3D11RenderTargetView *dstRtv, UINT dstW, 
 	m_ctx->RSSetState(m_blitRast);
 	m_ctx->Draw(3, 0);
 	m_ctx->PSSetShaderResources(0, 2, nullSrv);
-	m_ctx->OMSetRenderTargets(m_curRtv ? 1u : 0u, m_curRtv ? &m_curRtv : nullptr, m_curDsv);
-	D3D11_VIEWPORT rvp{
-		static_cast<float>(m_vp.X), static_cast<float>(m_vp.Y),
-		static_cast<float>(m_vp.Width), static_cast<float>(m_vp.Height),
-		1.0f - m_vp.MaxZ, 1.0f - m_vp.MinZ
-	};
-	m_ctx->RSSetViewports(1, &rvp);
+	if (restoreTargets) {
+		m_ctx->OMSetRenderTargets(m_curRtv ? 1u : 0u, m_curRtv ? &m_curRtv : nullptr, m_curDsv);
+		D3D11_VIEWPORT rvp{
+			static_cast<float>(m_vp.X), static_cast<float>(m_vp.Y),
+			static_cast<float>(m_vp.Width), static_cast<float>(m_vp.Height),
+			1.0f - m_vp.MaxZ, 1.0f - m_vp.MinZ
+		};
+		m_ctx->RSSetViewports(1, &rvp);
+	} else {
+		m_ctx->OMSetRenderTargets(0u, nullptr, nullptr);
+	}
 	InvalidateBindCache();
 }
 
 void D3D11Executor::ResolveColour(ID3D11Resource *src, UINT srcSubres, ID3D11Texture2D *dst, UINT dstSubres,
-                                  ID3D11RenderTargetView *dstRtv)
+                                  ID3D11RenderTargetView *dstRtv, bool restoreTargets)
 {
 	if (!src || !dst || !m_ctx) return;
 	D3D11_TEXTURE2D_DESC sd{}, dd{};
@@ -1182,12 +1186,12 @@ void D3D11Executor::ResolveColour(ID3D11Resource *src, UINT srcSubres, ID3D11Tex
 	if (dstRtv && CanResolveByLight() && colour8 && sd.Format == dd.Format && sd.ArraySize == 1u &&
 	    (sd.BindFlags & D3D11_BIND_SHADER_RESOURCE)) {
 		ID3D11Resource *viewed = nullptr;
-		if (m_resolveSrcSrv) { m_resolveSrcSrv->GetResource(&viewed); viewed->Release(); }
+		if (m_resolveSrcSrv) { m_resolveSrcSrv->GetResource(&viewed); if (viewed) viewed->Release(); }
 		if (viewed != src) {
 			if (m_resolveSrcSrv) { m_resolveSrcSrv->Release(); m_resolveSrcSrv = nullptr; }
 			m_dev->CreateShaderResourceView(src, nullptr, &m_resolveSrcSrv);
 		}
-		if (m_resolveSrcSrv) { BlitToBackbuffer(dstRtv, sd.Width, sd.Height, m_resolveSrcSrv, false, true, true); return; }
+		if (m_resolveSrcSrv) { BlitToBackbuffer(dstRtv, sd.Width, sd.Height, m_resolveSrcSrv, false, true, true, restoreTargets); return; }
 	}
 	m_ctx->ResolveSubresource(dst, dstSubres, src, srcSubres, dd.Format);
 }
@@ -1226,13 +1230,7 @@ void D3D11Executor::BlitCursorOverlay(ID3D11RenderTargetView *dstRtv, UINT dstW,
 	m_ctx->RSSetState(m_blitRast);
 	m_ctx->Draw(3, 0);
 	m_ctx->PSSetShaderResources(0, 1, &nullSrv);
-	m_ctx->OMSetRenderTargets(m_curRtv ? 1u : 0u, m_curRtv ? &m_curRtv : nullptr, m_curDsv);
-	D3D11_VIEWPORT rvp{
-		static_cast<float>(m_vp.X), static_cast<float>(m_vp.Y),
-		static_cast<float>(m_vp.Width), static_cast<float>(m_vp.Height),
-		1.0f - m_vp.MaxZ, 1.0f - m_vp.MinZ
-	};
-	m_ctx->RSSetViewports(1, &rvp);
+	m_ctx->OMSetRenderTargets(0u, nullptr, nullptr);
 	InvalidateBindCache();
 }
 
@@ -1265,7 +1263,7 @@ ID3D11ShaderResourceView *D3D11Executor::ResolveMsaaStretch(ID3D11Texture2D *src
 		if (CanResolveByLight()) m_dev->CreateRenderTargetView(m_msaaStretchTex, nullptr, &m_msaaStretchRtv);
 		m_msaaStretchW = w; m_msaaStretchH = h; m_msaaStretchFmt = fmt;
 	}
-	ResolveColour(srcTex, srcSubres, m_msaaStretchTex, 0u, m_msaaStretchRtv);
+	ResolveColour(srcTex, srcSubres, m_msaaStretchTex, 0u, m_msaaStretchRtv, true);
 	return m_msaaStretchSrv;
 }
 

@@ -667,6 +667,17 @@ void D3D11Presenter::Drain()
 	}, nullptr);
 }
 
+void D3D11Presenter::DrainAndResetExecutor()
+{
+	if (!m_thread)
+		return;
+	RunSyncOnRenderThread([](void *u, ID3D11Device *, ID3D11DeviceContext *ctx) {
+		auto *self = static_cast<D3D11Presenter *>(u);
+		self->m_exec.ResetOnDeviceReset();
+		if (ctx) ctx->Flush();
+	}, this, /*preserveReplay=*/false);
+}
+
 bool D3D11Presenter::CheckHeartbeatStalled() const
 {
 	if (!m_inPresent.load(std::memory_order_acquire))
@@ -675,10 +686,48 @@ bool D3D11Presenter::CheckHeartbeatStalled() const
 	return (GetTickCount64() - hb) > kStallLimitMs;
 }
 
-void D3D11Presenter::OnRenderThreadCrash(DWORD exCode)
+LONG D3D11Presenter::CaptureRenderThreadException(EXCEPTION_POINTERS *ep, RenderThreadCrashInfo &out)
 {
-	LogError("D3D11Presenter: RenderThread exception 0x%08lX -> marking device lost and unblocking SimThread",
-	         static_cast<unsigned long>(exCode));
+	out = {};
+	if (!ep || !ep->ExceptionRecord) return EXCEPTION_EXECUTE_HANDLER;
+	const auto *er = ep->ExceptionRecord;
+	out.code = er->ExceptionCode;
+	out.eip  = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(er->ExceptionAddress));
+	if ((er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION || er->ExceptionCode == EXCEPTION_IN_PAGE_ERROR) &&
+	    er->NumberParameters >= 2) {
+		const ULONG_PTR op = er->ExceptionInformation[0];
+		out.access    = (op == 0) ? 'R' : ((op == 1) ? 'W' : ((op == 8) ? 'X' : '?'));
+		out.faultAddr = static_cast<uint32_t>(er->ExceptionInformation[1]);
+		out.hasFault  = true;
+	}
+	HMODULE hm = nullptr;
+	if (er->ExceptionAddress &&
+	    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+	                       reinterpret_cast<LPCSTR>(er->ExceptionAddress), &hm) && hm) {
+		out.modOffset = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(er->ExceptionAddress) -
+		                                      reinterpret_cast<uintptr_t>(hm));
+		char path[MAX_PATH]{};
+		if (GetModuleFileNameA(hm, path, MAX_PATH) > 0) {
+			const char *base = path;
+			for (const char *p = path; *p; ++p)
+				if (*p == '\\' || *p == '/') base = p + 1;
+			_snprintf_s(out.modName, _TRUNCATE, "%s", base);
+		}
+	}
+	if (!out.modName[0]) { out.modName[0] = '?'; out.modName[1] = '\0'; }
+	return EXCEPTION_EXECUTE_HANDLER;
+}
+
+void D3D11Presenter::OnRenderThreadCrash(const RenderThreadCrashInfo &info)
+{
+	if (info.hasFault) {
+		LogError("D3D11Presenter: RenderThread exception 0x%08lX at 0x%08X (%s+0x%X) [%c 0x%08X] -> marking device lost and unblocking SimThread",
+		         static_cast<unsigned long>(info.code), info.eip, info.modName[0] ? info.modName : "?",
+		         info.modOffset, info.access, info.faultAddr);
+	} else {
+		LogError("D3D11Presenter: RenderThread exception 0x%08lX at 0x%08X (%s+0x%X) -> marking device lost and unblocking SimThread",
+		         static_cast<unsigned long>(info.code), info.eip, info.modName[0] ? info.modName : "?", info.modOffset);
+	}
 	m_stop.store(true, std::memory_order_release);
 	m_deviceRemoved.store(true, std::memory_order_release);
 	m_hasPendingWork.store(false, std::memory_order_release);
@@ -708,10 +757,12 @@ DWORD WINAPI D3D11Presenter::ThreadEntry(LPVOID param)
 {
 	mc::NameThread("ModernCore:Render");
 	auto *self = static_cast<D3D11Presenter *>(param);
+	RenderThreadCrashInfo crash{};
 	__try {
 		self->ThreadLoop();
-	} __except (EXCEPTION_EXECUTE_HANDLER) {
-		self->OnRenderThreadCrash(GetExceptionCode());
+	} __except (CaptureRenderThreadException(GetExceptionInformation(), crash)) {
+		if (!crash.code) crash.code = GetExceptionCode();
+		self->OnRenderThreadCrash(crash);
 	}
 	return 0;
 }

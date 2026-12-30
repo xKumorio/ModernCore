@@ -364,7 +364,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 		if (wantMsaa2d && !msaa2dActive && cmdOff == mtInfo.msaa2dStartOff &&
 		    EnsureMsaa2dTarget(mainColorRes) && m_msaa2dTex && m_msaa2dRtv && m_msaa2dSrv) {
 			flushSimDynPrimBatch(); m_canCoalesceDynPrim = false;
-			ResolveColour(mainColorRes, 0u, m_msaa2dTex, 0u, m_msaa2dRtv);
+			ResolveColour(mainColorRes, 0u, m_msaa2dTex, 0u, m_msaa2dRtv, true);
 			msaa2dActive = true; activeMainRtv = m_msaa2dRtv; m_execMainRtv = m_msaa2dRtv;
 			m_curRtIsMsaa = false; m_curRtSampleCount = 1u; if (m_retainedReady) m_retained.SetRtIsMsaa(false);
 			if (m_curRtv == effectiveMainRtv) {
@@ -632,7 +632,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 				    ResolveMsaaStretch(srcTex, srcSubres, sd.Format, sd.Width, sd.Height))
 					m_ctx->CopySubresourceRegion(c.dstTex, c.dstSubres, 0, 0, 0, m_msaaStretchTex, 0u, nullptr);
 				else
-					ResolveColour(srcTex, srcSubres, c.dstTex, c.dstSubres, c.dstRtv);
+					ResolveColour(srcTex, srcSubres, c.dstTex, c.dstSubres, c.dstRtv, true);
 			} else if (mode == StretchTransferMode::kResolveThenBlit || mode == StretchTransferMode::kResolveThenCopy) {
 				if (ID3D11ShaderResourceView *rSrv = ResolveMsaaStretch(srcTex, srcSubres, sd.Format, sd.Width, sd.Height)) {
 					if (mode == StretchTransferMode::kResolveThenBlit && c.dstRtv) {
@@ -1127,7 +1127,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 		                                          msaa2dActive, liveViewOverride, projScale, radarDYaw, passDrawCnt,
 		                                          hudSavedDraws, anyRepHudCache);
 		if (m_curRtRes) { m_curRtRes->Release(); m_curRtRes = nullptr; }
-		m_curRtv = nullptr;
+		m_curRtv = nullptr; m_curDsv = nullptr; m_curRoDsv = nullptr; m_curDsSrv = nullptr; m_dsvBoundRo = false;
 		if (mainColorRes) mainColorRes->Release();
 		if (IsDebugSessionActive())
 			DebugSessionRecordExecInfo({ buf.FrameSeq(), mtInfo.hudSpanCount, passDrawCnt, m_curRtW, m_curRtH, { mtInfo.cfFold.kRgb[0], mtInfo.cfFold.kRgb[1], mtInfo.cfFold.kRgb[2] }, mtInfo.cfFold.valid ? (useInShaderCf ? 2u : 1u) : 0u, true, mtInfo.cfFold.valid, mtInfo.cfFold.inShaderOk, useInShaderCf, directToBb, effReusesOff, effBindsMain2, mtInfo.overwritesMainFirst, true, clOk, !clOk, m_clAbortReason, m_retained.SkinTrace() });
@@ -1143,7 +1143,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 		m_hudCapturing = false;
 		if (m_prepSkipDraw) { if (m_retainedReady) m_retained.SetPrepSkipDraw(false); m_prepSkipDraw = false; }
 		if (m_curRtRes) { m_curRtRes->Release(); m_curRtRes = nullptr; }
-		m_curRtv = nullptr;
+		m_curRtv = nullptr; m_curDsv = nullptr; m_curRoDsv = nullptr; m_curDsSrv = nullptr; m_dsvBoundRo = false;
 		if (mainColorRes) mainColorRes->Release();
 		m_preserveReplayActive = false; m_inReplayExec = false;
 		m_replayLiveView = nullptr; m_execMainRtv = nullptr;
@@ -1172,7 +1172,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 	if (msaa2dActive) m_lastResolvedMainSrv = m_msaa2dSrv;
 	if (directToBb || msaa2dActive) {
 		if (m_curRtRes) { m_curRtRes->Release(); m_curRtRes = nullptr; }
-		m_curRtv = nullptr;
+		m_curRtv = nullptr; m_curDsv = nullptr; m_curRoDsv = nullptr; m_curDsSrv = nullptr; m_dsvBoundRo = false;
 	}
 	uint32_t dbgMsaaCnt = 1u;
 	if (IsDebugSessionActive() && mainColorRes) {
