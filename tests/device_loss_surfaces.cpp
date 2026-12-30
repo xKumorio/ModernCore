@@ -79,6 +79,24 @@ template<auto fn> struct RebuildLiveAccess {
 void CallRebuildLive(mc::gfx::ProxyD3D11Device9 &);
 template struct RebuildLiveAccess<&mc::gfx::ProxyD3D11Device9::RebuildLiveResourcesAfterDeviceLoss>;
 
+template<auto fn> struct CreateMainAccess {
+	friend bool CallCreateMainTargets(mc::gfx::ProxyD3D11Device9 &dev, UINT w, UINT h) { return (dev.*fn)(w, h); }
+};
+bool CallCreateMainTargets(mc::gfx::ProxyD3D11Device9 &, UINT, UINT);
+template struct CreateMainAccess<&mc::gfx::ProxyD3D11Device9::CreateMainTargets>;
+
+template<auto fn> struct ResetLockedAccess {
+	friend HRESULT CallResetLocked(mc::gfx::ProxyD3D11Device9 &dev, D3DPRESENT_PARAMETERS *pp) { return (dev.*fn)(pp); }
+};
+HRESULT CallResetLocked(mc::gfx::ProxyD3D11Device9 &, D3DPRESENT_PARAMETERS *);
+template struct ResetLockedAccess<&mc::gfx::ProxyD3D11Device9::ResetLocked>;
+
+template<auto member> struct DevRemovedAccess {
+	friend std::atomic<bool> &GetDevRemoved(mc::gfx::D3D11Presenter &p) { return p.*member; }
+};
+std::atomic<bool> &GetDevRemoved(mc::gfx::D3D11Presenter &);
+template struct DevRemovedAccess<&mc::gfx::D3D11Presenter::m_deviceRemoved>;
+
 ID3D11Device *TexOwnerDevice(ID3D11Texture2D *tex)
 {
 	if (!tex) return nullptr;
@@ -203,6 +221,28 @@ int main()
 	rtIf->Release();
 	dsIf->Release();
 	Check(GetLiveSurfs(*proxy).empty(), "Standalone RT and DS unregister cleanly from m_liveSurfs on Release");
+
+	// Phase 4: Failed TDR recovery ResetLocked() must keep main RT/DS proxy surfaces bound (with null GPU views)
+	// so GTA:SA's unchecked GetRenderTarget(0)->Release() / GetDepthStencilSurface()->Release() at 0x007F9B69 never crashes.
+	Check(CallCreateMainTargets(*proxy, 64u, 64u), "CreateMainTargets on device B");
+	GetDevRemoved(GetPresenter(*proxy)).store(true, std::memory_order_release);
+	D3DPRESENT_PARAMETERS failPp{};
+	failPp.BackBufferWidth = 64u; failPp.BackBufferHeight = 64u; failPp.Windowed = TRUE;
+	failPp.EnableAutoDepthStencil = TRUE; failPp.AutoDepthStencilFormat = D3DFMT_D24S8;
+	Check(CallResetLocked(*proxy, &failPp) == D3DERR_DEVICELOST, "Failed TDR ResetLocked returns D3DERR_DEVICELOST");
+	IDirect3DSurface9 *postRt = nullptr, *postDs = nullptr;
+	Check(SUCCEEDED(proxy->GetRenderTarget(0u, &postRt)) && postRt != nullptr,
+	      "GetRenderTarget(0) stays non-null after failed TDR ResetLocked (0x007F9B69 guard)");
+	Check(SUCCEEDED(proxy->GetDepthStencilSurface(&postDs)) && postDs != nullptr,
+	      "GetDepthStencilSurface stays non-null after failed TDR ResetLocked (0x007F9B87 guard)");
+	if (postRt) {
+		Check(static_cast<D11Surface9 *>(postRt)->D3DTex() == nullptr, "Main RT GPU views cleared on failed TDR Reset");
+		postRt->Release();
+	}
+	if (postDs) {
+		Check(static_cast<D11Surface9 *>(postDs)->D3DTex() == nullptr, "Main DS GPU views cleared on failed TDR Reset");
+		postDs->Release();
+	}
 
 	GetPresDev(GetPresenter(*proxy)) = nullptr;
 	proxy->Release();
