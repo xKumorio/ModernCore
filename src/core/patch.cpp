@@ -1014,25 +1014,25 @@ ModelInfoTable ProbeModelInfoTable()
 	t.ptrs  = reinterpret_cast<void **>(gta::kModelInfoPtrsDefault);
 	t.count = 20000;
 
-	auto probePtrSite = [&](uintptr_t opAddr, uint8_t b0, uint8_t b1, uint8_t b2) -> void ** {
-		uint8_t ins[7]{};
-		void **p = nullptr;
-		if (SafeReadBytes(reinterpret_cast<const void *>(opAddr), ins, 7) &&
-		    ins[0] == b0 && ins[1] == b1 && ins[2] == b2) {
-			memcpy(&p, ins + 3, 4);
-			if (IsReadableRange(p, 64)) return p;
-		}
-		return nullptr;
-	};
-	const struct { uintptr_t addr; uint8_t b0, b1, b2; } kPtrSites[] = {
+	static constexpr struct { uintptr_t addr; uint8_t b0, b1, b2; } kPtrSites[] = {
 		{ gta::kModelInfoGetPtrsSite, 0x8Bu, 0x04u, 0x85u }, // 0x403DA4 CModelInfo::GetModelInfo
+		{ 0x0055423Du,                0x8Bu, 0x3Cu, 0x85u }, // 0x55423D CRenderer::SetupEntityVisibility
+		{ 0x00535FB0u,                0x8Bu, 0x3Cu, 0x85u }, // 0x535FB0 CEntity::PreRender
+		{ 0x005E48B2u,                0x8Bu, 0x3Cu, 0x8Du }, // 0x5E48B2 CPed::SetModelIndex
+		{ 0x005E8EF9u,                0x8Bu, 0x0Cu, 0x95u }, // 0x5E8EF9 CPed::PreRender
+		{ 0x004C67C2u,                0x89u, 0x34u, 0x8Du }, // 0x4C67C2 CModelInfo::AddPedModel
+		{ 0x00408894u,                0x8Bu, 0x0Cu, 0xADu }, // 0x408894 CStreaming::RequestModel
 		{ 0x005343FAu,                0x8Bu, 0x0Cu, 0x85u }, // 0x5343FA CEntity::GetIsTouching
 		{ 0x0053454Au,                0x8Bu, 0x0Cu, 0x85u }, // 0x53454A CEntity::GetIsOnScreen
 		{ 0x004C5A40u,                0x8Bu, 0x04u, 0x8Du }, // 0x4C5A40 CModelInfo::GetModelInfo(range)
 	};
 	for (const auto &s : kPtrSites) {
-		if (void **p = probePtrSite(s.addr, s.b0, s.b1, s.b2)) {
-			if (p != reinterpret_cast<void **>(gta::kModelInfoPtrsDefault)) { t.ptrs = p; break; }
+		uint8_t ins[7]{};
+		void **p = nullptr;
+		if (SafeReadBytes(reinterpret_cast<const void *>(s.addr), ins, 7) &&
+		    ins[0] == s.b0 && ins[1] == s.b1 && ins[2] == s.b2) {
+			memcpy(&p, ins + 3, 4);
+			if (p != reinterpret_cast<void **>(gta::kModelInfoPtrsDefault) && IsReadableRange(p, 64)) { t.ptrs = p; break; }
 		}
 	}
 	uint8_t opA = 0, opB = 0;
@@ -1053,6 +1053,7 @@ ModelInfoTable ProbeModelInfoTable()
 	const bool hasGet  = probeCmpLimit(gta::kModelInfoCountCmpOp, gta::kModelInfoCountImm, cntGet);
 	const bool hasHash = probeCmpLimit(gta::kModelInfoHashCountCmpOp, gta::kModelInfoHashCountImm, cntHash);
 	t.count = ComputeModelInfoCount(reinterpret_cast<uintptr_t>(t.ptrs), t.uint16Index, hasGet, cntGet, hasHash, cntHash);
+	t.minId = ComputeModelInfoMinId(reinterpret_cast<uintptr_t>(t.ptrs), t.uint16Index, WritableBytesBeforePtr(t.ptrs));
 	return t;
 }
 

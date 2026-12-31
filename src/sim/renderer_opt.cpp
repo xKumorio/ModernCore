@@ -101,6 +101,8 @@ constexpr uintptr_t kFnIsOccluded         = 0x71FAE0u;
 uintptr_t        g_modelInfoPtrsOnScreen = 0xA9B0C8u;
 bool             g_unsignedIdOnScreen    = false;
 int32_t          g_modelInfoMaxCount     = 0;
+int32_t          g_modelInfoMinId        = 0;
+int32_t          g_streamMinId           = 0;
 
 uintptr_t        g_modelInfoPtrsBig      = 0xA9B0C8u;
 bool             g_unsignedIdBig         = false;
@@ -301,30 +303,12 @@ bool __fastcall HkIsSphereVisible2(const uint8_t *cam, void *, const Vec3 *origi
 
 __forceinline uintptr_t LiveModelInfoPtrs(uintptr_t &cached) noexcept
 {
-	uintptr_t liveArr = 0u;
-	const auto *pGet = reinterpret_cast<const uint8_t *>(0x00403DA4u);
-	if (pGet[0] == 0x8Bu && pGet[1] == 0x04u && pGet[2] == 0x85u)
-		memcpy(&liveArr, pGet + 3, 4);
-	if (liveArr < 0x10000u || liveArr == gta::kModelInfoPtrsDefault) {
-		const auto *pOn = reinterpret_cast<const uint8_t *>(0x0053454Au);
-		if (pOn[0] == 0x8Bu && pOn[1] == 0x0Cu && pOn[2] == 0x85u) {
-			uintptr_t alt = 0u; memcpy(&alt, pOn + 3, 4);
-			if (alt >= 0x10000u && (alt != gta::kModelInfoPtrsDefault || liveArr < 0x10000u))
-				liveArr = alt;
-		}
-	}
-	if (liveArr < 0x10000u || liveArr == gta::kModelInfoPtrsDefault) {
-		const auto *pTch = reinterpret_cast<const uint8_t *>(0x005343FAu);
-		if (pTch[0] == 0x8Bu && pTch[1] == 0x0Cu && pTch[2] == 0x85u) {
-			uintptr_t alt = 0u; memcpy(&alt, pTch + 3, 4);
-			if (alt >= 0x10000u && (alt != gta::kModelInfoPtrsDefault || liveArr < 0x10000u))
-				liveArr = alt;
-		}
-	}
+	const uintptr_t liveArr = ScanLiveModelInfoPtrs();
 	if (liveArr >= 0x10000u && liveArr != cached) {
 		cached = liveArr;
 		const ModelInfoTable probed = ProbeModelInfoTable();
 		if (probed.count > g_modelInfoMaxCount) g_modelInfoMaxCount = probed.count;
+		g_modelInfoMinId = probed.minId;
 		if (probed.uint16Index) {
 			g_unsignedIdOnScreen = true;
 			g_unsignedIdBig      = true;
@@ -333,17 +317,19 @@ __forceinline uintptr_t LiveModelInfoPtrs(uintptr_t &cached) noexcept
 		static bool s_loggedReloc = false;
 		if (!s_loggedReloc) {
 			s_loggedReloc = true;
-			LogInfo("RendererOpt: late ms_modelInfoPtrs relocation -> 0x%08X (count=%d u16=%d)",
-			        static_cast<unsigned>(liveArr), g_modelInfoMaxCount, probed.uint16Index ? 1 : 0);
+			LogInfo("RendererOpt: late ms_modelInfoPtrs relocation -> 0x%08X (min=%d count=%d u16=%d)",
+			        static_cast<unsigned>(liveArr), g_modelInfoMinId, g_modelInfoMaxCount, probed.uint16Index ? 1 : 0);
 		}
 	}
 	return cached;
 }
 
-__forceinline uint8_t *ResolveModelInfoLive(int modelId, uintptr_t &cached) noexcept
+__forceinline uint8_t *ResolveModelInfoLive(int modelId, uintptr_t &cached, bool unsignedId) noexcept
 {
+	if (modelId == -1 || (unsignedId && modelId == 0xFFFF)) return nullptr;
 	const uintptr_t tbl = LiveModelInfoPtrs(cached);
-	if (modelId >= 0 && (g_modelInfoMaxCount <= 0 || modelId < g_modelInfoMaxCount)) {
+	const int32_t curCount = (g_modelInfoMaxCount > 0) ? g_modelInfoMaxCount : 20000;
+	if (IsValidModelInfoId(modelId, g_modelInfoMinId, curCount, unsignedId)) {
 		auto *const *miTable = reinterpret_cast<uint8_t *const *>(tbl);
 		return miTable[modelId];
 	}
@@ -353,7 +339,9 @@ __forceinline uint8_t *ResolveModelInfoLive(int modelId, uintptr_t &cached) noex
 		if (pAddr >= 0x10000u) cached = pAddr;
 	}
 	if (probed.count > g_modelInfoMaxCount) g_modelInfoMaxCount = probed.count;
-	if (modelId >= 0 && modelId < g_modelInfoMaxCount) {
+	g_modelInfoMinId = probed.minId;
+	const bool u16 = unsignedId || probed.uint16Index;
+	if (IsValidModelInfoId(modelId, g_modelInfoMinId, g_modelInfoMaxCount, u16)) {
 		auto *const *miTable = reinterpret_cast<uint8_t *const *>(cached);
 		return miTable[modelId];
 	}
@@ -371,16 +359,19 @@ bool __fastcall HkEntityGetIsOnScreen(const uint8_t *ent, void *)
 	LiveModelInfoPtrs(g_modelInfoPtrsOnScreen);
 	const bool unsignedId = g_unsignedIdOnScreen || (*reinterpret_cast<const uint8_t *>(0x00534547u) == 0xB7u);
 	const int modelId = ReadModelId(ent, unsignedId);
-	const uint8_t *mi = ResolveModelInfoLive(modelId, g_modelInfoPtrsOnScreen);
+	const uint8_t *mi = ResolveModelInfoLive(modelId, g_modelInfoPtrsOnScreen, unsignedId);
 	if (modelId >= 20000 || modelId < 0) {
 		static bool s_loggedCustom = false;
 		if (!s_loggedCustom) {
 			s_loggedCustom = true;
-			LogInfo("RendererOpt: custom modelId=%d resolved=%d ptrs=0x%08X count=%d getOp=0x%02X onScrOp=0x%02X",
+			LogInfo("RendererOpt: custom modelId=%d resolved=%d ptrs=0x%08X min=%d count=%d getOp=0x%02X visOp=0x%02X pedOp=0x%02X addOp=0x%02X rwObj=%d",
 			        modelId, (reinterpret_cast<uintptr_t>(mi) >= 0x10000u) ? 1 : 0,
-			        static_cast<unsigned>(g_modelInfoPtrsOnScreen), g_modelInfoMaxCount,
+			        static_cast<unsigned>(g_modelInfoPtrsOnScreen), g_modelInfoMinId, g_modelInfoMaxCount,
 			        static_cast<unsigned>(*reinterpret_cast<const uint8_t *>(0x00403DA0u)),
-			        static_cast<unsigned>(*reinterpret_cast<const uint8_t *>(0x0053454Au)));
+			        static_cast<unsigned>(*reinterpret_cast<const uint8_t *>(0x00554230u)),
+			        static_cast<unsigned>(*reinterpret_cast<const uint8_t *>(0x005E4880u)),
+			        static_cast<unsigned>(*reinterpret_cast<const uint8_t *>(0x004C67A0u)),
+			        (*reinterpret_cast<void *const *>(ent + 0x18) != nullptr) ? 1 : 0);
 		}
 	}
 	if (reinterpret_cast<uintptr_t>(mi) < 0x10000u) return false;
@@ -440,7 +431,7 @@ int __cdecl HkSetupBigBuildingVisibility(uint8_t *ent, float *outDist)
 	LiveModelInfoPtrs(g_modelInfoPtrsBig);
 	const bool unsignedId = g_unsignedIdBig || (*reinterpret_cast<const uint8_t *>(kSetupBigBuildingVis + 15u) == 0xB7u);
 	const int modelId = ReadModelId(ent, unsignedId);
-	uint8_t *mi = ResolveModelInfoLive(modelId, g_modelInfoPtrsBig);
+	uint8_t *mi = ResolveModelInfoLive(modelId, g_modelInfoPtrsBig, unsignedId);
 	if (reinterpret_cast<uintptr_t>(mi) < 0x10000u)
 		return 0;
 
@@ -459,7 +450,7 @@ int __cdecl HkSetupBigBuildingVisibility(uint8_t *ent, float *outDist)
 			? static_cast<int32_t>(*reinterpret_cast<const uint16_t *>(ti + 2))
 			: static_cast<int32_t>(*reinterpret_cast<const int16_t *>(ti + 2));
 		const bool otherIsNone = g_unsignedOtherTimeBig ? (otherTimeModel == 0xFFFF) : (otherTimeModel == -1);
-		uint8_t *otherMi = otherIsNone ? nullptr : ResolveModelInfoLive(otherTimeModel, g_modelInfoPtrsBig);
+		uint8_t *otherMi = otherIsNone ? nullptr : ResolveModelInfoLive(otherTimeModel, g_modelInfoPtrsBig, g_unsignedOtherTimeBig);
 		const bool otherLoaded = (reinterpret_cast<uintptr_t>(otherMi) >= 0x10000u) &&
 		                         (*reinterpret_cast<void **>(otherMi + 0x1C) != nullptr);
 		const bool inRange = reinterpret_cast<IsInTimeRangeFn>(kFnIsInTimeRange)(ti[0], ti[1]);
@@ -598,7 +589,12 @@ void __cdecl HkScanSectorList(int sx, int sy)
 	const auto *pStrm = reinterpret_cast<const uint8_t *>(0x0055497Fu);
 	if (pStrm[0] == 0x80u && pStrm[1] == 0x3Cu && pStrm[2] == 0x95u) {
 		uintptr_t liveStrm = 0u; memcpy(&liveStrm, pStrm + 3, 4);
-		if (liveStrm >= 0x10000u) g_streamLoadStateBase = liveStrm;
+		if (liveStrm >= 0x10000u && liveStrm != g_streamLoadStateBase) {
+			g_streamLoadStateBase = liveStrm;
+			g_streamMinId = (liveStrm != 0x8E4CD0u && !g_unsignedIdStream)
+				? -static_cast<int32_t>(WritableBytesBeforePtr(reinterpret_cast<const void *>(liveStrm), 32768u * 20u) / 20u)
+				: 0;
+		}
 	}
 	const auto *streamStates = reinterpret_cast<const uint8_t *>(g_streamLoadStateBase);
 	auto *const *miTable = reinterpret_cast<uint8_t *const *>(LiveModelInfoPtrs(g_modelInfoPtrsScan));
@@ -647,7 +643,7 @@ void __cdecl HkScanSectorList(int sx, int sy)
 				continue;
 			// Leave missing models untouched for the native sector order and loading priority.
 			if (g_inExtraSectorScan && !ReplayEntityResident(ent, ReadModelId(ent, g_replayModels.uint16Index),
-			                                                g_replayModels.ptrs, g_replayModels.count, miTable)) {
+			                                                g_replayModels.ptrs, g_replayModels.count, miTable, g_replayModels.minId)) {
 				if (g_manualTrace.load(std::memory_order_relaxed)) ++g_tickTimers.sectors.replayMissing;
 				continue;
 			}
@@ -664,7 +660,7 @@ void __cdecl HkScanSectorList(int sx, int sy)
 				if ((*(ent + 0x36) & 7u) != 4u)
 					break;
 				const int mid = ReadModelId(ent, g_unsignedIdObj);
-				uint8_t *mi = ResolveModelInfoLive(mid, g_modelInfoPtrsScan);
+				uint8_t *mi = ResolveModelInfoLive(mid, g_modelInfoPtrsScan, g_unsignedIdObj);
 				if (reinterpret_cast<uintptr_t>(mi) < 0x10000u) break;
 				void **miVt = *reinterpret_cast<void ***>(mi);
 				uint8_t *atomicMi = reinterpret_cast<ModelAsAtomicFn>(miVt[1])(mi, nullptr);
@@ -700,7 +696,8 @@ void __cdecl HkScanSectorList(int sx, int sy)
 				if (*reinterpret_cast<const uint8_t *>(kInTheSky) != 0u)
 					break;
 				const int midS = ReadModelId(ent, g_unsignedIdStream);
-				const uint8_t loadSt = (midS >= 0) ? streamStates[static_cast<size_t>(midS) * 20u] : 1u;
+				const uint8_t loadSt = (midS != -1 && midS >= g_streamMinId)
+					? streamStates[static_cast<intptr_t>(midS) * 20] : 1u;
 				const bool loaded = loadSt == 1u;
 				const bool occluded = bRequest && !loaded && *reinterpret_cast<const int32_t *>(kNumActiveOccluders) != 0 &&
 				                      reinterpret_cast<IsOccludedFn>(kFnIsOccluded)(ent, nullptr);
@@ -1058,6 +1055,9 @@ void InstallRendererOpt(bool retainedReady)
 			g_unsignedIdStream = (opS == 0xB7u);
 			g_unsignedIdReq    = (opR == 0xB7u);
 			g_unsignedIdObj    = (opO == 0xB7u);
+			g_streamMinId      = (g_streamLoadStateBase != 0x8E4CD0u && !g_unsignedIdStream)
+				? -static_cast<int32_t>(WritableBytesBeforePtr(reinterpret_cast<const void *>(g_streamLoadStateBase), 32768u * 20u) / 20u)
+				: 0;
 			okScanSec = WriteJmp5(kScanSectorList, reinterpret_cast<const void *>(&HkScanSectorList));
 			if (okScanSec) ++hooked;
 		}
@@ -1101,7 +1101,9 @@ void InstallRendererOpt(bool retainedReady)
 	if (okInsert) ++hooked;
 
 	// 7. Full CRenderer::PreRender (0x553910) + non-CObject InsertEntityIntoSortedList fast path.
-	g_modelInfoMaxCount = ProbeModelInfoTable().count;
+	const ModelInfoTable probedMi = ProbeModelInfoTable();
+	g_modelInfoMaxCount = probedMi.count;
+	g_modelInfoMinId    = probedMi.minId;
 	uintptr_t preMiPtrs = g_modelInfoPtrsOnScreen;
 	bool      preUnsId  = g_unsignedIdOnScreen;
 	if (preMiPtrs == 0xA9B0C8u && okBigVis && g_modelInfoPtrsBig != 0xA9B0C8u) {

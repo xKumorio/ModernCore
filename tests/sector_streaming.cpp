@@ -77,13 +77,30 @@ int main()
 		    wideScan != bool(mode & 1) || widePhase != bool(mode & 2))
 			++failures;
 	}
-	// Model info table capacity rules (stock 20000, SA-MP 0.3.DL / CodsMP relocated int16 32768, FLA uint16 / explicit).
+	// Model info table capacity & negative-ID rules (stock 20000, SA-MP 0.3.DL center-biased int16 [-32768..32767], FLA uint16).
 	if (mc::ComputeModelInfoCount(0x00A9B0C8u, false, true, 20000, true, 20000) != 20000) ++failures;
 	if (mc::ComputeModelInfoCount(0x12340000u, false, true, 20000, true, 20000) != 32768) ++failures;
 	if (mc::ComputeModelInfoCount(0x12340000u, true,  true, 20000, true, 20000) != 65535) ++failures;
 	if (mc::ComputeModelInfoCount(0x12340000u, true,  true, 100000, true, 20000) != 100000) ++failures;
 	if (mc::ComputeModelInfoCount(0x12340000u, false, false, 0, false, 0) != 32768) ++failures;
 	if (mc::ComputeModelInfoCount(0x12340000u, true,  false, 0, false, 0) != 65535) ++failures;
-	printf("sector_streaming: 32 queue cases + 4 view modes + 6 model table cases, failures=%d\n", failures);
+	if (mc::ComputeModelInfoMinId(0x00A9B0C8u, false, 32768u * sizeof(void *)) != 0) ++failures;
+	if (mc::ComputeModelInfoMinId(0x12340000u, true,  32768u * sizeof(void *)) != 0) ++failures;
+	if (mc::ComputeModelInfoMinId(0x12340000u, false, 0u) != 0) ++failures;
+	if (mc::ComputeModelInfoMinId(0x12340000u, false, 30000u * sizeof(void *)) != -30000) ++failures;
+	if (mc::ComputeModelInfoMinId(0x12340000u, false, 50000u * sizeof(void *)) != -32768) ++failures;
+	if (!mc::IsValidModelInfoId(-12133, -32768, 32768, false)) ++failures;
+	if (mc::IsValidModelInfoId(-12133, 0, 32768, false)) ++failures;
+	if (mc::IsValidModelInfoId(-1, -32768, 32768, false)) ++failures;
+	if (mc::IsValidModelInfoId(0xFFFF, 0, 65535, true)) ++failures;
+	if (!mc::IsValidModelInfoId(25000, -32768, 32768, false)) ++failures;
+	// Center-biased table ReplayEntityResident with negative 0.3.DL custom object IDs.
+	alignas(256) uint8_t negEntity[64]{};
+	void *centerBuf[8] = {nullptr, model, nullptr, nullptr, nullptr, model, nullptr, nullptr};
+	void **centerModels = centerBuf + 4; // index -3 -> centerBuf[1] == model, index -1 -> centerBuf[3] == nullptr
+	if (!mc::sim::ReplayEntityResident(negEntity, -3, centerModels, 4, centerModels, -4)) ++failures;
+	if (mc::sim::ReplayEntityResident(negEntity, -1, centerModels, 4, centerModels, -4)) ++failures;
+	if (mc::sim::ReplayEntityResident(negEntity, -3, centerModels, 4, centerModels, 0)) ++failures;
+	printf("sector_streaming: 32 queue cases + 4 view modes + 19 model table cases, failures=%d\n", failures);
 	return failures != 0;
 }

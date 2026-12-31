@@ -49,6 +49,7 @@ using DnUpdateFn      = void(__cdecl *)(void *atomic, int force);
 
 uintptr_t      g_miPtrsPre       = 0x00A9B0C8u;
 uint32_t       g_miCountPre      = 20000u;
+int32_t        g_miMinIdPre      = 0;
 bool           g_unsignedIdPre   = false;
 struct PreRenderList {
 	gta::VisibilityOperands ops{};
@@ -80,7 +81,8 @@ __forceinline void PreRenderEntityFiltered(uint8_t *ent, uint8_t *const *miPtrs,
 		const int32_t id = g_unsignedIdPre
 			? static_cast<int32_t>(*reinterpret_cast<const uint16_t *>(ent + 0x22u))
 			: static_cast<int32_t>(*reinterpret_cast<const int16_t *>(ent + 0x22u));
-		uint8_t *mi = (id >= 0 && static_cast<uint32_t>(id) < g_miCountPre) ? miPtrs[id] : nullptr;
+		uint8_t *mi = IsValidModelInfoId(id, g_miMinIdPre, static_cast<int32_t>(g_miCountPre), g_unsignedIdPre)
+			? miPtrs[id] : nullptr;
 		if (reinterpret_cast<uintptr_t>(mi) >= 0x10000u && *reinterpret_cast<const uint8_t *>(mi + 0x0Du) == 0u) {
 			const auto *miVt = *reinterpret_cast<const uintptr_t *const *>(mi);
 			const uint16_t mFlags = *reinterpret_cast<const uint16_t *>(mi + 0x12u);
@@ -133,23 +135,13 @@ bool CanProbePreRenderLists()
 void __cdecl FastPreRenderAll()
 {
 	const DebugTimer timer{TickActivity::PreRender};
-	uintptr_t liveArr = 0u;
-	const auto *pGet = reinterpret_cast<const uint8_t *>(0x00403DA4u);
-	if (pGet[0] == 0x8Bu && pGet[1] == 0x04u && pGet[2] == 0x85u)
-		memcpy(&liveArr, pGet + 3, 4);
-	if (liveArr < 0x10000u || liveArr == 0x00A9B0C8u) {
-		const auto *pOn = reinterpret_cast<const uint8_t *>(0x0053454Au);
-		if (pOn[0] == 0x8Bu && pOn[1] == 0x0Cu && pOn[2] == 0x85u) {
-			uintptr_t alt = 0u; memcpy(&alt, pOn + 3, 4);
-			if (alt >= 0x10000u && (alt != 0x00A9B0C8u || liveArr < 0x10000u))
-				liveArr = alt;
-		}
-	}
+	const uintptr_t liveArr = ScanLiveModelInfoPtrs();
 	if (liveArr >= 0x10000u && liveArr != g_miPtrsPre) {
 		g_miPtrsPre = liveArr;
 		const ModelInfoTable probed = ProbeModelInfoTable();
 		if (probed.count > 0 && static_cast<uint32_t>(probed.count) > g_miCountPre)
 			g_miCountPre = static_cast<uint32_t>(probed.count);
+		g_miMinIdPre = probed.minId;
 		if (probed.uint16Index)
 			g_unsignedIdPre = true;
 	}
@@ -255,8 +247,10 @@ int InstallRendererPreAndInsertOpt(uintptr_t modelInfoPtrs, bool unsignedId, voi
 	}
 	if (g_miPtrsPre == 0x00A9B0C8u) {
 		g_miCountPre = 20000u;
+		g_miMinIdPre = 0;
 	} else {
 		g_miCountPre = (probed.count > 0) ? static_cast<uint32_t>(probed.count) : 20000u;
+		g_miMinIdPre = probed.minId;
 	}
 	g_fnInsertSorted = reinterpret_cast<InsertSortedFn>(insertSortedFn);
 

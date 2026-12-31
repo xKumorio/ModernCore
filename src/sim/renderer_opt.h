@@ -18,11 +18,12 @@ inline bool ShouldRequestSectorModel(bool nearOrFacing, bool loaded, bool occlud
 
 // GTA SA 1.0 US CEntity::m_pRwObject and CBaseModelInfo::m_pRwObject. An uninstanced
 // model can still be rendered immediately if its shared geometry is already resident.
-inline bool ReplayEntityResident(const uint8_t *entity, int id, void *const *models, int32_t count, const void *activeTable)
+inline bool ReplayEntityResident(const uint8_t *entity, int id, void *const *models, int32_t count,
+                                 const void *activeTable, int32_t minId = 0)
 {
 	if (*reinterpret_cast<void *const *>(entity + 0x18)) return true;
 	// The capacity probe and sector scan read different instructions, which can be patched independently.
-	if (!models || models != activeTable || id < 0 || id == 0xFFFF || id >= count) return false;
+	if (!models || models != activeTable || id == -1 || id < minId || id == 0xFFFF || id >= count) return false;
 	const auto *mi = static_cast<const uint8_t *>(models[id]);
 	return reinterpret_cast<uintptr_t>(mi) >= 0x10000u && *reinterpret_cast<void *const *>(mi + 0x1C);
 }
