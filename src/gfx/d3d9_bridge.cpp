@@ -644,7 +644,8 @@ public:
 		// GetFormatInfo() and hid why a plugin lost a feature behind unlabelled "rejected fmt=0x..." lines.
 		const FormatInfo fi = GetFormatInfo(cf, false);
 		if (fi.isKnown) {
-			if (!fi.isDepth && (u & D3DUSAGE_AUTOGENMIPMAP)) return D3DERR_NOTAVAILABLE;
+			if (ShouldRejectAutoGenMipMapQuery(u, fi.isDepth, fi.isBlockCompressed, fi.rtvFmt != DXGI_FORMAT_UNKNOWN))
+				return D3DERR_NOTAVAILABLE;
 			// CreateTexture refuses to sample these (D3DERR_INVALIDCALL); "supported" here only failed later.
 			if (IsSampledTextureFormatQuery(u, static_cast<uint32_t>(rt)) && RequiresUnsupportedSampledTextureDecoding(cf)) return D3DERR_NOTAVAILABLE;
 			return m_capsCache.CheckDeviceFormat(a, t, af, u, rt, cf, [&](UINT ad, D3DDEVTYPE dt, D3DFORMAT afmt, DWORD us, D3DRESOURCETYPE rty, D3DFORMAT cfmt) {

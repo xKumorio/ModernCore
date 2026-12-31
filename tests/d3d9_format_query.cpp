@@ -44,6 +44,15 @@ int main()
 	CHECK(!IsSampledTextureFormatQuery(0u, 6u)); // D3DRTYPE_VERTEXBUFFER
 	CHECK(!IsSampledTextureFormatQuery(0u, 7u)); // D3DRTYPE_INDEXBUFFER
 
+	// D3DUSAGE_AUTOGENMIPMAP: allow render-target-capable color formats (A8R8G8B8, sampvoice BlurEffect #518),
+	// refuse block-compressed (DXT1..5, ATI1/2) and non-RTV formats (A8/L8).
+	CHECK(!ShouldRejectAutoGenMipMapQuery(kD3DUsageRenderTarget | kD3DUsageAutoGenMipMap, false, false, true));
+	CHECK(!ShouldRejectAutoGenMipMapQuery(kD3DUsageAutoGenMipMap, false, false, true));
+	CHECK(ShouldRejectAutoGenMipMapQuery(kD3DUsageAutoGenMipMap, false, true, false));
+	CHECK(ShouldRejectAutoGenMipMapQuery(kD3DUsageAutoGenMipMap, false, false, false));
+	CHECK(!ShouldRejectAutoGenMipMapQuery(kD3DUsageRenderTarget, false, true, false));
+	CHECK(!ShouldRejectAutoGenMipMapQuery(kD3DUsageAutoGenMipMap, true, false, false));
+
 	if (g_fails == 0) printf("d3d9_format_query: OK\n");
 	return g_fails == 0 ? 0 : 1;
 }

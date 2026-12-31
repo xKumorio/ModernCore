@@ -246,6 +246,8 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 		if (pPP) {
 			if (pPP->BackBufferWidth  >= 64u) m_pp.BackBufferWidth  = pPP->BackBufferWidth;
 			if (pPP->BackBufferHeight >= 64u) m_pp.BackBufferHeight = pPP->BackBufferHeight;
+			if (pPP->hDeviceWindow) m_pp.hDeviceWindow = pPP->hDeviceWindow; else pPP->hDeviceWindow = m_hwnd;
+			if (!m_pp.hDeviceWindow) m_pp.hDeviceWindow = m_hwnd;
 			m_pp.Windowed = pPP->Windowed; m_pp.EnableAutoDepthStencil = pPP->EnableAutoDepthStencil; m_pp.AutoDepthStencilFormat = pPP->AutoDepthStencilFormat;
 			m_pp.MultiSampleType    = pPP->MultiSampleType;
 			m_pp.MultiSampleQuality = pPP->MultiSampleQuality;
@@ -306,6 +308,8 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 			if (m_presenter.IsExclusiveFullscreen()) m_presenter.SyncExclusiveFullscreenMain(true, true);
 			if (pPP->BackBufferWidth  >= 64u) m_pp.BackBufferWidth  = pPP->BackBufferWidth;
 			if (pPP->BackBufferHeight >= 64u) m_pp.BackBufferHeight = pPP->BackBufferHeight;
+			if (pPP->hDeviceWindow) m_pp.hDeviceWindow = pPP->hDeviceWindow; else pPP->hDeviceWindow = m_hwnd;
+			if (!m_pp.hDeviceWindow) m_pp.hDeviceWindow = m_hwnd;
 			m_pp.Windowed = pPP->Windowed; m_pp.EnableAutoDepthStencil = pPP->EnableAutoDepthStencil; m_pp.AutoDepthStencilFormat = pPP->AutoDepthStencilFormat;
 			m_pp.MultiSampleType    = pPP->MultiSampleType;
 			m_pp.MultiSampleQuality = pPP->MultiSampleQuality;

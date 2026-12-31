@@ -39,6 +39,7 @@ ProxyD3D11Device9::ProxyD3D11Device9(IDirect3D9 *parentD3D, HWND hwnd, const D3D
                                      UINT adapter, D3DDEVTYPE devType, DWORD behaviorFlags)
 	: m_parentD3D(parentD3D), m_hwnd(hwnd), m_pp(pp)
 {
+	if (!m_pp.hDeviceWindow) m_pp.hDeviceWindow = m_hwnd;
 	InitializeCriticalSection(&m_apiLock.cs);
 	m_apiLock.enabled = (behaviorFlags & D3DCREATE_MULTITHREADED) != 0;
 	m_simThreadId     = GetCurrentThreadId();
@@ -128,7 +129,10 @@ bool ProxyD3D11Device9::Initialize(D3DPRESENT_PARAMETERS &startupParams)
 	// 1280x720 in ResetInternal. When CDS_FULLSCREEN succeeded, swapW/H == baseW/H.
 	m_pp.BackBufferWidth  = (m_pp.BackBufferWidth  >= 64u) ? baseW : swapW;
 	m_pp.BackBufferHeight = (m_pp.BackBufferHeight >= 64u) ? baseH : swapH;
-	if (startupParams.BackBufferWidth == 0u) startupParams.BackBufferWidth = m_pp.BackBufferWidth; if (startupParams.BackBufferHeight == 0u) startupParams.BackBufferHeight = m_pp.BackBufferHeight;
+	if (!m_pp.hDeviceWindow) m_pp.hDeviceWindow = m_hwnd;
+	if (startupParams.BackBufferWidth == 0u) startupParams.BackBufferWidth = m_pp.BackBufferWidth;
+	if (startupParams.BackBufferHeight == 0u) startupParams.BackBufferHeight = m_pp.BackBufferHeight;
+	if (!startupParams.hDeviceWindow) startupParams.hDeviceWindow = m_hwnd;
 
 	if (!m_presenter.Init(m_hwnd, swapW, swapH))
 		return false;
