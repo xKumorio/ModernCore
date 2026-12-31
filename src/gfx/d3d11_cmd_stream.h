@@ -853,13 +853,14 @@ private:
 	ID3D11Texture2D          *m_simStartColor  = nullptr, *m_simEndColor = nullptr;
 	uint32_t                  m_simSnapW = 0, m_simSnapH = 0, m_curRtW = 0, m_curRtH = 0, m_simSnapSamples = 1u;
 	DXGI_FORMAT               m_simSnapFmt     = DXGI_FORMAT_UNKNOWN;
-	bool                      m_hasSimSnaps = false, m_replayedSinceSim = false;
+	bool                      m_hasSimSnaps = false, m_hasSimStartSnap = false, m_replayedSinceSim = false, m_execMainIsMsaa = false;
 	ID3D11Texture2D          *m_msaaStretchTex = nullptr, *m_gammaLutTex = nullptr, *m_msaa2dTex = nullptr;
 	ID3D11RenderTargetView   *m_msaa2dRtv = nullptr, *m_msaaStretchRtv = nullptr;
 	ID3D11ShaderResourceView *m_msaaStretchSrv = nullptr, *m_gammaLutSrv = nullptr, *m_msaa2dSrv = nullptr, *m_resolveSrcSrv = nullptr, *m_lastResolvedMainSrv = nullptr, *m_unboundTexSrv = nullptr;
 	uint32_t                  m_msaaStretchW = 0, m_msaaStretchH = 0, m_msaa2dW = 0, m_msaa2dH = 0; DXGI_FORMAT m_msaaStretchFmt = DXGI_FORMAT_UNKNOWN;
 	ID3D11ShaderResourceView *ResolveMsaaStretch(ID3D11Texture2D *srcTex, uint32_t srcSubres, DXGI_FORMAT fmt, uint32_t w, uint32_t h);
 	bool EnsureMsaa2dTarget(ID3D11Resource *mainColorRes); bool EnsureSimColorSnapshots(ID3D11Resource *mainColorRes);
+	void TrimUnusedColorSnapshots(bool keepSimSnaps, bool keepMsaaTargets);
 	void ReleaseSimColorSnapshots(); void InvalidateBindCache(); void InvalidateAfterRetained();
 
 	// Dirty flags & bound-state cache for passthrough draws (kills redundant Map/OM/RS/IA/COM binds).

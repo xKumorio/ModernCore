@@ -1110,8 +1110,10 @@ void D3D11Executor::ResetOnDeviceReset()
 		m_retained.SetRtIsMsaa(false);
 	}
 	m_hasSimSnaps      = false;
+	m_hasSimStartSnap  = false;
 	m_hasSimPod        = false;
 	m_replayedSinceSim = false;
+	m_execMainIsMsaa   = false;
 	m_deadStretchCnt   = 0u;
 	m_smallOffEvCnt    = 0u;
 	m_smallOffSnapUsed = 0u;
@@ -1234,14 +1236,26 @@ void D3D11Executor::BlitCursorOverlay(ID3D11RenderTargetView *dstRtv, UINT dstW,
 	InvalidateBindCache();
 }
 
-void D3D11Executor::ReleaseSimColorSnapshots()
+void D3D11Executor::TrimUnusedColorSnapshots(bool keepSimSnaps, bool keepMsaaTargets)
 {
 	auto rel = [](auto *&p) { if (p) { p->Release(); p = nullptr; } };
-	rel(m_simStartColor); rel(m_simEndColor); rel(m_msaaStretchSrv); rel(m_msaaStretchRtv); rel(m_msaaStretchTex);
-	rel(m_resolveSrcSrv); rel(m_msaa2dSrv); rel(m_msaa2dRtv); rel(m_msaa2dTex);
-	m_simSnapW = m_simSnapH = m_msaaStretchW = m_msaaStretchH = m_msaa2dW = m_msaa2dH = 0u;
-	m_simSnapFmt = m_msaaStretchFmt = DXGI_FORMAT_UNKNOWN;
-	m_hasSimSnaps = false; m_lastResolvedMainSrv = nullptr;
+	if (!keepSimSnaps) {
+		rel(m_simStartColor); rel(m_simEndColor);
+		m_simSnapW = m_simSnapH = 0u; m_simSnapFmt = DXGI_FORMAT_UNKNOWN;
+		m_hasSimSnaps = false; m_hasSimStartSnap = false;
+	}
+	if (!keepMsaaTargets) {
+		rel(m_msaaStretchSrv); rel(m_msaaStretchRtv); rel(m_msaaStretchTex);
+		rel(m_resolveSrcSrv); rel(m_msaa2dSrv); rel(m_msaa2dRtv); rel(m_msaa2dTex);
+		m_msaaStretchW = m_msaaStretchH = m_msaa2dW = m_msaa2dH = 0u;
+		m_msaaStretchFmt = DXGI_FORMAT_UNKNOWN;
+		m_lastResolvedMainSrv = nullptr;
+	}
+}
+
+void D3D11Executor::ReleaseSimColorSnapshots()
+{
+	TrimUnusedColorSnapshots(false, false);
 }
 
 ID3D11ShaderResourceView *D3D11Executor::ResolveMsaaStretch(ID3D11Texture2D *srcTex, uint32_t srcSubres, DXGI_FORMAT fmt, uint32_t w, uint32_t h)
@@ -1275,7 +1289,7 @@ bool D3D11Executor::EnsureSimColorSnapshots(ID3D11Resource *mainColorRes)
 	D3D11_TEXTURE2D_DESC td{}; tex->GetDesc(&td); tex->Release();
 	if (m_simStartColor && m_simEndColor && m_simSnapW == td.Width && m_simSnapH == td.Height &&
 	    m_simSnapFmt == td.Format && m_simSnapSamples == td.SampleDesc.Count) return true;
-	auto relSnaps = [&]() { if (m_simStartColor) { m_simStartColor->Release(); m_simStartColor = nullptr; } if (m_simEndColor) { m_simEndColor->Release(); m_simEndColor = nullptr; } m_simSnapW = m_simSnapH = 0u; m_simSnapFmt = DXGI_FORMAT_UNKNOWN; m_hasSimSnaps = false; };
+	auto relSnaps = [&]() { if (m_simStartColor) { m_simStartColor->Release(); m_simStartColor = nullptr; } if (m_simEndColor) { m_simEndColor->Release(); m_simEndColor = nullptr; } m_simSnapW = m_simSnapH = 0u; m_simSnapFmt = DXGI_FORMAT_UNKNOWN; m_hasSimSnaps = false; m_hasSimStartSnap = false; };
 	relSnaps();
 	D3D11_TEXTURE2D_DESC sd{ td.Width, td.Height, 1u, 1u, td.Format, td.SampleDesc, D3D11_USAGE_DEFAULT, 0u, 0u, 0u };
 	if (FAILED(m_dev->CreateTexture2D(&sd, nullptr, &m_simStartColor)) || !m_simStartColor ||

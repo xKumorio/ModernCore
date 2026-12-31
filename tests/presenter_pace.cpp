@@ -22,6 +22,18 @@ static void TestPresentWork()
 	Check(!CanUseMsaa2dForWork(PresentWork::Flush), "mid-frame flush must stay on MSAA mainColor for the tail chunk");
 	Check(CanUseMsaa2dForWork(PresentWork::Visible), "visible frame may resolve to msaa2d for 2D tail");
 	Check(CanUseMsaa2dForWork(PresentWork::Minimized), "complete minimized frame may use msaa2d");
+
+	const TrimSnapshotKeep keepBoth = ComputeTrimSnapshotKeep(true, true, false);
+	Check(keepBoth.keepSimSnaps && keepBoth.keepMsaaTargets, "VA Guard trim preserves live sim start snapshot and MSAA targets (#522)");
+	const TrimSnapshotKeep keepSnapsOnly = ComputeTrimSnapshotKeep(true, false, false);
+	Check(keepSnapsOnly.keepSimSnaps && !keepSnapsOnly.keepMsaaTargets, "non-MSAA !overwritesMainFirst keeps sim snapshots and frees idle MSAA targets");
+	const TrimSnapshotKeep keepMsaaOnly = ComputeTrimSnapshotKeep(false, true, false);
+	Check(!keepMsaaOnly.keepSimSnaps && keepMsaaOnly.keepMsaaTargets, "MSAA overwritesMainFirst frees idle sim snapshots and keeps active MSAA targets");
+	const TrimSnapshotKeep dropAll = ComputeTrimSnapshotKeep(false, false, false);
+	Check(!dropAll.keepSimSnaps && !dropAll.keepMsaaTargets, "idle non-MSAA overwritesMainFirst frees all snapshot pools under VA pressure");
+	Check(!CanRestoreSimStartSnapshot(true, false, false), "Replay must never copy a freshly allocated (black) sim start snapshot over mainColor (#522)");
+	Check(CanRestoreSimStartSnapshot(true, true, false), "Replay restores mainColor when Sim actually captured m_simStartColor");
+	Check(!CanRestoreSimStartSnapshot(true, true, true), "overwritesMainFirst skips sim start snapshot restore");
 }
 
 // A frame cap must not rewind: one frame is admitted per period, and a stall resynchronises instead

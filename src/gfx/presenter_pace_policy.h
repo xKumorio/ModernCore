@@ -23,6 +23,26 @@ inline constexpr bool CanUseMsaa2dForWork(PresentWork work) noexcept
 	return work != PresentWork::Flush;
 }
 
+struct TrimSnapshotKeep {
+	bool keepSimSnaps = false;
+	bool keepMsaaTargets = false;
+};
+
+// Under VA Guard (CmdOp::RetainedTrimPools), never release snapshot/MSAA targets that the currently
+// executing Sim frame already populated or is about to use: dropping m_simStartColor mid-frame forces
+// Replay to allocate a zero-initialized (black) snapshot and copy it over mainColorRes (#522).
+inline constexpr TrimSnapshotKeep ComputeTrimSnapshotKeep(bool hasSimStartSnap, bool mainIsMsaa,
+                                                          bool hasResolvedMain) noexcept
+{
+	return TrimSnapshotKeep{ hasSimStartSnap, mainIsMsaa || hasResolvedMain };
+}
+
+inline constexpr bool CanRestoreSimStartSnapshot(bool snapsOk, bool hasSimStartSnap,
+                                                 bool overwritesMainFirst) noexcept
+{
+	return snapsOk && hasSimStartSnap && !overwritesMainFirst;
+}
+
 // [SimThread] A delayed scene may be displaying the previous submission.
 struct ReplayBlockTrace {
 	enum Reason : uint32_t {

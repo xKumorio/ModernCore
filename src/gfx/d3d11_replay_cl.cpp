@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_cmd_stream.h"
+#include "presenter_pace_policy.h"
 #include "rhw_reproj_policy.h"
 #include "d3d_util.h"
 #include "../core/local_live_pose_iface.h"
@@ -885,7 +886,9 @@ bool D3D11Executor::TryExecuteReplayCl(const FrameCmdBuffer &buf, bool isReplay,
 		m_replayClFailedSeq = buf.FrameSeq();
 		return false;
 	}
-	if (!m_replayClDirectBb && !m_replayClOverwritesMain && m_hasSimSnaps && m_simStartColor && mainRtv) {
+	if (!m_replayClDirectBb &&
+	    CanRestoreSimStartSnapshot(m_hasSimSnaps && m_simStartColor != nullptr, m_hasSimStartSnap, m_replayClOverwritesMain) &&
+	    mainRtv) {
 		ID3D11Resource *mr = nullptr;
 		mainRtv->GetResource(&mr);
 		if (mr) { m_ctx->CopyResource(mr, m_simStartColor); mr->Release(); }

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_cmd_stream.h"
 #include "d3d_util.h"
+#include "presenter_pace_policy.h"
 #include "stretch_liveness_policy.h"
 #include "exec_cmd_budget.h"
 #include "../core/config.h"
@@ -210,6 +211,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 	const bool snapsOk = !keepReplay && !directToBb && mainColorRes && (isReplay || (willPinReplay && !mtInfo.overwritesMainFirst)) && EnsureSimColorSnapshots(mainColorRes);
 	const bool wantMsaa2d = allowMsaa2d && !keepReplay && !directToBb && !m_prepSkipDraw && mtInfo.mainIsMsaa &&
 	                        mtInfo.msaa2dStartOff != UINT32_MAX && mainColorRes && EnsureMsaa2dTarget(mainColorRes);
+	m_execMainIsMsaa = !keepReplay && mtInfo.mainIsMsaa;
 	bool msaa2dActive = false; m_curRtIsMsaa = false; m_curRtSampleCount = 1u; if (m_retainedReady) m_retained.SetRtIsMsaa(false);
 	if (!isReplay && !keepReplay) {
 		m_lastPrepSkippedDraw = prepSkip;
@@ -238,11 +240,14 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 	} else if (!isReplay) {
 		if (m_hasSimPod && m_replayedSinceSim) RestorePodState(m_simEndPod);
 		CapturePodState(m_simStartPod);
+		m_hasSimStartSnap = false;
 		if (!mtInfo.overwritesMainFirst && mainColorRes) {
 			if (m_hasSimSnaps && m_replayedSinceSim && m_simEndColor)
 				m_ctx->CopyResource(mainColorRes, m_simEndColor);
-			if (snapsOk)
+			if (snapsOk && m_simStartColor) {
 				m_ctx->CopyResource(m_simStartColor, mainColorRes);
+				m_hasSimStartSnap = true;
+			}
 		}
 		m_replayedSinceSim = false;
 		m_hasSimSnaps      = false;
@@ -254,7 +259,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 				m_ctx->CopyResource(m_simEndColor, mainColorRes);
 				m_hasSimSnaps = true;
 			}
-			if (snapsOk && !mtInfo.overwritesMainFirst)
+			if (CanRestoreSimStartSnapshot(snapsOk, m_hasSimStartSnap, mtInfo.overwritesMainFirst) && m_simStartColor)
 				m_ctx->CopyResource(mainColorRes, m_simStartColor);
 		}
 		if (m_curRtRes) { m_curRtRes->Release(); m_curRtRes = nullptr; }
@@ -1132,7 +1137,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 		if (IsDebugSessionActive())
 			DebugSessionRecordExecInfo({ buf.FrameSeq(), mtInfo.hudSpanCount, passDrawCnt, m_curRtW, m_curRtH, { mtInfo.cfFold.kRgb[0], mtInfo.cfFold.kRgb[1], mtInfo.cfFold.kRgb[2] }, mtInfo.cfFold.valid ? (useInShaderCf ? 2u : 1u) : 0u, true, mtInfo.cfFold.valid, mtInfo.cfFold.inShaderOk, useInShaderCf, directToBb, effReusesOff, effBindsMain2, mtInfo.overwritesMainFirst, true, clOk, !clOk, m_clAbortReason, m_retained.SkinTrace() });
 		if (m_activeCfMulOn) ApplyActiveCfMul(false, mtInfo.cfFold);
-		m_preserveReplayActive = false; m_inReplayExec = false;
+		m_preserveReplayActive = false; m_inReplayExec = false; m_execMainIsMsaa = false;
 		m_replayLiveView = nullptr; m_execMainRtv = nullptr;
 		if (clOk) return directToBb;
 		if (FAILED(m_deviceLostHr)) return false;
@@ -1145,7 +1150,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 		if (m_curRtRes) { m_curRtRes->Release(); m_curRtRes = nullptr; }
 		m_curRtv = nullptr; m_curDsv = nullptr; m_curRoDsv = nullptr; m_curDsSrv = nullptr; m_dsvBoundRo = false;
 		if (mainColorRes) mainColorRes->Release();
-		m_preserveReplayActive = false; m_inReplayExec = false;
+		m_preserveReplayActive = false; m_inReplayExec = false; m_execMainIsMsaa = false;
 		m_replayLiveView = nullptr; m_execMainRtv = nullptr;
 		if (dumping) DebugDumpEndRenderExec();
 		return false;
@@ -1187,7 +1192,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 		DebugSessionRecordMsaaFrame(dbgMsaaCnt, msaa2dActive, m_curRtW, m_curRtH);
 	}
 	if (m_activeCfMulOn) ApplyActiveCfMul(false, mtInfo.cfFold);
-	m_preserveReplayActive = false; m_inReplayExec = false;
+	m_preserveReplayActive = false; m_inReplayExec = false; m_execMainIsMsaa = false;
 	m_replayLiveView = nullptr; m_execMainRtv = nullptr;
 	if (dumping) DebugDumpEndRenderExec();
 	if (profExec) {
