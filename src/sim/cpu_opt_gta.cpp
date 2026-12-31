@@ -449,26 +449,36 @@ struct ModelInfoHashIndex {
 
 	void SyncLiveTableMeta()
 	{
+		uintptr_t arrAddr = 0u;
 		const auto *pGet = reinterpret_cast<const uint8_t *>(0x00403DA4u);
-		if (pGet[0] == 0x8Bu && pGet[1] == 0x04u && pGet[2] == 0x85u) {
-			uintptr_t arrAddr = 0; memcpy(&arrAddr, pGet + 3, 4);
-			if (arrAddr >= 0x10000u && reinterpret_cast<void *const *>(arrAddr) != ptrs) {
-				ptrs = reinterpret_cast<void *const *>(arrAddr); built = false;
-			}
-		} else {
+		if (pGet[0] == 0x8Bu && pGet[1] == 0x04u && pGet[2] == 0x85u)
+			memcpy(&arrAddr, pGet + 3, 4);
+		if (arrAddr < 0x10000u || arrAddr == 0x00A9B0C8u) {
 			const auto *pMov = reinterpret_cast<const uint8_t *>(0x004C5A40u);
 			if (pMov[0] == 0x8Bu && pMov[1] == 0x04u && pMov[2] == 0x8Du) {
-				uintptr_t arrAddr = 0; memcpy(&arrAddr, pMov + 3, 4);
-				if (arrAddr >= 0x10000u && reinterpret_cast<void *const *>(arrAddr) != ptrs) {
-					ptrs = reinterpret_cast<void *const *>(arrAddr); built = false;
-				}
+				uintptr_t alt = 0u; memcpy(&alt, pMov + 3, 4);
+				if (alt >= 0x10000u && (alt != 0x00A9B0C8u || arrAddr < 0x10000u)) arrAddr = alt;
 			}
 		}
-		const auto *pCmp = reinterpret_cast<const uint8_t *>(0x004C59D1u);
-		if (pCmp[0] == 0x81u && pCmp[1] == 0xF9u) {
-			int32_t lim = 0; memcpy(&lim, pCmp + 2, 4);
-			if (lim >= 20000 && lim <= 524288 && lim != limit) { limit = lim; built = false; }
+		if (arrAddr < 0x10000u || arrAddr == 0x00A9B0C8u) {
+			const auto *pOn = reinterpret_cast<const uint8_t *>(0x0053454Au);
+			if (pOn[0] == 0x8Bu && pOn[1] == 0x0Cu && pOn[2] == 0x85u) {
+				uintptr_t alt = 0u; memcpy(&alt, pOn + 3, 4);
+				if (alt >= 0x10000u && (alt != 0x00A9B0C8u || arrAddr < 0x10000u)) arrAddr = alt;
+			}
 		}
+		if (arrAddr >= 0x10000u && reinterpret_cast<void *const *>(arrAddr) != ptrs) {
+			ptrs = reinterpret_cast<void *const *>(arrAddr); built = false;
+		}
+		int32_t maxLim = limit;
+		for (uintptr_t cmpAt : { uintptr_t{ 0x004C59D1u }, uintptr_t{ 0x004C5956u } }) {
+			const auto *pCmp = reinterpret_cast<const uint8_t *>(cmpAt);
+			if (pCmp[0] == 0x81u && pCmp[1] == 0xF9u) {
+				int32_t lim = 0; memcpy(&lim, pCmp + 2, 4);
+				if (lim >= 20000 && lim <= 524288 && lim > maxLim) maxLim = lim;
+			}
+		}
+		if (maxLim != limit) { limit = maxLim; built = false; }
 	}
 
 	void Rebuild()
@@ -495,8 +505,7 @@ struct ModelInfoHashIndex {
 		if (!ptrs || limit <= 0) return nullptr;
 		if (minIdx < 0) minIdx = 0;
 		const int32_t hi = (std::min)(maxIdx, limit - 1);
-		if (minIdx > hi) return nullptr;
-		if (built && static_cast<int32_t>(nextInBkt.size()) >= limit) {
+		if (minIdx <= hi && built && static_cast<int32_t>(nextInBkt.size()) >= limit) {
 			for (int32_t idx = head[HashKey(key)]; idx != kEmpty; idx = nextInBkt[static_cast<size_t>(idx)]) {
 				if (idx >= minIdx && idx <= hi) {
 					void *mi = ptrs[idx];
@@ -507,10 +516,15 @@ struct ModelInfoHashIndex {
 		}
 		// Exact coherent fallback on hash miss (zero blind window for dynamically added/replaced models).
 		SyncLiveTableMeta();
-		const int32_t liveHi = (std::min)(maxIdx, limit - 1);
+		const bool relocated = reinterpret_cast<uintptr_t>(ptrs) != 0x00A9B0C8u;
+		const int32_t liveHi = relocated ? (std::min)(maxIdx, 524287) : (std::min)(maxIdx, limit - 1);
 		for (int32_t i = minIdx; i <= liveHi; ++i) {
 			void *mi = ptrs[i];
-			if (reinterpret_cast<uintptr_t>(mi) >= 0x10000u && ReadKey(mi) == key) { Rebuild(); if (outIdx) *outIdx = i; return mi; }
+			if (reinterpret_cast<uintptr_t>(mi) >= 0x10000u && ReadKey(mi) == key) {
+				if (i < limit) Rebuild();
+				if (outIdx) *outIdx = i;
+				return mi;
+			}
 		}
 		return nullptr;
 	}

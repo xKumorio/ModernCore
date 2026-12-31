@@ -133,10 +133,25 @@ bool CanProbePreRenderLists()
 void __cdecl FastPreRenderAll()
 {
 	const DebugTimer timer{TickActivity::PreRender};
+	uintptr_t liveArr = 0u;
 	const auto *pGet = reinterpret_cast<const uint8_t *>(0x00403DA4u);
-	if (pGet[0] == 0x8Bu && pGet[1] == 0x04u && pGet[2] == 0x85u) {
-		uintptr_t liveArr = 0; memcpy(&liveArr, pGet + 3, 4);
-		if (liveArr >= 0x10000u) g_miPtrsPre = liveArr;
+	if (pGet[0] == 0x8Bu && pGet[1] == 0x04u && pGet[2] == 0x85u)
+		memcpy(&liveArr, pGet + 3, 4);
+	if (liveArr < 0x10000u || liveArr == 0x00A9B0C8u) {
+		const auto *pOn = reinterpret_cast<const uint8_t *>(0x0053454Au);
+		if (pOn[0] == 0x8Bu && pOn[1] == 0x0Cu && pOn[2] == 0x85u) {
+			uintptr_t alt = 0u; memcpy(&alt, pOn + 3, 4);
+			if (alt >= 0x10000u && (alt != 0x00A9B0C8u || liveArr < 0x10000u))
+				liveArr = alt;
+		}
+	}
+	if (liveArr >= 0x10000u && liveArr != g_miPtrsPre) {
+		g_miPtrsPre = liveArr;
+		const ModelInfoTable probed = ProbeModelInfoTable();
+		if (probed.count > 0 && static_cast<uint32_t>(probed.count) > g_miCountPre)
+			g_miCountPre = static_cast<uint32_t>(probed.count);
+		if (probed.uint16Index)
+			g_unsignedIdPre = true;
 	}
 	uint8_t *const *const miPtrs = reinterpret_cast<uint8_t *const *>(g_miPtrsPre);
 	const int32_t uvOff = *reinterpret_cast<const int32_t *>(0x00C9AB84u);

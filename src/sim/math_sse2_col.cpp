@@ -519,29 +519,51 @@ inline bool IsValidPtr(const void *p)
 	return v >= 0x10000u && v < 0xFFFE0000u;
 }
 
-inline int LiveModelCount(const uint8_t *const *ptrs)
-{
-	if (ptrs == reinterpret_cast<const uint8_t *const *>(kModelInfoPtrs)) return 20000;
-	if (*reinterpret_cast<const uint8_t *>(0x4C5956u) == 0x81u && *reinterpret_cast<const uint8_t *>(0x4C5957u) == 0xF9u) {
-		int32_t cnt = 0;
-		memcpy(&cnt, reinterpret_cast<const void *>(0x4C5958u), 4);
-		if (cnt >= 1000 && cnt <= 524288) return cnt;
-	}
-	return 65535;
-}
-
 const uint8_t *const *g_colModelInfoPtrs = nullptr;
 bool                  g_colUnsignedId    = false;
+int32_t               g_colModelCount    = 20000;
+
+inline const uint8_t *ResolveColModelInfoLive(int modelId)
+{
+	uintptr_t liveArr = 0u;
+	const auto *pGet = reinterpret_cast<const uint8_t *>(0x00403DA4u);
+	if (pGet[0] == 0x8Bu && pGet[1] == 0x04u && pGet[2] == 0x85u)
+		memcpy(&liveArr, pGet + 3, 4);
+	if (liveArr < 0x10000u || liveArr == kModelInfoPtrs) {
+		const auto *pTch = reinterpret_cast<const uint8_t *>(0x005343FAu);
+		if (pTch[0] == 0x8Bu && pTch[1] == 0x0Cu && pTch[2] == 0x85u) {
+			uintptr_t alt = 0u; memcpy(&alt, pTch + 3, 4);
+			if (alt >= 0x10000u && (alt != kModelInfoPtrs || liveArr < 0x10000u)) liveArr = alt;
+		}
+	}
+	if (liveArr >= 0x10000u && reinterpret_cast<const uint8_t *const *>(liveArr) != g_colModelInfoPtrs) {
+		g_colModelInfoPtrs = reinterpret_cast<const uint8_t *const *>(liveArr);
+		const ModelInfoTable probed = ProbeModelInfoTable();
+		if (probed.count > g_colModelCount) g_colModelCount = probed.count;
+		if (probed.uint16Index) g_colUnsignedId = true;
+	}
+	if (IsValidPtr(g_colModelInfoPtrs) && modelId >= 0 && modelId != 0xFFFF && modelId < g_colModelCount)
+		return g_colModelInfoPtrs[modelId];
+	const ModelInfoTable probed = ProbeModelInfoTable();
+	if (probed.ptrs && IsValidPtr(probed.ptrs))
+		g_colModelInfoPtrs = reinterpret_cast<const uint8_t *const *>(probed.ptrs);
+	if (probed.count > g_colModelCount) g_colModelCount = probed.count;
+	if (IsValidPtr(g_colModelInfoPtrs) && modelId >= 0 && modelId != 0xFFFF && modelId < g_colModelCount)
+		return g_colModelInfoPtrs[modelId];
+	if (*reinterpret_cast<const uint8_t *>(0x00403DA0u) == 0xE9u) {
+		using GetModelInfoFn = const uint8_t *(__cdecl *)(int);
+		return reinterpret_cast<GetModelInfoFn>(0x00403DA0u)(modelId);
+	}
+	return nullptr;
+}
 
 inline bool BoundSphereWorld(const uint8_t *ent, __m128 &outCenter, float &outRadius)
 {
-	const auto *const *ptrs = g_colModelInfoPtrs;
-	const int modelId = g_colUnsignedId
+	const bool unsignedId = g_colUnsignedId || (*reinterpret_cast<const uint8_t *>(0x005343F7u) == 0xB7u);
+	const int modelId = unsignedId
 		? static_cast<int>(*reinterpret_cast<const uint16_t *>(ent + 0x22))
 		: static_cast<int>(*reinterpret_cast<const int16_t *>(ent + 0x22));
-	if (!IsValidPtr(ptrs) || modelId < 0 || modelId == 0xFFFF || modelId >= LiveModelCount(ptrs))
-		return false;
-	const uint8_t *mi = ptrs[modelId];
+	const uint8_t *mi = ResolveColModelInfoLive(modelId);
 	if (!IsValidPtr(mi)) return false;
 	const uint8_t *col = *reinterpret_cast<const uint8_t *const *>(mi + 0x14);
 	if (!IsValidPtr(col)) return false;
@@ -637,6 +659,7 @@ void InstallColSse2()
 			if (IsValidPtr(ptrs)) {
 				g_colModelInfoPtrs = ptrs;
 				g_colUnsignedId    = (idOp == 0xB7u);
+				g_colModelCount    = ProbeModelInfoTable().count;
 				hasValidModelInfo  = true;
 			}
 		}

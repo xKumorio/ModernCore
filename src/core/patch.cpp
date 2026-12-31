@@ -1014,22 +1014,36 @@ ModelInfoTable ProbeModelInfoTable()
 	t.ptrs  = reinterpret_cast<void **>(gta::kModelInfoPtrsDefault);
 	t.count = 20000;
 
-	void **livePtrs = nullptr;
-	if (SafeReadBytes(reinterpret_cast<const void *>(gta::kModelInfoPtrLoadImm), &livePtrs, 4) &&
-	    IsReadableRange(livePtrs, 64)) {
-		t.ptrs = livePtrs;
+	auto probePtrSite = [&](uintptr_t opAddr, uint8_t b0, uint8_t b1, uint8_t b2) -> void ** {
+		uint8_t ins[7]{};
+		void **p = nullptr;
+		if (SafeReadBytes(reinterpret_cast<const void *>(opAddr), ins, 7) &&
+		    ins[0] == b0 && ins[1] == b1 && ins[2] == b2) {
+			memcpy(&p, ins + 3, 4);
+			if (IsReadableRange(p, 64)) return p;
+		}
+		return nullptr;
+	};
+	const struct { uintptr_t addr; uint8_t b0, b1, b2; } kPtrSites[] = {
+		{ gta::kModelInfoGetPtrsSite, 0x8Bu, 0x04u, 0x85u }, // 0x403DA4 CModelInfo::GetModelInfo
+		{ 0x005343FAu,                0x8Bu, 0x0Cu, 0x85u }, // 0x5343FA CEntity::GetIsTouching
+		{ 0x0053454Au,                0x8Bu, 0x0Cu, 0x85u }, // 0x53454A CEntity::GetIsOnScreen
+		{ 0x004C5A40u,                0x8Bu, 0x04u, 0x8Du }, // 0x4C5A40 CModelInfo::GetModelInfo(range)
+	};
+	for (const auto &s : kPtrSites) {
+		if (void **p = probePtrSite(s.addr, s.b0, s.b1, s.b2)) {
+			if (p != reinterpret_cast<void **>(gta::kModelInfoPtrsDefault)) { t.ptrs = p; break; }
+		}
 	}
-	uint8_t op = 0;
-	if (SafeReadBytes(reinterpret_cast<const void *>(gta::kModelInfoMovzxOp), &op, 1))
-		t.uint16Index = (op == 0xB7u);
+	uint8_t opA = 0, opB = 0;
+	t.uint16Index = (SafeReadBytes(reinterpret_cast<const void *>(gta::kModelInfoMovzxOp), &opA, 1) && opA == 0xB7u) ||
+	                (SafeReadBytes(reinterpret_cast<const void *>(0x00534547u), &opB, 1) && opB == 0xB7u);
 
 	auto probeCmpLimit = [](uintptr_t opAddr, uintptr_t immAddr, int32_t &outCnt) -> bool {
 		uint16_t cmpOp = 0;
 		int32_t  cnt   = 0;
-		if (SafeReadBytes(reinterpret_cast<const void *>(opAddr), &cmpOp, 2) &&
-		    cmpOp == 0xF981u &&
-		    SafeReadBytes(reinterpret_cast<const void *>(immAddr), &cnt, 4) &&
-		    cnt >= 1000 && cnt <= 524288) {
+		if (SafeReadBytes(reinterpret_cast<const void *>(opAddr), &cmpOp, 2) && cmpOp == 0xF981u &&
+		    SafeReadBytes(reinterpret_cast<const void *>(immAddr), &cnt, 4) && cnt >= 1000 && cnt <= 524288) {
 			outCnt = cnt;
 			return true;
 		}
@@ -1038,15 +1052,7 @@ ModelInfoTable ProbeModelInfoTable()
 	int32_t cntGet = 0, cntHash = 0;
 	const bool hasGet  = probeCmpLimit(gta::kModelInfoCountCmpOp, gta::kModelInfoCountImm, cntGet);
 	const bool hasHash = probeCmpLimit(gta::kModelInfoHashCountCmpOp, gta::kModelInfoHashCountImm, cntHash);
-	if (hasGet || hasHash) {
-		const int32_t a = hasGet ? cntGet : 0;
-		const int32_t b = hasHash ? cntHash : 0;
-		t.count = (a >= b) ? a : b;
-		if (t.ptrs != reinterpret_cast<void **>(gta::kModelInfoPtrsDefault) && t.uint16Index && t.count <= 20000)
-			t.count = 65535;
-	} else if (t.ptrs != reinterpret_cast<void **>(gta::kModelInfoPtrsDefault)) {
-		t.count = 65535;
-	}
+	t.count = ComputeModelInfoCount(reinterpret_cast<uintptr_t>(t.ptrs), t.uint16Index, hasGet, cntGet, hasHash, cntHash);
 	return t;
 }
 
