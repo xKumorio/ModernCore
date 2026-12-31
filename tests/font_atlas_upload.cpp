@@ -228,14 +228,82 @@ int main()
 		      "UTF-8 system locale (CP_UTF8) decodes UTF-8 natively");
 	}
 
-	// Multi-line text renders on fast-path without falling back to native ID3DXFont / TextShaping.dll.
+	// Multi-line text renders on fast-path without falling back to native ID3DXFont / TextShaping.dll,
+	// and matches D3DX9 (d3dx9_25/43) vertical centering, trailing newlines, DT_SINGLELINE, and DT_CALCRECT (#515).
 	{
+		struct SpySprite final : mc::gfx::ID3DXSpriteRaw {
+			int   count = 0;
+			float firstY = 0.0f;
+			float lastY = 0.0f;
+			HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **p) override { if (p) *p = nullptr; return E_NOINTERFACE; }
+			ULONG   STDMETHODCALLTYPE AddRef() override { return 1; }
+			ULONG   STDMETHODCALLTYPE Release() override { return 1; }
+			HRESULT STDMETHODCALLTYPE GetDevice(TestDevice **) override { return E_NOTIMPL; }
+			HRESULT STDMETHODCALLTYPE GetTransform(D3DMATRIX *) override { return D3D_OK; }
+			HRESULT STDMETHODCALLTYPE SetTransform(const D3DMATRIX *) override { return D3D_OK; }
+			HRESULT STDMETHODCALLTYPE SetWorldViewRH(const D3DMATRIX *, const D3DMATRIX *) override { return D3D_OK; }
+			HRESULT STDMETHODCALLTYPE SetWorldViewLH(const D3DMATRIX *, const D3DMATRIX *) override { return D3D_OK; }
+			HRESULT STDMETHODCALLTYPE Begin(DWORD) override { return D3D_OK; }
+			HRESULT STDMETHODCALLTYPE Draw(TestTexture *, const RECT *, const mc::gfx::D3DXVec3 *, const mc::gfx::D3DXVec3 *pos, D3DCOLOR) override
+			{
+				const float y = pos ? pos->y : 0.0f;
+				if (count == 0) firstY = y;
+				lastY = y;
+				++count;
+				return D3D_OK;
+			}
+			HRESULT STDMETHODCALLTYPE Flush() override { return D3D_OK; }
+			HRESULT STDMETHODCALLTYPE End() override { return D3D_OK; }
+			HRESULT STDMETHODCALLTYPE OnLostDevice() override { return D3D_OK; }
+			HRESULT STDMETHODCALLTYPE OnResetDevice() override { return D3D_OK; }
+		};
+
 		const unsigned fbBefore = real.fallback;
 		RECT mrc{ 0, 0, 400, 200 };
 		const int h1 = font.DrawTextW(nullptr, L"Line1", -1, &mrc, DT_CALCRECT, 0xFFFFFFFFu);
+		const int w1 = mrc.right - mrc.left;
 		RECT mrc2{ 0, 0, 400, 200 };
 		const int h2 = font.DrawTextW(nullptr, L"Line1\nLine2", -1, &mrc2, DT_CALCRECT, 0xFFFFFFFFu);
 		check(real.fallback == fbBefore && h1 > 0 && h2 == h1 * 2, "multiline text uses fast atlas path");
+
+		// Multi-line DT_VCENTER and DT_BOTTOM must center/bottom-align all lines (SetObjectMaterialText #515).
+		SpySprite topSpy, vctrSpy, botSpy;
+		RECT rTop{ 0, 0, 400, 200 };
+		const int retTop = font.DrawTextW(&topSpy, L"Line1\nLine2", -1, &rTop, DT_CENTER | DT_TOP | DT_NOCLIP, 0xFFFFFFFFu);
+		RECT rVctr{ 0, 0, 400, 200 };
+		const int retVctr = font.DrawTextW(&vctrSpy, L"Line1\nLine2", -1, &rVctr, DT_CENTER | DT_VCENTER | DT_NOCLIP, 0xFFFFFFFFu);
+		RECT rBot{ 0, 0, 400, 200 };
+		const int retBot = font.DrawTextW(&botSpy, L"Line1\nLine2", -1, &rBot, DT_CENTER | DT_BOTTOM | DT_NOCLIP, 0xFFFFFFFFu);
+		const int expectedVctrBase = (200 - h2) / 2;
+		const int expectedBotBase  = 200 - h2;
+		check(real.fallback == fbBefore && topSpy.count > 0 && vctrSpy.count == topSpy.count &&
+		      retTop == h2 && retVctr == expectedVctrBase + h2 && retBot == 200 &&
+		      static_cast<int>(vctrSpy.firstY - topSpy.firstY) == expectedVctrBase &&
+		      static_cast<int>(botSpy.firstY - topSpy.firstY) == expectedBotBase,
+		      "multiline DT_VCENTER and DT_BOTTOM match D3DX9 glyph Y and return height (#515)");
+
+		// DT_CALCRECT honors DT_CENTER / DT_RIGHT / DT_VCENTER / DT_BOTTOM on input rect.
+		RECT calcVc{ 100, 50, 400, 200 };
+		const int retCalcVc = font.DrawTextW(nullptr, L"Line1\nLine2", -1, &calcVc, DT_CALCRECT | DT_CENTER | DT_VCENTER, 0xFFFFFFFFu);
+		const int expCalcLeft = 100 + (300 - w1) / 2;
+		const int expCalcTop  = 50 + (150 - h2) / 2;
+		check(calcVc.left == expCalcLeft && calcVc.right == expCalcLeft + w1 &&
+		      calcVc.top == expCalcTop && calcVc.bottom == expCalcTop + h2 &&
+		      retCalcVc == (expCalcTop + h2) - 50,
+		      "DT_CALCRECT aligns output rect and returns bottom - origTop matching D3DX9");
+
+		// Trailing '\n' does not add a phantom blank line; leading '\n' and "\n\n" do; DT_SINGLELINE ignores '\n'.
+		RECT rTrail{ 0, 0, 400, 200 };
+		const int hTrail = font.DrawTextW(nullptr, L"Line1\n", -1, &rTrail, DT_CALCRECT, 0xFFFFFFFFu);
+		RECT rTrail2{ 0, 0, 400, 200 };
+		const int hTrail2 = font.DrawTextW(nullptr, L"Line1\n\n", -1, &rTrail2, DT_CALCRECT, 0xFFFFFFFFu);
+		RECT rLead{ 0, 0, 400, 200 };
+		const int hLead = font.DrawTextW(nullptr, L"\nLine1", -1, &rLead, DT_CALCRECT, 0xFFFFFFFFu);
+		RECT rSingle{ 0, 0, 400, 200 };
+		const int hSingle = font.DrawTextW(nullptr, L"Line1\nLine2", -1, &rSingle, DT_CALCRECT | DT_SINGLELINE, 0xFFFFFFFFu);
+		check(hTrail == h1 && hTrail2 == h1 * 2 && hLead == h1 * 2 && hSingle == h1 && real.fallback == fbBefore,
+		      "trailing/leading newlines and DT_SINGLELINE match D3DX9 line count");
+
 		dev.scissorDisabled = false;
 		RECT drc{ 0, 0, 400, 200 };
 		font.DrawTextW(nullptr, L"Line1\nLine2", -1, &drc, DT_NOCLIP, 0xFFFFFFFFu);

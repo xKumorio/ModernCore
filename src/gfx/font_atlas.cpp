@@ -509,6 +509,7 @@ private:
 	{
 		const bool allowPrefix = (fmt & DT_NOPREFIX) == 0;
 		const bool hidePrefix  = (fmt & DT_HIDEPREFIX) != 0;
+		const bool singleLine  = (fmt & DT_SINGLELINE) != 0;
 		constexpr int kMaxLines = 32;
 		struct LineSpan { int startIdx, count, width; };
 		LineSpan lines[kMaxLines];
@@ -516,6 +517,7 @@ private:
 		int maxLineW = 0;
 		int curLineStart = 0, curLineW = 0;
 		int gCnt = 0;
+		bool endedWithNewline = false;
 		wchar_t drawChars[516]{};
 		GlyphInfo gSnap[516]{};
 		IDirect3DTexture9 *atlasTex = nullptr;
@@ -529,13 +531,16 @@ private:
 			if (c == L'\t') { fbReason = "tab"; break; }
 			if (c == L'\r') continue;
 			if (c == L'\n') {
+				if (singleLine) continue;
 				if (lineCnt >= kMaxLines - 1) { fbReason = "multiline"; break; }
 				lines[lineCnt++] = { curLineStart, gCnt - curLineStart, curLineW };
 				if (curLineW > maxLineW) maxLineW = curLineW;
 				curLineStart = gCnt;
 				curLineW = 0;
+				endedWithNewline = true;
 				continue;
 			}
+			endedWithNewline = false;
 			wchar_t drawCh = c;
 			if (allowPrefix && c == L'&') {
 				if (i + 1 < len && str[i + 1] == L'&') {
@@ -575,37 +580,47 @@ private:
 			return SafeFallbackW(pSprite, str, len, rc, fmt, col);
 		}
 
-		lines[lineCnt++] = { curLineStart, gCnt - curLineStart, curLineW };
-		if (curLineW > maxLineW) maxLineW = curLineW;
+		// Match D3DX9: a trailing '\n' terminates the current line without adding a phantom blank line.
+		if (!endedWithNewline || lineCnt == 0) {
+			lines[lineCnt++] = { curLineStart, gCnt - curLineStart, curLineW };
+			if (curLineW > maxLineW) maxLineW = curLineW;
+		}
 		const int totalH = lineCnt * m_lineHeight;
 
-		// If DT_WORDBREAK is requested and any line actually overflows rc width, defer to real D3DX for wrapping.
-		if ((fmt & DT_WORDBREAK) != 0 && rc->right > rc->left && maxLineW > (rc->right - rc->left)) {
+		// If DT_WORDBREAK is requested (without DT_SINGLELINE) and any line overflows rc width, defer to real D3DX for wrapping.
+		if (!singleLine && (fmt & DT_WORDBREAK) != 0 && rc->right > rc->left && maxLineW > (rc->right - rc->left)) {
 			Diag().fontReal.fetch_add(1u, std::memory_order_relaxed);
 			if (IsDebugSessionActive()) DebugSessionRecordFontFallback("wordbreak", 0u);
 			return SafeFallbackW(pSprite, str, len, rc, fmt, col);
 		}
 
-		// DT_CALCRECT: return exact atlas advance width so colored SA-MP chat segments rendered
-		// via our ID3DXSprite::Draw path align pixel-for-pixel without ever touching TextShaping.dll.
-		if (fmt & DT_CALCRECT) {
-			rc->right  = rc->left + maxLineW;
-			rc->bottom = rc->top + totalH;
-			Diag().fontFast.fetch_add(1u, std::memory_order_relaxed);
-			return totalH;
-		}
-
-		int baseY = rc->top;
-		if ((fmt & DT_VCENTER) && lineCnt == 1)
-			baseY = rc->top + ((rc->bottom - rc->top) - totalH) / 2;
-		else if ((fmt & DT_BOTTOM) && lineCnt == 1)
+		// Match D3DX9 ID3DXFont::DrawText (d3dx9_25 & d3dx9_43): DT_VCENTER and DT_BOTTOM apply to both
+		// single-line and multi-line text (e.g. SA-MP SetObjectMaterialText), and return bottom - origTop.
+		const int origTop = rc->top;
+		int baseY = origTop;
+		if (fmt & DT_VCENTER)
+			baseY = origTop + ((rc->bottom - origTop) - totalH) / 2;
+		else if (fmt & DT_BOTTOM)
 			baseY = rc->bottom - totalH;
+		const int retH = (baseY + totalH) - origTop;
 
 		auto lineStartX = [&](int w) -> int {
 			if (fmt & DT_CENTER) return rc->left + ((rc->right - rc->left) - w) / 2;
 			if (fmt & DT_RIGHT)  return rc->right - w;
 			return rc->left;
 		};
+
+		// DT_CALCRECT: compute exact aligned bounding rect matching D3DX9 (including DT_CENTER/DT_RIGHT/DT_VCENTER/DT_BOTTOM)
+		// without ever touching TextShaping.dll.
+		if (fmt & DT_CALCRECT) {
+			const int outLeft = lineStartX(maxLineW);
+			rc->left   = outLeft;
+			rc->right  = outLeft + maxLineW;
+			rc->top    = baseY;
+			rc->bottom = baseY + totalH;
+			Diag().fontFast.fetch_add(1u, std::memory_order_relaxed);
+			return retH;
+		}
 
 		// If caller wants clipping against rc and the text actually overflows rc, defer to real D3DX.
 		if ((fmt & DT_NOCLIP) == 0) {
@@ -644,7 +659,7 @@ private:
 				}
 			}
 			Diag().fontFast.fetch_add(1u, std::memory_order_relaxed);
-			return totalH;
+			return retH;
 		}
 
 		m_verts.clear();
@@ -672,7 +687,7 @@ private:
 			}
 		}
 		if (m_verts.empty() || !atlasTex)
-			return totalH;
+			return retH;
 		Diag().fontFast.fetch_add(1u, std::memory_order_relaxed);
 
 		// Preserve all D3D9 states touched by glyph quad batch (including VDecl, BlendOp, Stencil, Scissor, Samplers).
@@ -815,7 +830,7 @@ private:
 		if (oldTex) oldTex->Release();
 		if (oldVs)  oldVs->Release();
 		if (oldPs)  oldPs->Release();
-		return totalH;
+		return retH;
 	}
 
 	volatile LONG                  m_ref = 1;
