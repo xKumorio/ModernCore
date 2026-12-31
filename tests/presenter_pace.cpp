@@ -19,6 +19,9 @@ static void TestPresentWork()
 	Check(ClassifyPresentWork(true, false) == PresentWork::Flush, "minimised readback still flushes");
 	Check(ClassifyPresentWork(false, true) == PresentWork::Visible, "visible frame");
 	Check(ClassifyPresentWork(true, true) == PresentWork::Minimized, "minimised frame");
+	Check(!CanUseMsaa2dForWork(PresentWork::Flush), "mid-frame flush must stay on MSAA mainColor for the tail chunk");
+	Check(CanUseMsaa2dForWork(PresentWork::Visible), "visible frame may resolve to msaa2d for 2D tail");
+	Check(CanUseMsaa2dForWork(PresentWork::Minimized), "complete minimized frame may use msaa2d");
 }
 
 // A frame cap must not rewind: one frame is admitted per period, and a stall resynchronises instead

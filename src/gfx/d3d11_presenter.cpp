@@ -1190,7 +1190,8 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	const bool simDirectBb = m_exec.Execute(m_cmdBufs[wi.slot], false, hasLive ? &liveView : nullptr, wi.mainRtv,
 	               simCanDirectBb ? m_bbRtv : nullptr, simCanDirectBb ? m_bbTex : nullptr,
 	               hasLive ? subTickAlpha : 1.0f, false,
-	               hasLive ? projScale : 1.0f, hasLive ? radarDYaw : 0.0f, willRefreshSim, canPinReplay);
+	               hasLive ? projScale : 1.0f, hasLive ? radarDYaw : 0.0f, willRefreshSim, canPinReplay,
+	               CanUseMsaa2dForWork(work));
 	if (wi.readbackQueued) m_readbackSubmit.execEnd = ReadbackQpc();
 	if (CheckExecutorDeviceLoss()) {
 		if (simColorTex) simColorTex->Release();

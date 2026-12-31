@@ -603,7 +603,7 @@ public:
 	             float subTickAlpha = 1.0f,
 	             bool preserveReplay = false,
 	             float projScale = 1.0f,
-	             float radarDYaw = 0.0f, bool prepareOnly = false, bool willPinReplay = true);
+	             float radarDYaw = 0.0f, bool prepareOnly = false, bool willPinReplay = true, bool allowMsaa2d = true);
 	void InvalidateReplayCache();
 	void InvalidateReplayCl();
 	void ClearBoundTargets();

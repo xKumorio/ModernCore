@@ -96,7 +96,7 @@ void D3D11Executor::ExecuteIsolatedOffscreen(const FrameCmdBuffer &buf, ID3D11Re
 bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
                             const D3DMATRIX *liveViewOverride, ID3D11RenderTargetView *mainRtv,
                             ID3D11RenderTargetView *overrideMainRtv, ID3D11Texture2D *overrideMainTex,
-                            float subTickAlpha, bool preserveReplay, float projScale, float radarDYaw, bool prepareOnly, bool willPinReplay)
+                            float subTickAlpha, bool preserveReplay, float projScale, float radarDYaw, bool prepareOnly, bool willPinReplay, bool allowMsaa2d)
 {
 	if (FAILED(m_deviceLostHr)) return false;
 	const bool dumping = DebugDumpBeginRenderExec(buf.FrameSeq(), isReplay);
@@ -208,7 +208,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 	m_hasHudSpans = (mtInfo.hudSpanCount > 0u);
 	m_prepSkipDraw = prepSkip;
 	const bool snapsOk = !keepReplay && !directToBb && mainColorRes && (isReplay || (willPinReplay && !mtInfo.overwritesMainFirst)) && EnsureSimColorSnapshots(mainColorRes);
-	const bool wantMsaa2d = !keepReplay && !directToBb && !m_prepSkipDraw && mtInfo.mainIsMsaa &&
+	const bool wantMsaa2d = allowMsaa2d && !keepReplay && !directToBb && !m_prepSkipDraw && mtInfo.mainIsMsaa &&
 	                        mtInfo.msaa2dStartOff != UINT32_MAX && mainColorRes && EnsureMsaa2dTarget(mainColorRes);
 	bool msaa2dActive = false; m_curRtIsMsaa = false; m_curRtSampleCount = 1u; if (m_retainedReady) m_retained.SetRtIsMsaa(false);
 	if (!isReplay && !keepReplay) {
@@ -1137,7 +1137,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 		if (clOk) return directToBb;
 		if (FAILED(m_deviceLostHr)) return false;
 		return Execute(buf, true, liveViewOverride, mainRtv, overrideMainRtv, overrideMainTex,
-		               subTickAlpha, preserveReplay, projScale, radarDYaw, false, willPinReplay);
+		               subTickAlpha, preserveReplay, projScale, radarDYaw, false, willPinReplay, allowMsaa2d);
 	}
 	if (FAILED(m_deviceLostHr)) {
 		m_hudCapturing = false;

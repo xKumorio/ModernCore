@@ -16,6 +16,13 @@ inline PresentWork ClassifyPresentWork(bool minimized, bool hasColor)
 	return minimized ? PresentWork::Minimized : PresentWork::Visible;
 }
 
+// Mid-frame arena flushes (PresentWork::Flush) do not present; switching to the resolved 1x 2D target
+// would split subsequent draws of the same frame across two surfaces once the tail resumes on mainColor.
+inline constexpr bool CanUseMsaa2dForWork(PresentWork work) noexcept
+{
+	return work != PresentWork::Flush;
+}
+
 // [SimThread] A delayed scene may be displaying the previous submission.
 struct ReplayBlockTrace {
 	enum Reason : uint32_t {
