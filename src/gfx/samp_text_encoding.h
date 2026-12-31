@@ -5,16 +5,18 @@
 
 namespace mc::gfx {
 
+inline int DecodeSampTextWithCodePage(const char *text, int bytes, UINT codePage, wchar_t *out, int capacity)
+{
+	return MultiByteToWideChar(codePage, 0, text, bytes, out, capacity);
+}
+
 inline int DecodeSampText(const char *text, int bytes, wchar_t *out, int capacity)
 {
-	for (int i = 0; (bytes < 0 || i < bytes) && text[i]; ++i) {
-		if (static_cast<unsigned char>(text[i]) < 0x80u) continue;
-		// Decide for the whole string. A legacy line can contain a valid UTF-8 subsequence.
-		const int written = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, bytes, out, capacity);
-		if (written || GetLastError() != ERROR_NO_UNICODE_TRANSLATION) return written;
-		break;
-	}
-	return MultiByteToWideChar(CP_ACP, 0, text, bytes, out, capacity);
+	// SA-MP passes native ANSI byte strings to ID3DXFont::DrawTextA using the active Windows code page
+	// (CP_ACP: 936 GBK, 950 Big5, 932 Shift-JIS, 1251 Cyrillic, 1252 Western, or 65001 if UTF-8 locale).
+	// Probing CP_UTF8 before CP_ACP corrupts valid ANSI/DBCS strings whose bytes happen to form valid
+	// UTF-8 sequences (e.g. GBK "沙漠之鹰" -> "ɳĮ֮ӥ", "C4炸药" -> "C4ըҩ", #516).
+	return DecodeSampTextWithCodePage(text, bytes, CP_ACP, out, capacity);
 }
 
 } // namespace mc::gfx

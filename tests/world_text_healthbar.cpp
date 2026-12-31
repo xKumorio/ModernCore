@@ -411,8 +411,12 @@ int main()
 		name.color = 0xFFFFFFFFu;
 		name.flags = mc::gfx::kWorldTextFlagNameTag;
 		strcpy_s(name.text, "A\xD0\xAF" "B");
+		const int expectedWlen = MultiByteToWideChar(CP_ACP, 0, name.text, -1, nullptr, 0);
+		Check(expectedWlen > 1, "CP_ACP length query failed");
+		g_drawnGlyphs = 0;
 		wt.Draw(ctx, view, proj, kW, kH, &name, 1u, 0.0f, frameSeq++);
-		Check(g_drawnGlyphs == 3u, "UTF-8 nickname should decode automatically, got %u glyphs", g_drawnGlyphs);
+		Check(g_drawnGlyphs == static_cast<uint32_t>(expectedWlen - 1),
+		      "WorldText nickname should decode via CP_ACP (%d glyphs), got %u glyphs", expectedWlen - 1, g_drawnGlyphs);
 	}
 
 	// Case 1: Alive player with truncated byteHealth == 0 (health == 0.0f, armor == 0.0f) MUST render empty HP bar!

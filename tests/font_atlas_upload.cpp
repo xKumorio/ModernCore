@@ -190,15 +190,43 @@ int main()
 	const auto beforeUnlockRetry = tex.regionLocks;
 	check(measure(L'D') > 0 && tex.regionLocks == beforeUnlockRetry + 1, "failed glyph unlock must be retried");
 	mc::gfx::ProxyID3DXFont sampFont(&dev, &real, true);
-	sampFont.DrawTextA(nullptr, "A\xD0\xAF" "B", -1, &rect, DT_RTLREADING, 0);
-	check(wcscmp(real.lastText, L"A\u042FB") == 0, "UTF-8 chat must reach the native wide fallback decoded");
-	const char legacyText[] = "\xD0\xB8\xDF";
-	wchar_t legacyWide[8]{};
-	MultiByteToWideChar(CP_ACP, 0, legacyText, -1, legacyWide, 8);
-	sampFont.DrawTextA(nullptr, legacyText, 3, &rect, DT_RTLREADING, 0);
-	check(wcscmp(real.lastText, legacyWide) == 0, "An invalid UTF-8 tail keeps the entire line in the legacy code page");
-	sampFont.DrawTextA(nullptr, "\xD0\xB8", 2, &rect, DT_RTLREADING, 0);
-	check(wcscmp(real.lastText, L"\u0438") == 0, "A fully valid but ambiguous byte sequence prefers UTF-8");
+	{
+		// Exact D3DX9 DrawTextA contract: always decode using CP_ACP so ANSI/DBCS byte pairs that happen
+		// to look like valid UTF-8 (e.g. GBK Chinese dialogs #516 or CP1251 Cyrillic) are never mangled.
+		const char ambiguousText[] = "\xD0\xB8";
+		wchar_t acpAmbiguous[8]{};
+		MultiByteToWideChar(CP_ACP, 0, ambiguousText, -1, acpAmbiguous, 8);
+		sampFont.DrawTextA(nullptr, ambiguousText, 2, &rect, DT_RTLREADING, 0);
+		check(wcscmp(real.lastText, acpAmbiguous) == 0, "SA-MP DrawTextA must honor CP_ACP for UTF-8-colliding ANSI bytes");
+
+		const char legacyText[] = "\xD0\xB8\xDF";
+		wchar_t legacyWide[8]{};
+		MultiByteToWideChar(CP_ACP, 0, legacyText, -1, legacyWide, 8);
+		sampFont.DrawTextA(nullptr, legacyText, 3, &rect, DT_RTLREADING, 0);
+		check(wcscmp(real.lastText, legacyWide) == 0, "SA-MP DrawTextA must decode legacy ANSI strings via CP_ACP");
+
+		// Regression (#516): GBK strings "沙漠之鹰" and "C4炸药" are syntactically valid UTF-8
+		// ("ɳĮ֮ӥ" and "C4ըҩ") and must decode as Chinese under CP 936.
+		if (IsValidCodePage(936u)) {
+			wchar_t gbkWide[16]{};
+			const int n1 = mc::gfx::DecodeSampTextWithCodePage("\xC9\xB3\xC4\xAE\xD6\xAE\xD3\xA5", -1, 936u, gbkWide, 16);
+			check(n1 == 5 && wcscmp(gbkWide, L"\u6C99\u6F20\u4E4B\u9E70") == 0,
+			      "GBK '沙漠之鹰' must not be misdecoded as UTF-8 (#516)");
+			const int n2 = mc::gfx::DecodeSampTextWithCodePage("C4\xD5\xA8\xD2\xA9", -1, 936u, gbkWide, 16);
+			check(n2 == 5 && wcscmp(gbkWide, L"C4\u70B8\u836F") == 0,
+			      "GBK 'C4炸药' must not be misdecoded as UTF-8 (#516)");
+		}
+		if (IsValidCodePage(1251u)) {
+			wchar_t cp1251Wide[8]{};
+			const int n = mc::gfx::DecodeSampTextWithCodePage("\xD0\xB8", -1, 1251u, cp1251Wide, 8);
+			check(n == 3 && wcscmp(cp1251Wide, L"\u0420\u0451") == 0,
+			      "CP1251 'Рё' must not be misdecoded as UTF-8 'и'");
+		}
+		wchar_t utf8Wide[8]{};
+		const int nu = mc::gfx::DecodeSampTextWithCodePage("A\xD0\xAF" "B", -1, CP_UTF8, utf8Wide, 8);
+		check(nu == 4 && wcscmp(utf8Wide, L"A\u042FB") == 0,
+		      "UTF-8 system locale (CP_UTF8) decodes UTF-8 natively");
+	}
 
 	// Multi-line text renders on fast-path without falling back to native ID3DXFont / TextShaping.dll.
 	{
