@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -39,6 +40,15 @@ def resolve(repo, ref):
     return git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}").stdout.strip()
 
 
+def split_command(command, windows=None):
+    """Split the command into argv. On Windows, backslashes in paths are kept and outer quotes are removed."""
+    windows = (os.name == "nt") if windows is None else windows
+    if not windows:
+        return shlex.split(command)
+    parts = shlex.split(command, posix=False)
+    return [p[1:-1] if len(p) >= 2 and p[0] == p[-1] == '"' else p for p in parts]
+
+
 def _tail(text):
     return (text or "")[-TAIL:]
 
@@ -54,7 +64,7 @@ def run_in_tree(repo, sha, test_rel, test_source, command, timeout, work_root):
         target = tree / test_rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(test_source, encoding="utf-8")
-        argv = [part.replace("{tree}", str(tree)) for part in shlex.split(command)]
+        argv = [part.replace("{tree}", str(tree)) for part in split_command(command)]
         started = time.monotonic()
         try:
             proc = subprocess.run(argv, cwd=tree, capture_output=True, text=True, timeout=timeout)
