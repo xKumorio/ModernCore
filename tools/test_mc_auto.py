@@ -12,19 +12,38 @@ class PlanTests(unittest.TestCase):
     def test_quick_profile_on_linux_runs_python_gates_and_skips_windows(self):
         steps = mc_auto.plan("quick", windows=False)
         names = [s.name for s in steps]
-        self.assertEqual(names, ["loc-limit", "readme-sync", "python-tools", "check-fast"])
-        self.assertTrue(all(s.command for s in steps[:3]))
-        self.assertEqual(steps[3].status, mc_auto.SKIPPED)
-        self.assertIn("Windows", steps[3].reason)
+        self.assertEqual(names, ["loc-limit", "readme-sync", "python-tools", "static-analysis", "check-fast"])
+        self.assertTrue(all(s.command for s in steps[:4]))
+        self.assertEqual(steps[4].status, mc_auto.SKIPPED)
+        self.assertIn("Windows", steps[4].reason)
 
     def test_full_profile_on_windows_runs_every_gate_in_order(self):
         with mock.patch.object(Path, "exists", return_value=True):
             steps = mc_auto.plan("full", windows=True)
-        self.assertEqual([s.name for s in steps][-3:], ["check-fast", "check-analyze", "check-full"])
-        self.assertIn("python-visual-audit", [s.name for s in steps])
+        names = [s.name for s in steps]
+        self.assertEqual(names[-4:], ["check-fast", "check-analyze", "static-msvc", "check-full"])
+        self.assertIn("python-visual-audit", names)
         gate = steps[-1].command
         self.assertEqual(gate[:4], ["cmd.exe", "/d", "/c", str(mc_auto.ROOT / "check.bat")])
         self.assertEqual(len(gate), 4, "the full gate takes no mode argument")
+        msvc = steps[-2]
+        self.assertEqual(msvc.needs, str(mc_auto.ROOT / "build" / "static_analysis.log"))
+        self.assertIn("--msvc-log", msvc.command)
+
+    def test_msvc_step_is_skipped_at_run_time_when_its_log_is_missing(self):
+        step = mc_auto.Step("static-msvc", command=["python-fake"], needs="no/such/file.log",
+                            reason="no build/static_analysis.log")
+        with mock.patch.object(mc_auto, "run_command") as run:
+            mc_auto.execute([step], timeout=5)
+        run.assert_not_called()
+        self.assertEqual(step.status, mc_auto.SKIPPED)
+        self.assertIn("missing", step.reason)
+
+    def test_static_analysis_runs_with_the_base_ref_and_a_history_file(self):
+        steps = mc_auto.plan("quick", windows=False, stamp="20260101T000000Z")
+        static = next(s for s in steps if s.name == "static-analysis")
+        self.assertIn("origin/main", static.command)
+        self.assertTrue(static.command[-1].endswith("static-20260101T000000Z.json"))
 
     def test_missing_check_bat_is_reported_not_passed(self):
         with mock.patch.object(Path, "exists", return_value=False):

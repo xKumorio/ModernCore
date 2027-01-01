@@ -38,6 +38,7 @@ class Step:
     command: list[str] = field(default_factory=list)
     reason: str = ""
     output: str = ""
+    needs: str = ""  # a file that must exist when the step starts; otherwise the step is skipped
 
 
 def git_read(*args: str) -> tuple[int, str]:
@@ -77,13 +78,15 @@ def run_command(command: list[str], timeout: int) -> tuple[int, str, float]:
     return code, out, round(time.monotonic() - started, 2)
 
 
-def plan(profile: str, windows: bool) -> list[Step]:
-    """The steps for a profile, in order. Existing scripts only."""
+def plan(profile: str, windows: bool, stamp: str = "latest") -> list[Step]:
+    """The steps for a profile, in order. Existing scripts only; reports go to the history folder."""
     py = sys.executable
+    static = [py, str(ROOT / "tools" / "mc_static.py"), "--root", str(ROOT), "--base", "origin/main"]
     steps = [
         Step("loc-limit", command=[py, str(ROOT / "tools" / "audit_repo.py"), "--root", str(ROOT), "--limit", "1500"]),
         Step("readme-sync", command=[py, str(ROOT / "tools" / "update_readme.py"), "--check"]),
         Step("python-tools", command=[py, "-m", "unittest", "discover", "-s", str(ROOT / "tools"), "-p", "test_*.py"]),
+        Step("static-analysis", command=static + ["--json", str(HISTORY / f"static-{stamp}.json")]),
     ]
     if profile == "full":
         steps.append(Step("python-visual-audit", command=[
@@ -99,12 +102,27 @@ def plan(profile: str, windows: bool) -> list[Step]:
             steps.append(Step(name, reason="check.bat not found"))
         else:
             steps.append(Step(name, command=command))
+        if mode == "analyze":
+            steps.append(msvc_step(windows, static, stamp))
     return steps
+
+
+def msvc_step(windows: bool, static: list[str], stamp: str) -> Step:
+    """Reads the /analyze log that check.bat analyze leaves behind. Needs that run first."""
+    log = ROOT / "build" / "static_analysis.log"
+    if not windows:
+        return Step("static-msvc", reason="needs the /analyze log from Windows")
+    return Step("static-msvc", command=static + ["--msvc-log", str(log), "--json", str(HISTORY / f"msvc-{stamp}.json")],
+                needs=str(log), reason="no build/static_analysis.log (run check.bat analyze first)")
 
 
 def execute(steps: list[Step], timeout: int) -> list[Step]:
     for step in steps:
         if not step.command:
+            continue
+        if step.needs and not Path(step.needs).exists():
+            step.status = SKIPPED
+            step.reason = f"missing {shown(Path(step.needs))}"
             continue
         code, out, duration = run_command(step.command, timeout)
         step.exit_code, step.duration = code, duration
@@ -162,7 +180,7 @@ def build_record(profile: str, steps: list[Step], overall: str, started: str) ->
 def run(profile: str, require_all: bool, timeout: int, windows: bool | None = None) -> int:
     started = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%SZ")
     is_windows = platform.system() == "Windows" if windows is None else windows
-    steps = execute(plan(profile, is_windows), timeout)
+    steps = execute(plan(profile, is_windows, started), timeout)
     overall, code = verdict(steps, require_all)
     record = build_record(profile, steps, overall, started)
     path = save(record)

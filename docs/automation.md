@@ -25,9 +25,11 @@ Runs the steps of a profile in order and writes the result.
 | `loc-limit` | `tools/audit_repo.py --limit 1500` | any OS | quick, full |
 | `readme-sync` | `tools/update_readme.py --check` | any OS | quick, full |
 | `python-tools` | `unittest discover -s tools` | any OS | quick, full |
+| `static-analysis` | `tools/mc_static.py --base origin/main` (reads `src/`) | any OS | quick, full |
 | `python-visual-audit` | `unittest discover -s tools/visual_audit` (needs NumPy) | any OS | full |
 | `check-fast` | `check.bat fast` | Windows + MSVC | quick, full |
 | `check-analyze` | `check.bat analyze` | Windows + MSVC | full |
+| `static-msvc` | `tools/mc_static.py --msvc-log build/static_analysis.log` | any OS (skipped if the log is missing) | full |
 | `check-full` | `check.bat` (includes the hardware benchmark) | Windows + GPU | full |
 
 Verdicts:
@@ -36,6 +38,30 @@ Verdicts:
 - `incomplete` - nothing ran, or `--require-all` and some step was skipped. Exit code 1.
 
 A skipped step is never shown as passed.
+
+### `tools/mc_static.py` - static checks without MSVC (stage 2)
+
+Reads `src/`, `tests/` and `tools/` and never writes to them. Rules:
+
+Hard (fail the step when they are new compared with the base, default `origin/main`):
+- `loc-limit`: a file over 1500 lines.
+- `include-cycle`: a cycle between `src/` headers.
+- `layer-include`: an include that goes against the layer order of the `src/` folders.
+- `core-dx-include`: DirectX headers in `core/`.
+- `dx-include`: `d3d11` or `dxgi` headers in `input/` and `sim/`.
+- `device-token`: device-object tokens in `input/` and `sim/`.
+  (`d3d9.h` is allowed there on purpose.)
+- `retained-present-or-window`: `Present` calls or window creation in `retained/`.
+
+Advisory (reported, never fails): counts such as `std_shared_ptr` in `src/`.
+
+MSVC (`--msvc-log`): codes C6011, C6385 and C6387 fail only in files changed against the base.
+It reads `build/static_analysis.log`, which `check.bat analyze` writes. It does not run `cl` itself.
+
+Each run writes a JSON report to `build/automation-history/` (`static-<stamp>.json`, and
+`msvc-<stamp>.json` when the log is read). Baselines are not touched.
+
+Run: `python tools\mc_static.py --base origin/main`. Exit code 1 when a hard rule fails.
 
 ### History
 
@@ -57,6 +83,7 @@ The record never holds environment variables. Tokens are not read by this tool.
 
 ```bat
 python -m unittest discover -s tools -p "test_mc_auto.py" -v
+python -m unittest discover -s tools -p "test_mc_static.py" -v
 ```
 
 The tests replace the real commands with fakes. They cover step planning per OS and profile, the
