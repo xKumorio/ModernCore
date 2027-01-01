@@ -68,7 +68,7 @@ class RegressTests(unittest.TestCase):
         self.assertEqual(record["verdict"], "not-reproduced")
 
     def test_command_that_fails_everywhere_is_both_fail(self):
-        self.command = f"{sys.executable} -c 'import sys; sys.exit(3)'"
+        self.command = f'"{sys.executable}" -c "import sys; sys.exit(3)"'
         self.assertEqual(self.check()["verdict"], "both-fail")
 
     def test_missing_program_is_reported_not_crashing(self):
