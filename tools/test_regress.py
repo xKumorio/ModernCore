@@ -49,7 +49,7 @@ class RegressTests(unittest.TestCase):
         git(self.repo, "commit", "-qm", "test: value must be 2")
         git(self.repo, "checkout", "-q", "main")
         self.history = Path(self.tmp.name) / "history"
-        self.command = f"{sys.executable} {{tree}}/tests/check_value.py"
+        self.command = f'"{sys.executable}" "{{tree}}/tests/check_value.py"'
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -92,6 +92,15 @@ class RegressTests(unittest.TestCase):
         self.assertEqual(git(self.repo, "rev-parse", "HEAD").strip(), before)
         self.assertEqual(git(self.repo, "status", "--porcelain").strip(), "")
         self.assertEqual(len(git(self.repo, "worktree", "list").splitlines()), 1, "only the main worktree remains")
+
+    def test_windows_command_keeps_backslashes_and_drops_quotes(self):
+        argv = regress.split_command('"C:\\Program Files\\Python\\python.exe" "{tree}\\tests\\check.py"',
+                                     windows=True)
+        self.assertEqual(argv, ["C:\\Program Files\\Python\\python.exe", "{tree}\\tests\\check.py"])
+
+    def test_posix_command_is_split_as_shell_words(self):
+        self.assertEqual(regress.split_command("python3 '{tree}/a b.py'", windows=False),
+                         ["python3", "{tree}/a b.py"])
 
     def test_cli_exit_codes(self):
         common = ["--test", "tests/check_value.py", "--command", self.command,
