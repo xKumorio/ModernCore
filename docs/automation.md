@@ -80,8 +80,43 @@ refusals or suspects, `none` otherwise. A cause for an FPS drop still needs a me
 It writes nothing to GitHub and `"publish"` is always `false`. Run:
 `python tools\mc_diagnose.py <log> [--json build\automation-history\diagnose.json]`.
 
-Tests: `python -m unittest discover -s tools -p "test_mc_diagnose.py" -v`. One test reads
+Tests: `python -m unittest discover -s tools -p "test_mc_diagnose.py" -v`.
+
+Tests for stages 4-6: `test_regress.py`, `test_bench_history.py`, `test_gh_sweep.py` (same pattern). One test reads
 `uploads/ModernCore-21.log` when it is present (issue #463 case); it is skipped otherwise.
+
+### `tools/regress.py` - regression proof (stage 4)
+
+For one test file: checks out the base ref and the head ref in detached worktrees under
+`build/regress/` (the main checkout is not touched), copies the test from head into both, runs the
+command in each (`{tree}` is the tree path), and gives a verdict:
+- `proven` - base fails, head passes (exit 0 only for this);
+- `not-reproduced` - base passes, so the test does not catch the bug;
+- `both-fail` - the fix does not clear it, or the command is broken.
+
+Run: `python tools\regress.py --test tests\x.cpp --base <bug ref> --head <fix ref> --command "<cmd with {tree}>"`.
+Every run is saved under `build/automation-history/regress/`. Its test uses a throwaway repository
+with an artificial bug on a separate branch, never `main`. The real C++ tests need the Windows build.
+
+### `tools/bench_history.py` - benchmark history and gate (stage 5)
+
+- `record NAME FILE --commit SHA [--higher-is-better]` stores one run (one sample per line) under
+  `build/automation-history/bench/NAME/`.
+- `gate NAME [--min-effect 2]` compares the last two runs with `bench_compare.py`. Exit 1 only when the
+  latest run is clearly slower (lower for FPS). Fewer than two runs: "no baseline", exit 0.
+- `chart NAME` writes `trend.svg` (median per run).
+
+Numbers must come from the same scene, settings and machine; the tool cannot check that. The real
+source is the Windows GPU bench. Linux runs only exercise the tests with synthetic samples.
+
+### `tools/gh_sweep.py` - read-only GitHub sweep (stage 6)
+
+Lists open issues (no comment, with a log or attachment, new or changed since the last sweep) and
+open and finished pull requests. It sends GET requests only and posts nothing. The token comes from
+the `GITHUB_TOKEN` environment variable and is never written to a file. Output: Markdown and JSON in
+`build/automation-history/sweep/`, and `last.json` for the next comparison.
+
+Limits: "no comment" means the comment counter is zero; comment bodies are not read.
 
 ### History
 
@@ -92,6 +127,14 @@ Each run writes two things under `build/automation-history/` (ignored by git):
 - `index.jsonl` - one line per run, read by `python tools\mc_auto.py status`.
 
 The record never holds environment variables. Tokens are not read by this tool.
+
+## CI: `.github/workflows/automation.yml` (stage 7)
+
+- On a pull request to `main` that touches `tools/`, `docs/automation.md`, `src/` or `tests/`: unit tests of
+  all automation tools, `mc_static.py --base origin/main`, and `mc_auto.py run --profile quick`. Ubuntu, read-only
+  token. It does not replace `ci.yml` (Windows build, tests, benchmark).
+- Manual (`workflow_dispatch`): the same, plus `gh_sweep.py`; its report is kept as the `sweep-report` artifact
+  for 14 days. The default `GITHUB_TOKEN` with read-only permissions is the only token used.
 
 ## What it does not do
 

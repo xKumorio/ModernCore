@@ -148,3 +148,16 @@ The workflow in `.github/workflows/release.yml` publishes on any `v*` tag. It ve
    ```
    `build\build_identity.h` must end up with `MC_BUILD_VERSION` equal to the tag and `MC_BUILD_STATE` `clean`; a dirty tree anywhere under `src`, `tools` or `build.bat` makes it `modified` and the release check refuses the build.
 7. **After the workflow finishes**: `ModernCore.zip` and `SHA256SUMS.txt` are attached to the release, the notes are generated from the PR titles between the previous tag and this one, and the nightly index on the project site is a separate artifact - it does not update because of a release tag.
+
+---
+
+## 10. Automation Tools (`tools/`)
+
+- `tools/mc_auto.py` runs the existing gates in order and keeps a history; it does not edit, commit, push or publish.
+- `tools/mc_static.py` checks layers, includes, DirectX headers and the `/analyze` log against `origin/main`.
+- `tools/mc_diagnose.py` separates confirmed facts from hypotheses in one forensic log; it never posts.
+- `tools/regress.py` proves that a test fails on the base and passes on the fix, in temporary worktrees.
+- `tools/bench_history.py` keeps benchmark runs per commit and gates a clear slowdown (Windows GPU numbers only).
+- `tools/gh_sweep.py` is a read-only sweep of issues and PRs.
+
+Their reports live under `build/automation-history/`, which is git-ignored. Do not use them as the baseline for `build\bench_baseline.json` or any other committed file.

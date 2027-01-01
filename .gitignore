@@ -35,6 +35,12 @@ tools/*
 !tools/test_mc_static.py
 !tools/mc_diagnose.py
 !tools/test_mc_diagnose.py
+!tools/regress.py
+!tools/test_regress.py
+!tools/bench_history.py
+!tools/test_bench_history.py
+!tools/gh_sweep.py
+!tools/test_gh_sweep.py
 !tools/test_audit_repo.py
 !tools/test_caps_limits.py
 !tools/test_loc_budget.py

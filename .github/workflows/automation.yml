@@ -1,0 +1,68 @@
+# Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
+# Read-only checks for the automation tools under tools/. Windows builds stay in ci.yml.
+name: Automation
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "tools/**"
+      - "docs/automation.md"
+      - ".github/workflows/automation.yml"
+      - "src/**"
+      - "tests/**"
+  workflow_dispatch:
+    inputs:
+      sweep:
+        description: "Also run the read-only GitHub sweep and keep its report as an artifact"
+        type: boolean
+        default: true
+
+concurrency:
+  group: automation-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  python-tools:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Unit tests of the automation tools
+        run: python3 -m unittest discover -s tools -p "test_*.py" -v
+
+      - name: Static checks against origin/main (hard rules only fail on new violations)
+        run: python3 tools/mc_static.py --base origin/main
+
+      - name: Orchestrator quick profile (Windows steps are reported as skipped here)
+        run: python3 tools/mc_auto.py run --profile quick
+
+  sweep:
+    if: github.event_name == 'workflow_dispatch' && inputs.sweep
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Read-only sweep (GET requests only)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 tools/gh_sweep.py --repo "${GITHUB_REPOSITORY}" --folder sweep-report
+
+      - name: Keep the sweep report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sweep-report
+          path: sweep-report/
+          retention-days: 14
