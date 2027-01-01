@@ -63,6 +63,26 @@ Each run writes a JSON report to `build/automation-history/` (`static-<stamp>.js
 
 Run: `python tools\mc_static.py --base origin/main`. Exit code 1 when a hard rule fails.
 
+### `tools/mc_diagnose.py` - diagnosis from a log (stage 3)
+
+Reads one forensic log and lists what it states (`confirmed`) apart from what it only suggests
+(`hypothesis`). It reuses `inspect_report.py` (refused hooks, co-loaded modules) and
+`crash_symbols.py` (a crash address to the nearest name in `src/core/gta_addrs.h`), and lists the
+`tests/*.cpp` files that mention each finding's keyword.
+
+Kinds: `crash` (confirmed only within 0x2000 of a known name), `local-proxy` (a `d3d9.dll`-style
+file in the game folder that the engine bypassed), `hook-refused` (always a fact; the cause is not
+claimed), `co-loaded` (always a hypothesis).
+
+Verdict: `confirmed` when a crash or local-proxy fact is present, `hypothesis` when there are only
+refusals or suspects, `none` otherwise. A cause for an FPS drop still needs a measurement.
+
+It writes nothing to GitHub and `"publish"` is always `false`. Run:
+`python tools\mc_diagnose.py <log> [--json build\automation-history\diagnose.json]`.
+
+Tests: `python -m unittest discover -s tools -p "test_mc_diagnose.py" -v`. One test reads
+`uploads/ModernCore-21.log` when it is present (issue #463 case); it is skipped otherwise.
+
 ### History
 
 Each run writes two things under `build/automation-history/` (ignored by git):

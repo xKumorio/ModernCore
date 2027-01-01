@@ -33,6 +33,8 @@ tools/*
 !tools/test_mc_auto.py
 !tools/mc_static.py
 !tools/test_mc_static.py
+!tools/mc_diagnose.py
+!tools/test_mc_diagnose.py
 !tools/test_audit_repo.py
 !tools/test_caps_limits.py
 !tools/test_loc_budget.py
