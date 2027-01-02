@@ -41,6 +41,20 @@ void TestReadbackDoesNotThrottle()
 	Check(ClassifyPresentWork(false, true) == PresentWork::Visible, "Visible game must present");
 }
 
+void TestPresentScheduleLateBoundary()
+{
+	using mc::gfx::PresentSchedule;
+	constexpr int64_t period = 100;
+	for (int periodsLate = 1; periodsLate <= 2; ++periodsLate) {
+		PresentSchedule schedule{};
+		Check(schedule.TryAdvance(100000, period), "initial capped slot must be admitted");
+		const int64_t late = schedule.nextQpc + periodsLate * period;
+		Check(schedule.TryAdvance(late, period), "late frame must be admitted once");
+		Check(schedule.nextQpc == late + period, "late frame must resynchronise the next slot");
+		Check(!schedule.TryAdvance(late, period), "the same timestamp must not admit a catch-up burst");
+	}
+}
+
 void TestCappedReplayHandoff()
 {
 	using mc::gfx::PresentSchedule;
@@ -417,6 +431,7 @@ void TestVsyncLockDetectionAndBoundedRecovery()
 int main()
 {
 	TestReadbackDoesNotThrottle();
+	TestPresentScheduleLateBoundary();
 	TestCappedReplayHandoff();
 	TestGpuWaitAcrossReplayAndSim();
 	TestPaceWaitAverage();
