@@ -99,12 +99,12 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawIndexedPrimitive(D3DPRIMITIVETY
 	if (!DrawHasRequiredBindings(m_vb[0] != nullptr, m_ib != nullptr, true)) return D3DERR_INVALIDCALL;
 	// Validate the API range independently of whether this frame has a CPU mirror to expand.
 	// Non-fan draws read PrimToVertCount indices; a fan additionally needs its expansion sized safely.
-	const uint32_t elemSz = (m_ib->DxgiFormat() == DXGI_FORMAT_R32_UINT) ? 4u : 2u;
+	const uint32_t indexElemSz = (m_ib->DxgiFormat() == DXGI_FORMAT_R32_UINT) ? 4u : 2u;
 	uint32_t fanBytes = 0u;
 	if (pt == D3DPT_TRIANGLEFAN) {
-		if (!IndexedFanRangeFits(startI, primCnt, elemSz, m_ib->Desc().Size, fanBytes))
+		if (!IndexedFanRangeFits(startI, primCnt, indexElemSz, m_ib->Desc().Size, fanBytes))
 			return D3DERR_INVALIDCALL;
-	} else if (!IndexedRangeFits(startI, VertCountForPrims(pt, primCnt), elemSz, m_ib->Desc().Size)) {
+	} else if (!IndexedRangeFits(startI, VertCountForPrims(pt, primCnt), indexElemSz, m_ib->Desc().Size)) {
 		return D3DERR_INVALIDCALL;
 	}
 	// Opaque 3D draws on mainRT commute with pending SolidOpaque/AlphaCutout Retained batches via hardware Z-buffer;
