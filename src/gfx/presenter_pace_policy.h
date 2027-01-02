@@ -710,6 +710,13 @@ inline constexpr bool ShouldPresenterWaitForCap(uint32_t cap, uint32_t effCfgSim
 	return cap > 0u && (effCfgSimHz == 0u || cap != effCfgSimHz || equalCapReplay);
 }
 
+// A 1:1 stride is owned by DecoupledLoop only while it is actually installed. In coupled mode
+// the presenter must still enforce MaxFps (#447356).
+inline constexpr bool ShouldSkipPresentCapWait(bool decoupledPaced, bool subtickDownsample, uint32_t presentStride) noexcept
+{
+	return subtickDownsample || (decoupledPaced && presentStride == 1u);
+}
+
 // Engages True-3D Replay when MaxFps == SimHz (e.g. 165/165 or 100/100) and SimThread is CPU-bound
 // below MaxFps while GPU/RenderThread still has headroom (#511/#597835).
 // Keeps fast CPUs hitting SimHz == MaxFps in zero-latency 1:1 DecoupledLoop lockstep (0 Replay work,
