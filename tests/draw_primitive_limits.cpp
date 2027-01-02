@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
-// Non-UP draws must enforce the advertised PrimitiveCount cap. An indexed fan must also reject a
-// wrapping source range before its CPU expansion forms pointers or allocates the destination.
+// Non-UP draws must enforce the advertised PrimitiveCount cap. Indexed draws must also reject a
+// source range beyond the bound index buffer before the executor forms pointers or emits the draw.
 #pragma comment(lib, "build/obj/moderncore_test.lib")
 #pragma comment(lib, "delayimp.lib")
 #pragma comment(lib, "user32.lib")
@@ -93,6 +93,14 @@ int main()
 	// source range, which is over 4 GB, before forming that pointer.
 	CheckHr(dev->DrawIndexedPrimitive(D3DPT_TRIANGLEFAN, 0, 0u, 3u, 0x80000000u, 1u),
 	        D3DERR_INVALIDCALL, "indexed fan source range wraps");
+	CheckHr(dev->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0u, 3u, 10u, 1u),
+	        D3DERR_INVALIDCALL, "indexed list start range exceeds the index buffer");
+	CheckHr(dev->DrawIndexedPrimitive(D3DPT_TRIANGLESTRIP, 0, 0u, 3u, 11u, 1u),
+	        D3DERR_INVALIDCALL, "indexed strip start range exceeds the index buffer");
+	CheckHr(dev->DrawIndexedPrimitive(D3DPT_POINTLIST, 0, 0u, 1u, 12u, 1u),
+	        D3DERR_INVALIDCALL, "indexed point start range exceeds the index buffer");
+	CheckHr(dev->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0u, 3u, 0x80000000u, 1u),
+	        D3DERR_INVALIDCALL, "indexed list source range wraps");
 	Check(cmd->CmdBytes() == before, "rejected draws emit no commands");
 
 	CheckHr(dev->DrawPrimitive(D3DPT_TRIANGLELIST, 0u, 1u), D3D_OK,
