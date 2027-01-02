@@ -21,6 +21,17 @@ inline bool MulFitsU32(uint32_t a, uint32_t b) noexcept
 	return b == 0u || a <= 0xFFFFFFFFu / b;
 }
 
+// True when [startIndex, startIndex + indexCount) fits in a 16/32-bit index buffer.
+// Subtraction keeps the range check safe even when the caller's index count is large.
+inline bool IndexedRangeFits(uint32_t startIndex, uint64_t indexCount, uint32_t elemSize,
+                             uint32_t indexBufferBytes) noexcept
+{
+	if (elemSize != 2u && elemSize != 4u) return false;
+	const uint64_t bufferIndices = indexBufferBytes / elemSize;
+	const uint64_t start = startIndex;
+	return start <= bufferIndices && indexCount <= bufferIndices - start;
+}
+
 // Validate both byte ranges before the CPU fan expander forms pointers or allocates its destination.
 inline bool IndexedFanRangeFits(uint32_t startIndex, uint32_t primCount, uint32_t elemSize,
                                 uint32_t indexBufferBytes, uint32_t &expandedBytes) noexcept

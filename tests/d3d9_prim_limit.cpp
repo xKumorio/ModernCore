@@ -49,6 +49,20 @@ int main()
 	CHECK(!MulFitsU32(0xFFFFFFFFu, 2u));
 	CHECK(!MulFitsU32(2u, 0x80000000u));
 
+	// Indexed source ranges use the required index count, not a wrapping 32-bit byte offset.
+	CHECK(IndexedRangeFits(0u, 12u, 2u, 24u));
+	CHECK(IndexedRangeFits(9u, 3u, 2u, 24u));
+	CHECK(!IndexedRangeFits(10u, 3u, 2u, 24u));
+	CHECK(!IndexedRangeFits(11u, 4u, 2u, 24u));
+	CHECK(!IndexedRangeFits(12u, 1u, 2u, 24u));
+	CHECK(!IndexedRangeFits(0x80000000u, 3u, 2u, 24u));
+	CHECK(IndexedRangeFits(0u, 3u, 4u, 12u));
+	CHECK(!IndexedRangeFits(0u, 4u, 4u, 12u));
+	CHECK(!IndexedRangeFits(0u, 1u, 3u, 24u));
+	CHECK(IndexedRangeFits(0x3FFFFFFEu, 1u, 4u, 0xFFFFFFFFu));
+	CHECK(!IndexedRangeFits(0x3FFFFFFFu, 1u, 4u, 0xFFFFFFFFu));
+	CHECK(!IndexedRangeFits(0u, 0xFFFFFFFFFFFFFFFFull, 2u, 24u));
+
 	// Degenerate but not a wrap.
 	CHECK(MulFitsU32(0u, 0xFFFFFFFFu));
 	CHECK(MulFitsU32(0xFFFFFFFFu, 1u));
