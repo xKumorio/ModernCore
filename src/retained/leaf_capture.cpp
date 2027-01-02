@@ -1003,7 +1003,7 @@ int32_t __cdecl hkD3D9AtomicAllInOneNode(void *self, const rw::RxPipelineNodePar
 	if (self && params && params->dataParam) {
 		const auto *geom = static_cast<const rw::RpAtomic *>(params->dataParam)->geometry;
 		if (g_geomCache) g_geomCache->BeforeNativeInstance(geom);
-		if (geom && geom->lockedSinceLastInst == rw::kPrelightLock && geom->repEntry)
+		if (geom && (geom->lockedSinceLastInst & rw::kPrelightLock) != 0u && geom->repEntry)
 			ValidatePrelightInstanceSeh(self, *geom);
 	}
 

@@ -17,12 +17,14 @@ enum class PrelightSkip : uint8_t {
 	ForeignCallbacks,  // another mod owns the instance/reinstance pair, so the entry is not ours
 	ForeignEntry,      // repEntry is not the D3D9 entry GTA builds for this geometry
 	AlreadyLocked,     // the prelight stream is current, there is nothing stale to rebuild
+	AlreadyPending,    // serialNumber is already UINT32_MAX waiting for RW's next native pass
 };
 
 inline PrelightSkip ClassifyStalePrelight(const rw::RpGeometry &geom, const uintptr_t *callbacks)
 {
-	if (geom.lockedSinceLastInst != rw::kPrelightLock || !geom.repEntry ||
-	    (geom.flags & (0x03000000u | rw::kRpGeomPrelit)) != rw::kRpGeomPrelit ||
+	// GTA 0x75802F tests (lockedSinceLastInst & kPrelightLock), not == kPrelightLock, and 0x757623 only skips 0x01000000.
+	if ((geom.lockedSinceLastInst & rw::kPrelightLock) == 0u || !geom.repEntry ||
+	    (geom.flags & (0x01000000u | rw::kRpGeomPrelit)) != rw::kRpGeomPrelit ||
 	    geom.numMorphTargets != 1 || geom.numVertices <= 0 || !geom.preLitLum ||
 	    !geom.mesh || !geom.mesh->numMeshes || !callbacks)
 		return PrelightSkip::NothingStale;
@@ -32,8 +34,11 @@ inline PrelightSkip ClassifyStalePrelight(const rw::RpGeometry &geom, const uint
 
 	const auto &entry = *static_cast<const rw::D3D9GeometryEntry *>(geom.repEntry);
 	if (entry.owner != &geom || entry.ownerRef != &geom.repEntry || entry.destroyNotify != gta::kRwResEntryDestroy ||
-	    entry.size != 0x40u + 0x24u * geom.mesh->numMeshes || entry.serialNumber != geom.mesh->serialNum ||
-	    entry.numMeshes != geom.mesh->numMeshes || !entry.vertexDeclaration)
+	    entry.size != 0x40u + 0x24u * geom.mesh->numMeshes || entry.numMeshes != geom.mesh->numMeshes || !entry.vertexDeclaration)
+		return PrelightSkip::ForeignEntry;
+	if (entry.serialNumber == UINT32_MAX)
+		return PrelightSkip::AlreadyPending;
+	if (entry.serialNumber != geom.mesh->serialNum)
 		return PrelightSkip::ForeignEntry;
 	if ((entry.streams[0].geometryFlags | entry.streams[1].geometryFlags) & rw::kPrelightLock)
 		return PrelightSkip::AlreadyLocked;

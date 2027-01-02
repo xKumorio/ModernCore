@@ -60,6 +60,31 @@ int main()
 		check(ClassifyStalePrelight(f.geom, f.callbacks) == PrelightSkip::Rebuilt, "stock stale entry rebuilds");
 		check(InvalidateStalePrelight(f.geom, f.callbacks), "invalidate reports a rebuild");
 		check(f.entry.serialNumber == UINT32_MAX, "invalidate forces the mesh serial mismatch");
+		check(ClassifyStalePrelight(f.geom, f.callbacks) == PrelightSkip::AlreadyPending, "pending invalidation is not a foreign entry");
+		check(!InvalidateStalePrelight(f.geom, f.callbacks), "pending invalidation is not repeated");
+	}
+	{
+		Fixture f;
+		f.geom.lockedSinceLastInst = rw::kPrelightLock | 0x0002u;
+		check(ClassifyStalePrelight(f.geom, f.callbacks) == PrelightSkip::Rebuilt, "combined prelight+vertex lock rebuilds");
+		check(InvalidateStalePrelight(f.geom, f.callbacks), "combined lock invalidates stale layout");
+		check(f.entry.serialNumber == UINT32_MAX, "combined lock forces serial mismatch");
+	}
+	{
+		Fixture f;
+		f.geom.lockedSinceLastInst = 0x0FFFu;
+		check(ClassifyStalePrelight(f.geom, f.callbacks) == PrelightSkip::Rebuilt, "rpGEOMETRYLOCKALL rebuilds stale layout");
+		check(InvalidateStalePrelight(f.geom, f.callbacks), "rpGEOMETRYLOCKALL invalidates stale layout");
+	}
+	{
+		Fixture f;
+		f.geom.lockedSinceLastInst = 0x0002u;
+		check(ClassifyStalePrelight(f.geom, f.callbacks) == PrelightSkip::NothingStale, "vertex-only lock without prelight bit is not stale");
+	}
+	{
+		Fixture f;
+		f.geom.flags = rw::kRpGeomPrelit | 0x02000000u;
+		check(ClassifyStalePrelight(f.geom, f.callbacks) == PrelightSkip::Rebuilt, "bit 0x02000000 without 0x01000000 still reaches RW reinstance");
 	}
 	{
 		Fixture f;
