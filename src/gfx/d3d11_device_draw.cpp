@@ -98,11 +98,14 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawIndexedPrimitive(D3DPRIMITIVETY
 	// Indexed draws need both stream 0 and an index buffer; a null one was emitted and drew nothing.
 	if (!DrawHasRequiredBindings(m_vb[0] != nullptr, m_ib != nullptr, true)) return D3DERR_INVALIDCALL;
 	// Validate the API range independently of whether this frame has a CPU mirror to expand.
+	// Non-fan draws read PrimToVertCount indices; a fan additionally needs its expansion sized safely.
+	const uint32_t elemSz = (m_ib->DxgiFormat() == DXGI_FORMAT_R32_UINT) ? 4u : 2u;
 	uint32_t fanBytes = 0u;
 	if (pt == D3DPT_TRIANGLEFAN) {
-		const uint32_t elemSz = (m_ib->DxgiFormat() == DXGI_FORMAT_R32_UINT) ? 4u : 2u;
 		if (!IndexedFanRangeFits(startI, primCnt, elemSz, m_ib->Desc().Size, fanBytes))
 			return D3DERR_INVALIDCALL;
+	} else if (!IndexedRangeFits(startI, VertCountForPrims(pt, primCnt), elemSz, m_ib->Desc().Size)) {
+		return D3DERR_INVALIDCALL;
 	}
 	// Opaque 3D draws on mainRT commute with pending SolidOpaque/AlphaCutout Retained batches via hardware Z-buffer;
 	// avoiding unnecessary flushes keeps all 500+ buildings in a single Hi-Z Super-Bucket batch instead of ~90 fragments.
