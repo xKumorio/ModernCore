@@ -1,4 +1,5 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
+#include "core/config.h"
 #include "gfx/presenter_pace_policy.h"
 
 #include <cstdio>
@@ -554,6 +555,16 @@ static void TestCoupledMaxFpsCapEnforcement()
 	Check(ShouldPresenterWaitForCap(60u, effCoupled60),
 	      "coupled MaxFps=60 with SimHz=60 must still wait on PresentSchedule (#447356)");
 	Check(!ShouldPresenterWaitForCap(0u, effCoupled60), "uncapped coupled mode never waits on cap");
+
+	uint32_t coupledEff = 0u, coupledStride = 0u;
+	mc::ComputeSimPacing(effCoupled60, 60u, coupledEff, coupledStride);
+	Check(coupledStride == 1u, "coupled 1:1 pacing produces a unit stride");
+	Check(!ShouldSkipPresentCapWait(false, false, coupledStride),
+	      "coupled unit stride must not bypass MaxFps (#447356)");
+	Check(ShouldSkipPresentCapWait(true, false, 1u),
+	      "active DecoupledLoop retains its unit-stride pace");
+	Check(ShouldSkipPresentCapWait(false, true, 1u),
+	      "active subtick downsample retains its handoff");
 
 	const uint32_t effDecoupled60 = EffectivePacedSimHz(true, 60u);
 	Check(effDecoupled60 == 60u, "decoupled mode preserves resolved SimHz");

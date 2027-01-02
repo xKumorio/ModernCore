@@ -1017,8 +1017,8 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	const bool subtickDownsample = mc::IsSubtickDownsampleActiveFlag();
 	const uint32_t effCfgSimHz = EffectivePacedSimHz(
 		g_cfg.decoupledTick, ResolveEffectiveSimHz(g_cfg.simHz, cap, g_cfg.cameraInterp, SentinelEnv().hasAmazing));
-	const uint32_t simPacedHz = EffectivePacedSimHz(
-		g_cfg.decoupledTick && SentinelLevel() >= DegradeLevel::kL4UniversalUltra, effCfgSimHz);
+	const bool decoupledPaced = g_cfg.decoupledTick && SentinelLevel() >= DegradeLevel::kL4UniversalUltra;
+	const uint32_t simPacedHz = EffectivePacedSimHz(decoupledPaced, effCfgSimHz);
 	uint32_t effSimHz = 0u, presentStride = 0u;
 	ComputeSimPacing(effCfgSimHz, cap, effSimHz, presentStride);
 	const bool lockStepDownsample = !subtickDownsample && (presentStride > 1u);
@@ -1216,7 +1216,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	bool gpuQEnded = !(doGpuQ && prepSkipped);
 	if (visible) {
 		bool allowPresent = true;
-		if (subtickDownsample || presentStride == 1u) allowPresent = true;
+		if (ShouldSkipPresentCapWait(decoupledPaced, subtickDownsample, presentStride)) allowPresent = true;
 		else if (lockStepDownsample) { allowPresent = (++m_downsampleCounter >= presentStride); if (allowPresent) m_downsampleCounter = 0; }
 		else if (ShouldPresenterWaitForCap(cap, simPacedHz, equalCapReady)) allowPresent = WaitForPresentSlot(m_presentSchedule, false, true, prepSkipped ? repLeadQpc : 0LL);
 		if (allowPresent) {
