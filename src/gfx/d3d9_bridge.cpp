@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d9_bridge.h"
+#include "capture_detour_policy.h"
 #include "d3d9_bridge_hooks.h"
 #include "d3d9_caps_cache.h"
 #include "../core/amazing_camera_extent.h"
@@ -1084,6 +1085,7 @@ ModRange              g_selfRange{};
 std::atomic<uint32_t> g_capRangeGen{ 1u };
 std::atomic<bool>     g_hasCaptureDll{ false };
 std::atomic<void *>   g_preCapturePlugin[3]{}; // 0=Present, 1=Reset, 2=EndScene
+CaptureDetourTaint    g_captureTaint{};
 
 bool InModRange(const ModRange &r, uintptr_t a)
 {
@@ -1098,6 +1100,16 @@ HMODULE FindCaptureRange(uintptr_t a)
 		if (InModRange(r, a)) return r.mod.load(std::memory_order_acquire);
 	}
 	return nullptr;
+}
+
+bool IsCaptureModuleActive(HMODULE hm)
+{
+	if (!hm) return false;
+	for (const auto &r : g_capRanges) {
+		if (r.mod.load(std::memory_order_acquire) == hm && r.end.load(std::memory_order_acquire) != 0u)
+			return true;
+	}
+	return false;
 }
 
 void RegisterCaptureRange(HMODULE hm, uintptr_t base, uintptr_t size)
@@ -1118,6 +1130,7 @@ void RegisterCaptureRange(HMODULE hm, uintptr_t base, uintptr_t size)
 void UnregisterCaptureRange(HMODULE hm)
 {
 	if (!hm) return;
+	g_captureTaint.ClearModule(reinterpret_cast<uintptr_t>(hm));
 	for (auto &r : g_capRanges) {
 		if (r.mod.load(std::memory_order_acquire) == hm) {
 			r.end.store(0u, std::memory_order_relaxed); r.base.store(0u, std::memory_order_relaxed);
@@ -1146,6 +1159,28 @@ bool StepJumpSeh(uintptr_t &cur)
 	return false;
 }
 
+void LogCaptureDetourOnce(HMODULE &slot, HMODULE hm, const char *fmt)
+{
+	if (slot == hm) return;
+	slot = hm;
+	char modName[128]{};
+	GetModuleFileNameA(hm, modName, sizeof(modName));
+	const char *base = strrchr(modName, '\\');
+	LogInfo(fmt, base ? (base + 1) : modName);
+}
+
+void RecordActiveCaptureTaints()
+{
+	void *const entries[3] = { reinterpret_cast<void *>(g_d3d9PresentEntry), reinterpret_cast<void *>(g_d3d9ResetEntry), reinterpret_cast<void *>(g_d3d9EndSceneEntry) };
+	for (void *entry : entries) {
+		uintptr_t cur = reinterpret_cast<uintptr_t>(entry);
+		for (int hop = 0; hop < 6 && cur; ++hop) {
+			if (HMODULE hm = FindCaptureRange(cur)) { g_captureTaint.Record(reinterpret_cast<uintptr_t>(entry), reinterpret_cast<uintptr_t>(hm)); break; }
+			if (!StepJumpSeh(cur)) break;
+		}
+	}
+}
+
 void SnapshotPreCapturePluginsLoaderSafe()
 {
 	void *const entries[3] = {
@@ -1157,7 +1192,10 @@ void SnapshotPreCapturePluginsLoaderSafe()
 		if (!entries[slot]) continue;
 		uintptr_t cur = reinterpret_cast<uintptr_t>(entries[slot]);
 		for (int hop = 0; hop < 6 && cur; ++hop) {
-			if (FindCaptureRange(cur)) break;
+			if (HMODULE hm = FindCaptureRange(cur)) {
+				g_captureTaint.Record(reinterpret_cast<uintptr_t>(entries[slot]), reinterpret_cast<uintptr_t>(hm));
+				break;
+			}
 			if (!InModRange(g_selfRange, cur) && !InModRange(g_d3d9SysRange, cur)) {
 				g_preCapturePlugin[slot].store(reinterpret_cast<void *>(cur), std::memory_order_release);
 				break;
@@ -1284,6 +1322,7 @@ void ShutdownD3D9Bridge()
 		}
 		g_ldrNotifyCookie = nullptr;
 	}
+	g_captureTaint.ClearAll();
 	g_mainDevice.store(nullptr, std::memory_order_release);
 	UnhookGameWindow();
 }
@@ -1304,18 +1343,24 @@ bool IsExternalCaptureD3D9Detour(void *fn)
 	uintptr_t cur = reinterpret_cast<uintptr_t>(fn);
 	for (int hop = 0; hop < 6 && cur; ++hop) {
 		if (HMODULE hm = FindCaptureRange(cur)) {
+			g_captureTaint.Record(reinterpret_cast<uintptr_t>(fn), reinterpret_cast<uintptr_t>(hm));
+			RecordActiveCaptureTaints();
 			static HMODULE s_loggedMod = nullptr;
-			if (s_loggedMod != hm) {
-				s_loggedMod = hm;
-				char modName[128]{};
-				GetModuleFileNameA(hm, modName, sizeof(modName));
-				const char *base = strrchr(modName, '\\');
-				LogInfo("D3D9Bridge: capture/overlay hook '%s' detected on D3D9 detour -> routing to native D3D11/DXGI capture", base ? (base + 1) : modName);
-			}
+			LogCaptureDetourOnce(s_loggedMod, hm, "D3D9Bridge: capture/overlay hook '%s' detected on D3D9 detour -> routing to native D3D11/DXGI capture");
 			isCap = true;
 			break;
 		}
 		if (!StepJumpSeh(cur)) break;
+	}
+	if (!isCap) {
+		// Once a capture DLL hooked this entry, any plugin (SAMPFUNCS/MoonLoader) that hooks on top
+		// still chains down into the capture hook through its saved trampoline (#533).
+		auto *taintedMod = reinterpret_cast<HMODULE>(g_captureTaint.Find(reinterpret_cast<uintptr_t>(fn)));
+		if (taintedMod && IsCaptureModuleActive(taintedMod)) {
+			static HMODULE s_loggedLayered = nullptr;
+			LogCaptureDetourOnce(s_loggedLayered, taintedMod, "D3D9Bridge: plugin hook layered over active capture hook '%s' on D3D9 detour -> keeping native D3D11/DXGI routing");
+			isCap = true;
+		}
 	}
 	for (size_t i = 0; i < 4u; ++i) {
 		if (t_cache[i].fn == fn || t_cache[i].fn == nullptr || i == 3u) {
