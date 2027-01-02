@@ -341,10 +341,12 @@ void TestStorage()
 	      !AdapterNeedsTextureBackup(0x10DEu, 3072u), "other adapters wait for a loss");
 	Check(ShouldAutoEnableTextureBackup(0x1002u, 3072u, false, true),
 	      "Amazing Online starts with pagefile backup on discrete GPUs (#319)");
+	Check(ShouldAutoEnableTextureBackup(0x10DEu, 3072u, false, false, true),
+	      "Arizona RP starts with pagefile backup on discrete GPUs (#524/#669132)");
 	Check(ShouldAutoEnableTextureBackup(0x10DEu, 3072u, true, false),
 	      "ExclusiveFullscreen starts with pagefile backup");
-	Check(!ShouldAutoEnableTextureBackup(0x1002u, 3072u, false, false),
-	      "non-Amazing windowed discrete GPUs wait for VA pressure or device loss");
+	Check(!ShouldAutoEnableTextureBackup(0x1002u, 3072u, false, false, false),
+	      "non-Amazing/non-Arizona windowed discrete GPUs wait for VA pressure or device loss");
 	EnableTextureBackup();
 	Check(TextureBackupEnabled(), "a device loss turns it on");
 }

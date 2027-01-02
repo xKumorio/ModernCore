@@ -93,7 +93,7 @@ bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 
 	if (SentinelEnv().hasAmazing)
 		InstallAmazingDxgiWindowLongGuard();
-	if (ShouldAutoEnableTextureBackup(0u, 0u, g_cfg.exclusiveFullscreen, SentinelEnv().hasAmazing))
+	if (ShouldAutoEnableTextureBackup(0u, 0u, g_cfg.exclusiveFullscreen, SentinelEnv().hasAmazing, SentinelEnv().hasArizona))
 		EnableTextureBackup();
 
 	struct HybridCtx { HWND hwnd; LUID *dispLuid; };

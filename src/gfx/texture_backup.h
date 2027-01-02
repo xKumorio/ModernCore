@@ -75,12 +75,14 @@ inline std::atomic<bool> g_textureBackupOn{ false };
 inline void EnableTextureBackup() { g_textureBackupOn.store(true, std::memory_order_relaxed); }
 // 128 MB Intel iGPUs reset (0x887A0020) in every #239 log, so waiting for the first loss costs all the textures.
 constexpr bool AdapterNeedsTextureBackup(uint32_t vendorId, uint32_t vramMb) { return vendorId == 0x8086u && vramMb <= 128u; }
-// Amazing Online (CEF + thousands of HD textures in 32-bit VA) and FSE sessions also hit 0x887A0020 resets on
-// discrete GPUs (#319/#508653); backing up textures/meshes to pagefile from boot costs <=12 MB VA and avoids black recovery.
+// Amazing Online / Arizona RP (CEF + thousands of HD textures in 32-bit VA) and FSE sessions hit 0x887A0020/0x887A0005
+// resets on discrete GPUs (#319/#508653/#524/#669132); backing up textures/meshes to pagefile from boot costs <=12 MB VA
+// and avoids blank early-loaded textures after TDR recovery.
 constexpr bool ShouldAutoEnableTextureBackup(uint32_t vendorId, uint32_t vramMb,
-                                             bool exclusiveFullscreen, bool hasAmazing)
+                                             bool exclusiveFullscreen, bool hasAmazing,
+                                             bool hasArizona = false)
 {
-	return AdapterNeedsTextureBackup(vendorId, vramMb) || exclusiveFullscreen || hasAmazing;
+	return AdapterNeedsTextureBackup(vendorId, vramMb) || exclusiveFullscreen || hasAmazing || hasArizona;
 }
 
 // The calls below may race for one backup: its fields are only touched under the storage lock.
