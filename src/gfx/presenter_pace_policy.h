@@ -96,7 +96,8 @@ struct PresentSchedule {
 		if (nextQpc > now) return false;
 		if (nextQpc == 0) nextQpc = now;
 		nextQpc += period;
-		if (now - nextQpc > period) nextQpc = now + period;
+		// A late frame consumes only its own slot; never leave the next deadline due now or in the past.
+		if (nextQpc <= now) nextQpc = now + period;
 		return true;
 	}
 };
